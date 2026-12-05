@@ -426,7 +426,9 @@ pub(super) fn server_roster_worker_with_output(sess: Session, epoch: u64, expect
     household: Vec<i64>, ask: &PlaintextAsk, output: &dyn owner::ObservationSink) {
     plx_base::step::assert_io_allowed("session::server_roster_worker_with_output");
     if !output.live() { return; }
-    let ac = AccountClient::new(&sess.client_id, Some(&sess.account_token));
+    let profile_credential = roster_refresh_credential(&sess);
+    let ac = AccountClient::new(&sess.client_id,
+        Some(profile_credential.unwrap_or(&sess.account_token)));
     let mut clock = LiveRetryClock { output, started: clock_now() };
     let run = retry_account_call(BACKGROUND_ACCOUNT, &mut clock, |_, _, _| {},
         |remaining| ac.resources_with(account_timeouts(remaining)));
@@ -445,6 +447,8 @@ pub(super) fn server_roster_worker_with_output(sess: Session, epoch: u64, expect
         }
     };
     let mut activate = |plan: &ProbePlan, c: &Candidate, origin: &Origin| {
+        // An account-token fallback can probe reachability, but cannot publish grants.
+        if profile_credential.is_none() { return; }
         let credit = credit_for_machine(&resources, &plan.machine_id, &household);
         let evidence = evidence_for_machine(&resources, &plan.machine_id);
         output.progress(AuthProgress::Registry(RegistryProgress::Activate {
@@ -476,9 +480,9 @@ pub(super) fn server_roster_worker_with_output(sess: Session, epoch: u64, expect
         &|| output.live(),
     );
     let found = match resolution.outcome {
-        Resolved::Reached(found) => found,
+        Resolved::Reached(found) if profile_credential.is_some() => found,
         _ => {
-            // R2/A5: a background refresh that found nothing to REGISTER may still have PROBED
+            // A refresh without a grant it can install may still have PROBED
             // something worth recording — carry it rather than throwing `settled` away, so the
             // owner can commit it as a registry-only `RegistryPlan::Probe` (`owner.rs`).
             output.terminal(AuthProgress::ServerRoster(ServerRosterProgress {
