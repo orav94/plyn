@@ -1,4 +1,4 @@
-{"updated":"2026-12-05T21:19:32Z",
+{"updated":"2026-12-05T21:47:34Z",
 "ci":[
 {"id":34039721499,"at":"2026-09-06T15:26:15Z","sha":"410bbfe19","title":"fix(plex): dial a custom access URL's advertised port, not the PMS default","pr":null,"event":"pull_request","conclusion":"success","attempt":2,"jobs":{"cross-build (armv7) + artifact assertions":139,"host checks (NOT a device gate)":233},"wall":3196},
 {"id":34042402804,"at":"2026-09-06T15:39:11Z","sha":"4edcf332d","title":"fix(plex): dial a custom access URL's advertised port, not the PMS default","pr":null,"event":"pull_request","conclusion":"success","attempt":2,"jobs":{"cross-build (armv7) + artifact assertions":137,"host checks (NOT a device gate)":195},"wall":856},
@@ -6405,7 +6405,8 @@
 {"id":47534460249,"at":"2026-12-05T15:38:17Z","sha":"fa85ebee9","title":"refine","pr":1633,"event":"pull_request","conclusion":"failure","attempt":2,"jobs":{"macOS tests against bundled FFmpeg and ASS":255,"Windows launcher syntax":19,"Linux simulator build + launch":366},"wall":2159,"failed":["macOS simulator build + launch"]},
 {"id":47544575484,"at":"2026-12-05T16:52:58Z","sha":"9c9943773","title":"Merge origin/main into fix/home-pagination","pr":1646,"event":"pull_request","conclusion":"success","attempt":1,"jobs":{"Linux simulator build + launch":412,"macOS tests against bundled FFmpeg and ASS":243,"Windows launcher syntax":20,"macOS simulator build + launch":329}},
 {"id":47545463216,"at":"2026-12-05T17:02:18Z","sha":"ac154ad3a","title":"Fix Home shelf pagination stalled by Live TV revision in HubsView::generation","pr":1646,"conclusion":"success","attempt":1,"jobs":{"macOS tests against bundled FFmpeg and ASS":273,"macOS simulator build + launch":311,"Linux simulator build + launch":397,"Windows launcher syntax":23}},
-{"id":47562469354,"at":"2026-12-05T21:12:41Z","sha":"628e1c903","title":"Keepng it simple","pr":1633,"event":"pull_request","conclusion":"failure","attempt":2,"jobs":{"Linux simulator build + launch":399,"Windows launcher syntax":17,"macOS tests against bundled FFmpeg and ASS":228},"wall":4968,"failed":["macOS simulator build + launch"]}
+{"id":47562469354,"at":"2026-12-05T21:12:41Z","sha":"628e1c903","title":"Keepng it simple","pr":1633,"event":"pull_request","conclusion":"failure","attempt":2,"jobs":{"Linux simulator build + launch":399,"Windows launcher syntax":17,"macOS tests against bundled FFmpeg and ASS":228},"wall":4968,"failed":["macOS simulator build + launch"]},
+{"id":47383688024,"at":"2026-12-05T21:41:52Z","sha":"f392bd4c4","title":"Module layers: gfx::caption_run is a member of the gfx layer","pr":1650,"event":"pull_request","conclusion":"success","attempt":2,"jobs":{"macOS simulator build + launch":145,"Linux simulator build + launch":325,"Windows launcher syntax":21,"macOS tests against bundled FFmpeg and ASS":126},"wall":103147}
 ],
 "nightly":[
 {"id":35412511191,"at":"2026-09-19T01:23:39Z","sha":"6d0599e36","title":"ci: nightly runs as a dry run on the pull requests that change it","pr":140,"event":"pull_request","conclusion":"failure","attempt":1,"jobs":{"plan today's nightly":10},"failed":["ARM build + gates / build + verify"]},
