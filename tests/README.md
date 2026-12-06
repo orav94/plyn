@@ -521,6 +521,9 @@ person the provider has never heard of, once, with nothing retried; `person-page
 `filmography-idle`, `push-100` and `deep-100` are the scenes that open one. Arming the
 stand-in (`plxnative-discover`, or a loopback `plxnative-plextv`) brings the mock's synthetic reads
 back; `plxnative-personbio` and `plxnative-personcredits` seed the content instead.
+The two service override files must be regular files owned by root or the app's effective user,
+without group or other write permissions. Authenticated calls to the mock require one of
+`mock_pms.py`'s public account fixture tokens, issued by its synthetic sign-in.
 
 A scene is runnable under `--mock` only if it carries a `"mock"` block (`{}` for the default
 library); everything else needs real library content and is skipped with that reason. `"only":

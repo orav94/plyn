@@ -33,17 +33,19 @@ mod preferences;
 pub use preferences::{MarkerAccess, PreferenceError, PreferenceRequest, PreferenceSnapshot, PreferenceUpdate};
 
 const PLEX_TV: &str = "https://plex.tv";
+const CLIENTS_PLEX_TV: &str = "https://clients.plex.tv";
 
 /// plex.tv's base URL: [`PLEX_TV`], or — in a dev build only — a LOOPBACK stand-in named by
 /// `/tmp/plxnative-plextv=http://127.0.0.1:<port>`. The screenshot pipeline's mock
 /// (`tests/mock_pms.py --catalog`) answers the sign-in pin and serves its QR there, so no
 /// documentation figure ever shows a live code minted by the real service. Anything that is not
-/// plain `http://` to `127.0.0.1`/`localhost` is refused and logged: this trigger must never be
-/// able to point the account API, and the token it carries, at another host. Read once. A redirected
-/// plex.tv also moves Discover ([`discover`]): the mock answers both.
+/// plain `http://` to `127.0.0.1`/`localhost` is refused and logged: this trigger must never
+/// point the account API at another host. The trigger must be trusted and only the public mock
+/// account tokens can be sent to the listener. Read once. A redirected plex.tv also moves
+/// Discover ([`discover`]): the mock answers both.
 pub fn plex_tv() -> &'static str {
     static BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    BASE.get_or_init(|| match plx_base::devtrig::read("plextv") {
+    BASE.get_or_init(|| match plx_base::devtrig::read_trusted("plextv") {
         Some(v) if loopback_http(&v) => {
             #[cfg(feature = "devtriggers")]
             plx_base::eventlog::log("account: plex.tv replaced by a loopback stand-in (/tmp/plxnative-plextv)");
@@ -119,8 +121,8 @@ fn resolve_discover(discover: Option<&str>, plextv: Option<&str>, token_boot: bo
 /// [`resolve_discover`] over the live triggers (`None` at compile time without `devtriggers`).
 fn read_discover() -> DiscoverBase {
     resolve_discover(
-        plx_base::devtrig::read("discover").as_deref(),
-        plx_base::devtrig::read("plextv").as_deref(),
+        plx_base::devtrig::read_trusted("discover").as_deref(),
+        plx_base::devtrig::read_trusted("plextv").as_deref(),
         plx_base::devtrig::read("token").is_some_and(|t| !t.is_empty()),
     )
 }
@@ -135,7 +137,7 @@ fn discover_resolved() -> DiscoverBase {
         let resolved = read_discover();
         #[cfg(feature = "devtriggers")]
         {
-            if plx_base::devtrig::read("discover").is_some_and(|v| !loopback_http(&v)) {
+            if plx_base::devtrig::read_trusted("discover").is_some_and(|v| !loopback_http(&v)) {
                 plx_base::eventlog::log("BADTRIGGER discover: only http://127.0.0.1:<port> or http://localhost:<port> is accepted");
             }
             match resolved.source {
@@ -434,7 +436,7 @@ impl AccountClient {
     /// and the reasons are in `Client::playback_identity`: `X-Plex-Device-Screen-Resolution` and
     /// `X-Plex-Features`. `X-Plex-Language` carries the UI language resolved at boot by
     /// `identity::language`, including the English fallback.
-    pub(super) fn headers(&self) -> Vec<String> {
+    fn headers(&self) -> Vec<String> {
         use super::identity as id;
         let mut h = vec![
             "Accept: application/json".to_string(),
@@ -458,6 +460,30 @@ impl AccountClient {
         h
     }
 
+    /// A trusted trigger author can choose a loopback port but cannot authenticate its listener.
+    /// Permit only the exact public account fixtures from tests/mock_pms.py off the real services.
+    pub(super) fn headers_for(&self, url: &str) -> Option<Vec<String>> {
+        if let Some(token) = self.token.as_deref() {
+            let real = [PLEX_TV, CLIENTS_PLEX_TV, DISCOVER].iter().any(|base|
+                url.strip_prefix(base).is_some_and(|path| path.starts_with('/')));
+            if !real && !(cfg!(feature = "devtriggers") && matches!(token, "s57ee5d35" | "s45617f1f")) {
+                plx_base::eventlog::log("account: credential refused outside Plex services");
+                return None;
+            }
+        }
+        Some(self.headers())
+    }
+
+    fn send_account_request(&self, url: &str, method: &str, body: Option<&[u8]>, timeouts: plx_net::net::Timeouts)
+        -> Result<plx_net::net::Resp, plx_net::net::RequestFailure>
+    {
+        let headers = self.headers_for(url).ok_or(plx_net::net::RequestError::Transport)?;
+        let response = plx_net::net::request_evidence(url, &headers, method, body,
+            timeouts, false, None, None);
+        note_response_contact(url, &response);
+        response
+    }
+
     /// `pub(super)` so the sibling op file `discover.rs` can add its `impl AccountClient` block on
     /// top of this ONE transport + identity choke point instead of hand-rolling a second one.
     pub(super) fn get<T: DeserializeOwned>(&self, url: &str) -> Option<T> {
@@ -471,9 +497,7 @@ impl AccountClient {
 
     fn get_evidence_with<T: DeserializeOwned>(&self, url: &str, timeouts: plx_net::net::Timeouts)
         -> Result<T, CallEvidence> {
-        let response = plx_net::net::request_evidence(url, &self.headers(), "GET", None,
-            timeouts, false, None, None);
-        note_response_contact(url, &response);
+        let response = self.send_account_request(url, "GET", None, timeouts);
         decode_evidence("GET", url, response)
     }
 
@@ -484,10 +508,7 @@ impl AccountClient {
         if GET_PROBE.with(|p| p.borrow_mut().as_mut().map(|seen| seen.push(url.to_owned())).is_some()) {
             return plx_net::net::test_response_failure(7, 0, 0, false);
         }
-        let resp = plx_net::net::request_evidence(url, &self.headers(), "GET", None,
-            plx_net::net::API, false, None, None);
-        note_response_contact(url, &resp);
-        resp
+        self.send_account_request(url, "GET", None, plx_net::net::API)
     }
 
     /// GET /api/v2/user — the active Plex Home profile's account-level audio preference.
@@ -514,9 +535,7 @@ impl AccountClient {
         timeouts: plx_net::net::Timeouts) -> AudioPreferencesOutcome
     {
         let url = format!("{}/api/v2/user", plex_tv());
-        let response = plx_net::net::request_evidence(&url, &self.headers(), "GET", None,
-            timeouts, false, None, None);
-        note_response_contact(&url, &response);
+        let response = self.send_account_request(&url, "GET", None, timeouts);
         match response {
             Err(failure) if failure.cause == plx_net::net::RequestError::TimedOut =>
                 AudioPreferencesOutcome::TimedOut,
@@ -529,10 +548,7 @@ impl AccountClient {
 
     /// Complete responses or safe incomplete-response evidence. No body ceiling is enabled here.
     fn post_raw(&self, url: &str) -> Result<plx_net::net::Resp, plx_net::net::RequestFailure> {
-        let resp = plx_net::net::request_evidence(url, &self.headers(), "POST", Some(b""),
-            plx_net::net::API, false, None, None);
-        note_response_contact(url, &resp);
-        resp
+        self.send_account_request(url, "POST", Some(b""), plx_net::net::API)
     }
 
     // ---- login (PIN/QR) ----
@@ -552,9 +568,7 @@ impl AccountClient {
 
     pub fn create_pin_with(&self, timeouts: plx_net::net::Timeouts) -> Result<Pin, CallEvidence> {
         let url = format!("{}/api/v2/pins?strong=false", plex_tv());
-        let response = plx_net::net::request_evidence(&url, &self.headers(), "POST", Some(b""),
-            timeouts, false, None, None);
-        note_response_contact(&url, &response);
+        let response = self.send_account_request(&url, "POST", Some(b""), timeouts);
         decode_evidence("POST", &url, response)
     }
 
@@ -567,8 +581,9 @@ impl AccountClient {
     pub fn poll_pin(&self, id: i64) -> PinPoll {
         let url = format!("{}/api/v2/pins/{id}", plex_tv());
         // Polling did not update the reachability memo; preserve that policy.
-        let response = plx_net::net::request_evidence(&url, &self.headers(), "GET", None,
-            plx_net::net::API, false, None, None);
+        let response = self.headers_for(&url).ok_or(plx_net::net::RequestError::Transport.into())
+            .and_then(|headers| plx_net::net::request_evidence(&url, &headers, "GET", None,
+                plx_net::net::API, false, None, None));
         poll_response(&url, response)
             .expect("uncapped account request cannot report a local body limit")
     }
@@ -1021,8 +1036,46 @@ pub fn set_unreachable_for_test(unreachable: bool) {
 mod reachability_tests {
     use super::*;
 
-    /// The `plextv` stand-in is loopback-only: a trigger file must never be able to aim the
-    /// account API (and the token it carries) at any other host.
+    #[cfg(all(unix, feature = "devtriggers"))]
+    #[test]
+    fn writable_service_triggers_do_not_select_a_stand_in() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        plx_base::devtrig::with_private_triggers(|| {
+            for name in ["plextv", "discover"] {
+                let path = plx_base::devtrig::path(name);
+                std::fs::write(&path, "http://127.0.0.1:41999").unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+                assert_eq!(read_discover().source, DiscoverSource::Real, "{name}");
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+                assert_ne!(read_discover().source, DiscoverSource::Real, "{name}");
+
+                let target = path.with_extension("target");
+                std::fs::rename(&path, &target).unwrap();
+                symlink(&target, &path).unwrap();
+                assert_eq!(read_discover().source, DiscoverSource::Real, "{name}");
+            }
+        });
+    }
+
+    #[test]
+    fn only_public_fixture_tokens_are_allowed_at_the_stand_in() {
+        let stand_in = "http://127.0.0.1:41999/api/v2/user";
+        let client = AccountClient::new("fixture-client", Some("non-mock-fixture"));
+        assert!(client.headers_for(stand_in).is_none());
+        assert!(client.headers_for("https://plex.tv.example/api/v2/user").is_none());
+        for base in [PLEX_TV, CLIENTS_PLEX_TV, DISCOVER] {
+            let headers = client.headers_for(&format!("{base}/api/v2/user")).unwrap();
+            assert!(headers.iter().any(|h| h == "X-Plex-Token: non-mock-fixture"));
+        }
+        for token in ["s57ee5d35", "s45617f1f"] {
+            let mock = AccountClient::new("fixture-client", Some(token));
+            assert_eq!(mock.headers_for(stand_in).is_some(), cfg!(feature = "devtriggers"));
+        }
+        let login = AccountClient::new("fixture-client", None);
+        assert!(login.headers_for(stand_in).unwrap().iter().all(|h| !h.starts_with("X-Plex-Token:")));
+    }
+
     #[test]
     fn only_a_loopback_http_origin_may_stand_in_for_plex_tv() {
         assert!(loopback_http("http://127.0.0.1:32612"));

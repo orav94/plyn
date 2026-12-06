@@ -148,6 +148,36 @@ pub fn read(_name: &str) -> Option<String> {
     None
 }
 
+/// Read a credential destination trigger. The runtime root is shared with the root-owned
+/// TV harness, so only root and the app uid may author this file. Check the opened inode;
+/// ordinary trigger reads and platform presets do not establish file ownership.
+#[cfg(all(unix, feature = "devtriggers"))]
+pub fn read_trusted(name: &str) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    crate::step::assert_io_allowed("developer trigger read");
+    let file = std::fs::OpenOptions::new().read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path(name)).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.mode() & 0o022 != 0
+        || (meta.uid() != 0 && meta.uid() != unsafe { libc::geteuid() })
+    {
+        return None;
+    }
+
+    // An origin fits comfortably in this bound, including whitespace and a newline.
+    let mut value = String::new();
+    file.take(129).read_to_string(&mut value).ok()?;
+    (value.len() <= 128).then(|| value.trim().to_owned())
+}
+
+#[cfg(not(all(unix, feature = "devtriggers")))]
+pub fn read_trusted(_name: &str) -> Option<String> {
+    None
+}
+
 /// The platform's PRESET: the triggers a platform with no writable runtime root arms in a table instead of files.
 ///
 /// A hosted platform (the Tizen emulator build) has nobody who can write `plxnative-token` into its runtime root, so

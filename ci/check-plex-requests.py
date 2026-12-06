@@ -5,7 +5,7 @@ A REQUEST SITE is a call to one of the HTTP doors of rust-modules/plex/src/plex/
 non-test function. The doors are the request methods of the server client (`impl Client`, in
 client.rs: `self.get_json(…)` and its siblings, called from any receiver), the request methods of
 `impl AccountClient` (plex.tv: `self.get(…)`, `self.get_evidence(…)`, `self.post_raw(…)`, called
-as `self.` inside that impl), and the transport calls the account code makes directly
+as `self.` inside that impl, or `send_account_request` from any receiver), and the transport calls the account code makes directly
 (`plx_net::net::request_evidence(…)`, `http::request_*`). A call from inside a door's own body is
 plumbing — the outer caller is the site — so a door is never a site for its own body.
 
@@ -75,7 +75,8 @@ CLIENT_DOORS = frozenset({
 # and never from a door's own body (`get_json_status` reads through `send_bulk`).
 CLIENT_TRANSPORT = frozenset({'send', 'send_until', 'send_bulk', 'body_2xx', 'body_2xx_bulk'})
 # `impl AccountClient`'s request methods, called as `self.name(` inside that impl.
-ACCOUNT_DOORS = frozenset({'get', 'get_evidence', 'get_evidence_with', 'get_raw', 'post_raw'})
+ACCOUNT_SHARED_DOOR = 'send_account_request'
+ACCOUNT_DOORS = frozenset({'get', 'get_evidence', 'get_evidence_with', 'get_raw', 'post_raw', ACCOUNT_SHARED_DOOR})
 # Transport calls made directly, path-qualified by the crate or module that owns them.
 FREE_DOORS = {
     'request_evidence': frozenset({'net'}),
@@ -221,6 +222,7 @@ def door_for(tokens, i, text, prev, fn, owner):
     if prev == '.':
         if text in CLIENT_DOORS: return text
         if text in CLIENT_TRANSPORT and receiver == 'self' and impl == 'Client': return text
+        if text == ACCOUNT_SHARED_DOOR: return text
         if text in ACCOUNT_DOORS and receiver == 'self' and impl == 'AccountClient': return text
         return None
     # rust_test_modules.lex yields each `:` on its own, so `net::request_evidence` is `net : : name`.
