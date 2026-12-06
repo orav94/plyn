@@ -1,4 +1,4 @@
-{"updated":"2026-12-06T02:15:36Z",
+{"updated":"2026-12-06T02:16:17Z",
 "ci":[
 {"id":34360420851,"at":"2026-09-09T13:57:20Z","sha":"d1f68d901","title":"license: elect GPL-3.0-or-later and replace the NDK getauxval polyfill with an own shim","pr":null,"conclusion":"failure","attempt":1,"jobs":{"cross-build (armv7) + artifact assertions":185},"failed":["host checks (NOT a device gate)"]},
 {"id":34362094702,"at":"2026-09-09T14:12:34Z","sha":"ec91b3e5c","title":"fix(tv-capture-bench): declare the POSIX/GNU surface instead of relying on default dialect","pr":null,"conclusion":"failure","attempt":1,"jobs":{"cross-build (armv7) + artifact assertions":165},"failed":["host checks (NOT a device gate)"]},
@@ -6402,7 +6402,8 @@
 {"id":47562469354,"at":"2026-12-05T21:12:41Z","sha":"628e1c903","title":"Keepng it simple","pr":1633,"event":"pull_request","conclusion":"failure","attempt":2,"jobs":{"Linux simulator build + launch":399,"Windows launcher syntax":17,"macOS tests against bundled FFmpeg and ASS":228},"wall":4968,"failed":["macOS simulator build + launch"]},
 {"id":47383688024,"at":"2026-12-05T21:41:52Z","sha":"f392bd4c4","title":"Module layers: gfx::caption_run is a member of the gfx layer","pr":1650,"event":"pull_request","conclusion":"success","attempt":2,"jobs":{"macOS simulator build + launch":145,"Linux simulator build + launch":325,"Windows launcher syntax":21,"macOS tests against bundled FFmpeg and ASS":126},"wall":103147},
 {"id":47588867364,"at":"2026-12-06T00:38:49Z","sha":"ca810d785","title":"Show movie poster instead of background on player Info panel","pr":1661,"event":"pull_request","conclusion":"success","attempt":1,"jobs":{"Linux simulator build + launch":475,"macOS tests against bundled FFmpeg and ASS":251,"macOS simulator build + launch":327,"Windows launcher syntax":18}},
-{"id":47589981125,"at":"2026-12-06T00:51:18Z","sha":"6bb5c5376","title":"Show movie poster instead of background on player Info panel","pr":1661,"conclusion":"success","attempt":1,"jobs":{"macOS simulator build + launch":149,"Windows launcher syntax":19,"macOS tests against bundled FFmpeg and ASS":190,"Linux simulator build + launch":450}}
+{"id":47589981125,"at":"2026-12-06T00:51:18Z","sha":"6bb5c5376","title":"Show movie poster instead of background on player Info panel","pr":1661,"conclusion":"success","attempt":1,"jobs":{"macOS simulator build + launch":149,"Windows launcher syntax":19,"macOS tests against bundled FFmpeg and ASS":190,"Linux simulator build + launch":450}},
+{"id":47596563601,"at":"2026-12-06T02:07:22Z","sha":"3319d5e43","title":"Merge remote-tracking branch 'origin/main' into issue1567_fix","pr":1662,"event":"pull_request","conclusion":"success","attempt":1,"jobs":{"macOS tests against bundled FFmpeg and ASS":214,"Linux simulator build + launch":523,"macOS simulator build + launch":371,"Windows launcher syntax":21}}
 ],
 "nightly":[
 {"id":35412511191,"at":"2026-09-19T01:23:39Z","sha":"6d0599e36","title":"ci: nightly runs as a dry run on the pull requests that change it","pr":140,"event":"pull_request","conclusion":"failure","attempt":1,"jobs":{"plan today's nightly":10},"failed":["ARM build + gates / build + verify"]},
