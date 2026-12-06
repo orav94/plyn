@@ -309,7 +309,7 @@
    "test": "plxnative_modules::app::bridge::home_retention_tests::home_worker_results_cross_the_addressed_dispatcher_ingest_once"
   }
  ],
- "generated": "2026-12-06T17:43:20Z",
+ "generated": "2026-12-06T17:43:59Z",
  "metrics": [
   {
    "change30_pct": 2.1,
@@ -377,7 +377,7 @@
   {
    "change30_pct": 7.5,
    "change7_pct": 3.9,
-   "d30": 1114.0,
+   "d30": 1114,
    "delta30": 83.5,
    "delta7": 45.5,
    "group": "ci",
@@ -606,10 +606,10 @@
    "unit": "s"
   },
   {
-   "change30_pct": 57.4,
+   "change30_pct": 54.2,
    "change7_pct": 5.7,
-   "d30": 23.5,
-   "delta30": 13.5,
+   "d30": 24,
+   "delta30": 13.0,
    "delta7": 2.0,
    "group": "ci",
    "id": "nightly|publish nightly prerelease",
@@ -629,7 +629,7 @@
   {
    "change30_pct": 50.0,
    "change7_pct": 7.1,
-   "d30": 20.0,
+   "d30": 20,
    "delta30": 10.0,
    "delta7": 2.0,
    "group": "ci",
