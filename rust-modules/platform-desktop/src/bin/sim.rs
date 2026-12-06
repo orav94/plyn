@@ -37,6 +37,7 @@
 //!   PLXNATIVE_APP_DIR                         where appfont*.ttf and the icons live (repo `pkg/`)
 
 use std::ffi::CString;
+use std::io::Write;
 
 /// Defaults chosen to fail loudly rather than silently talk to the wrong thing.
 const DEFAULT_PORT: u16 = 32400;
@@ -59,7 +60,6 @@ fn main() {
         .or_else(|| std::env::var("PLXNATIVE_PMS_HOST").ok())
         .unwrap_or_default();
     if host == "--write-synthetic-initial" {
-        use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let result = (|| -> Result<(), &'static str> {
             let path = args.next().ok_or("missing output path")?;
@@ -114,9 +114,9 @@ fn main() {
     // per launch — `src/main.c` does the same on the television, and `tests/run.py` relies on the
     // log starting empty to date its first line.
     let root = plxnative_modules::sim_runtime_dir();
-    if let Err(e) = std::fs::create_dir_all(&root) {
+    if let Err(e) = plx_base::paths::prepare_sim_runtime_dir(&root) {
         eprintln!(
-            "plxnative-sim: cannot create runtime dir {}: {e}",
+            "plxnative-sim: cannot prepare runtime dir {}: {e}",
             root.display()
         );
         plx_base::process::exit_now(1);
@@ -127,8 +127,8 @@ fn main() {
     // (`DesktopProbe::heartbeat_tag`) — one marker at the top is easy to scroll past.
     let banner = "sim: THIS IS THE DESKTOP SIMULATOR, not a television. No video pipeline; \
                   frame rates here describe this Mac's GPU and must never be read as an fps gate.\n";
-    if let Err(e) = std::fs::write(&events, banner) {
-        eprintln!("plxnative-sim: cannot truncate {}: {e}", events.display());
+    if let Err(e) = reset_event_log(&events, banner) {
+        eprintln!("plxnative-sim: cannot initialize {}: {e}", events.display());
         plx_base::process::exit_now(1);
     }
 
@@ -148,4 +148,47 @@ fn main() {
     // under live workers, #1115).
     let rc = plx_platform_desktop::run(&c_host, port);
     plx_base::process::exit_now(rc)
+}
+
+fn reset_event_log(events: &std::path::Path, banner: &str) -> std::io::Result<()> {
+    let mut file = plx_base::eventlog::open_log_append(events)?;
+    file.set_len(0)?;
+    file.write_all(banner.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reset_event_log;
+    use std::fs;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::path::PathBuf;
+
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn startup_rejects_a_writable_root_and_resets_a_regular_log() {
+        let parent = std::env::temp_dir().join(format!("plx-sim-startup-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&parent).unwrap();
+        let scratch = Scratch(parent);
+        let root = scratch.0.join("nested/instance");
+        plx_base::paths::prepare_sim_runtime_dir(&root).unwrap();
+        assert_eq!(fs::metadata(&root).unwrap().permissions().mode() & 0o077, 0);
+
+        let events = root.join("plxnative-events.log");
+        fs::write(&events, b"long stale event log").unwrap();
+        reset_event_log(&events, "banner\n").unwrap();
+        assert_eq!(fs::read(&events).unwrap(), b"banner\n");
+
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o770)).unwrap();
+        assert_eq!(
+            plx_base::paths::prepare_sim_runtime_dir(&root).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    }
 }

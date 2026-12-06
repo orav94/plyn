@@ -460,6 +460,80 @@ pub fn runtime_dir() -> &'static Path {
     })
 }
 
+/// Prepare the simulator's runtime root before opening any of its files.
+#[cfg(feature = "sim")]
+pub fn prepare_sim_runtime_dir(root: &Path) -> std::io::Result<()> {
+    use std::fs;
+    use std::io::{Error, ErrorKind, Result};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+    fn check_path(path: &Path, uid: u32, links_left: u8) -> Result<fs::Metadata> {
+        let mut prefix = PathBuf::new();
+        let mut result = None;
+        for component in path.components() {
+            prefix.push(component.as_os_str());
+            let mut meta = match fs::symlink_metadata(&prefix) {
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    match fs::DirBuilder::new().mode(0o700).create(&prefix) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                        Err(e) => return Err(e),
+                    }
+                    fs::symlink_metadata(&prefix)?
+                }
+                other => other?,
+            };
+            // Walk from / so every name we check is in a trusted parent. In a writable
+            // sticky parent (such as /tmp), only trusted owners may rename a trusted entry.
+            if meta.uid() != uid && meta.uid() != 0 {
+                return Err(Error::new(
+                    ErrorKind::PermissionDenied,
+                    "untrusted runtime path owner",
+                ));
+            }
+            // macOS uses system-owned aliases such as /tmp -> private/tmp. Check the target's
+            // entire path too; the ownership of the link alone does not protect its target.
+            if meta.is_symlink() {
+                if links_left == 0 {
+                    return Err(Error::new(
+                        ErrorKind::InvalidInput,
+                        "too many runtime path symlinks",
+                    ));
+                }
+                let target = prefix
+                    .parent()
+                    .unwrap_or(Path::new("/"))
+                    .join(fs::read_link(&prefix)?);
+                meta = check_path(&target, uid, links_left - 1)?;
+            }
+            if !meta.is_dir() || (meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0) {
+                return Err(Error::new(
+                    ErrorKind::PermissionDenied,
+                    "untrusted runtime path directory",
+                ));
+            }
+            result = Some(meta);
+        }
+        result.ok_or_else(|| Error::new(ErrorKind::InvalidInput, "empty runtime path"))
+    }
+
+    let root = std::path::absolute(root)?;
+    let uid = unsafe { libc::geteuid() };
+    let meta = check_path(&root, uid, 16)?;
+    // Preserve the legacy bare simulator fallback to the system's sticky /tmp. Its log
+    // still goes through the same descriptor checks as a log in a dedicated instance root.
+    if (meta.uid() == uid && meta.mode() & 0o022 == 0)
+        || (root == Path::new(DEFAULT_RUNTIME_DIR) && meta.uid() == 0 && meta.mode() & 0o1000 != 0)
+    {
+        Ok(())
+    } else {
+        Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "runtime dir must be owned by this user and not writable by others",
+        ))
+    }
+}
+
 /// Create the runtime root if it is not `/tmp` itself, and make it world-writable + sticky.
 ///
 /// **1777, deliberately, and it must be a separate `chmod`.** Two different uids write into this
