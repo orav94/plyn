@@ -2,6 +2,20 @@
  "flaky": [
   {
    "count": 1,
+   "first_seen": "2026-12-06T22:28:51Z",
+   "job": "host unit tests (hostsim)",
+   "last": {
+    "pr": 1700,
+    "run": 47709550552,
+    "sha": "c6008847c"
+   },
+   "last_seen": "2026-12-06T22:28:51Z",
+   "new": true,
+   "status": "Active",
+   "test": "plx_media::player::pump::flight_tests::a_native_audio_stall_of_a_known_combination_ends_on_the_read_out_not_the_spinner"
+  },
+  {
+   "count": 1,
    "first_seen": "2026-11-27T20:51:17Z",
    "job": "host unit tests (hostsim)",
    "last": {
@@ -309,7 +323,7 @@
    "test": "plxnative_modules::app::bridge::home_retention_tests::home_worker_results_cross_the_addressed_dispatcher_ingest_once"
   }
  ],
- "generated": "2026-12-06T22:29:00Z",
+ "generated": "2026-12-06T22:33:26Z",
  "metrics": [
   {
    "change30_pct": 1.6,
