@@ -108,12 +108,10 @@ pub(crate) struct InfoContent<'a> {
 }
 
 /// The playing leaf's watch state as its play began, in the app's one vocabulary
-/// (`plx_ui::widgets::poster_mark`; the resume rule is `PmsMovie::resume_frac`'s): only a real episode
-/// has one the Hide spoilers check reads, and an extra or a movie is never held back.
+/// (`plx_ui::widgets::leaf_mark`): only a real episode has one the Hide spoilers check reads, and an
+/// extra or a movie is never held back.
 fn playing_mark(np: &metadata::NowPlaying) -> plx_ui::widgets::PosterMark {
-    let resume = (np.resume_ms > 0 && np.dur_ms > 0 && np.resume_ms < np.dur_ms)
-        .then(|| plx_ui::tile::Resume { frac: np.resume_ms as f32 / np.dur_ms as f32, left_ms: np.dur_ms - np.resume_ms });
-    plx_ui::widgets::poster_mark(&plx_ui::tile::TileFacts { kind: plx_ui::tile::TileKind::Episode, watched: np.watched, resume, ..Default::default() })
+    plx_ui::widgets::leaf_mark(np.watched, np.resume_ms, np.dur_ms)
 }
 
 /// The playing item's [`InfoContent`], or `None` when nothing playing has a name to show. `guard` is the

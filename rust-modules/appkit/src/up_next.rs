@@ -344,13 +344,10 @@ impl Look {
 /// The size the offer's still is transcoded at (`warm_up_next_still` warms the same key).
 pub const STILL_RES: (c_int, c_int) = (480, 270);
 
-/// The queued episode's watch state, in the app's one vocabulary (`plx_ui::widgets::poster_mark`):
-/// in progress by the resume rule `PmsMovie::resume_frac` states (a resume point short of the end),
-/// else watched by its `viewCount`, else never started.
+/// The queued episode's watch state, in the app's one vocabulary (`plx_ui::widgets::leaf_mark`): in
+/// progress by the one resume rule, else watched by its `viewCount`, else never started.
 pub fn mark(u: &plx_media::route::UpNext) -> plx_ui::widgets::PosterMark {
-    let resume = (u.resume_ms > 0 && u.dur_ms > 0 && u.resume_ms < u.dur_ms)
-        .then(|| plx_ui::tile::Resume { frac: u.resume_ms as f32 / u.dur_ms as f32, left_ms: u.dur_ms - u.resume_ms });
-    plx_ui::widgets::poster_mark(&plx_ui::tile::TileFacts { kind: plx_ui::tile::TileKind::Episode, watched: u.watched, resume, ..Default::default() })
+    plx_ui::widgets::leaf_mark(u.watched, u.resume_ms, u.dur_ms)
 }
 
 /// **Draw the offer** over a [`Layout`] the caller already has: the compiled package's rects

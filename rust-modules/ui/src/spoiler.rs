@@ -2,7 +2,8 @@
 //! back, and the one way a held-back still is drawn.
 //!
 //! The setting is the viewer's (Settings > Libraries > Hide spoilers, `plx_plex::plex::session::HideSpoilers`,
-//! per profile). The screens layer maps it to a [`Guard`] (`screens::registry::spoiler_guard`) from the
+//! per profile). The screens layer maps it to a [`Guard`] (`screens::registry::tile_facts::spoiler_guard`;
+//! `guard_of` for a caller holding the setting's value: the HUD model, the Up Next warm) from the
 //! frame's captured inputs, never from a registry, and hands the guard to what it draws: a tile's
 //! [`TileFacts::spoilers`], or a call here for a still or a synopsis it draws from a path. The QUESTION is
 //! answered here and nowhere else:

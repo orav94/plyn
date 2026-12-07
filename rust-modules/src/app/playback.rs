@@ -402,10 +402,11 @@ pub(crate) fn movie_ctx(m: &plx_data::pms::PmsMovie) -> String {
 
 /// Start the fetch of the Up Next tile's still, which `route::pump_play` asks for the moment the
 /// next episode's plan lands (installed once by [`boot`](super::boot::boot) through
-/// `route::install_up_next_still_warm`). `warm_tex_on`, not `resolve_tex_wh_on`: this wants the
-/// fetch and nothing else, and a slot warmed tens of minutes early must NOT be carrying the
-/// evict-protection a draw takes (see `ui::tex::warm_on`). At the tile's OWN 480×270 —
-/// `(server, path, w, h, png)` IS the store key, so a warm at any other size buys nothing.
+/// `route::install_up_next_still_warm`). `tex::warm_on`, not a resolve: this wants the fetch and
+/// nothing else, and a slot warmed tens of minutes early must NOT be carrying the evict-protection a
+/// draw takes (see `ui::tex::warm_on`). The key is `(server, path, w, h, png, derive)`: warm at the
+/// tile's OWN `up_next::STILL_RES` WITH the derive the offer will draw (`Guard::still_derive`); a warm
+/// at any other size, or without that derive, names a different slot and buys nothing.
 pub(crate) fn warm_up_next_still(sid: plx_plex::plex::ServerId, next: &plx_media::route::UpNext) {
     // The key the offer draws (`plx_appkit::up_next::draw_over`): veiled while the viewer's Hide
     // spoilers setting holds the next episode's still back, the plain still otherwise.

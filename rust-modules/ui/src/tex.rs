@@ -85,7 +85,9 @@ pub trait Source {
     /// source's LRU.
     ///
     /// `derive` is what this request wants derived from the picture and delivered with it: a blurred
-    /// copy, or its ink box ([`crate::art_fit::Derive`] is one or the other; `None` asks for nothing). It is part of
+    /// copy or its ink box delivered beside the picture, or a veil that REPLACES the picture with its blur
+    /// ([`crate::art_fit::Derive::Veil`], Hide spoilers): three variants, and only `Veil` changes the pixels the
+    /// texture holds; `None` asks for nothing. It is part of
     /// the request's identity: the same art asked for with and without is two entries, so a request can
     /// never be answered with a picture that lacks what it declared.
     fn probe(&self, srv: u16, path: &str, w: i32, h: i32, png: bool, derive: Option<Derive>) -> Option<PosterKey>;

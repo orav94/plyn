@@ -115,7 +115,8 @@ impl ArtFit {
 }
 
 /// **What a request for a picture asks the source to derive from it**: a blurred copy ([`CopySpec`]) or its ink
-/// box ([`Ink`]). The request declares it ([`crate::tex::Source::probe`]), so the producer never guesses from a
+/// box ([`Ink`]) delivered beside the picture, or a veil that REPLACES the picture with its blur
+/// ([`Derive::Veil`], Hide spoilers). The request declares it ([`crate::tex::Source::probe`]), so the producer never guesses from a
 /// size which consumers will draw it; it is part of the art's identity in the source (the same art asked for with
 /// and without is two entries), and `Copy`/`Eq` so it can be. A request that asks for nothing carries `None`
 /// instead of a `Derive`: there is no value of this type that asks for nothing.
@@ -360,7 +361,8 @@ fn ground_copy(ground: [u8; 3]) -> Decoded {
 /// `picture` with what `derive` asks for. A copy ([`Derive::Copy`]), when the picture gets one
 /// ([`CopySpec::wanted_for`]): the blurred copy of an opaque picture ([`backdrop_of`]), and for one with transparency
 /// ([`is_see_through`]) the spec's flat [`ground`](CopySpec::ground), or nothing if it has none. Or the [`Ink`]
-/// ([`Derive::Ink`]). The producer's one call.
+/// ([`Derive::Ink`]). Or, for a [`Derive::Veil`], not `picture` at all: its [`veil_of`], which replaces it.
+/// The producer's one call.
 pub fn attach_derived(mut picture: Decoded, derive: Derive) -> Decoded {
     match derive {
         Derive::Ink => picture.ink = ink_of(&picture),

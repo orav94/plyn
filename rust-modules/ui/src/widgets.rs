@@ -1002,7 +1002,7 @@ pub fn resolve_card_art_fitted(p: Painter, rect: Rect, art: &Art<'_>, fit: ArtFi
 /// What [`resolve_card_art`] asks the image source for: the server, the path on it, the size, whether
 /// the picture is wanted as a PNG (a logo with a transparent ground; everything else is a JPEG), and
 /// what the tile that draws it wants derived from it, if anything: the blurred copy it will contain it
-/// over, or the ink box it will size it by.
+/// over, the ink box it will size it by, or the Hide spoilers veil that replaces the picture with its blur.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArtRequest<'a> {
     pub srv: u16,
@@ -1011,7 +1011,8 @@ pub struct ArtRequest<'a> {
     pub h: c_int,
     pub png: bool,
     /// What to derive and deliver with the picture: a poster's blurred copy under a fit that contains
-    /// ([`ArtFit::derive_request`]), or a channel logo's ink box ([`Derive::INK`]).
+    /// ([`ArtFit::derive_request`]), a channel logo's ink box ([`Derive::INK`]), or an unwatched episode's
+    /// own still's veil ([`Derive::SPOILER`], which replaces the picture) while Hide spoilers holds it back.
     pub derive: Option<Derive>,
 }
 
@@ -1024,8 +1025,10 @@ pub fn card_art_request<'a>(art: &Art<'a>) -> Option<ArtRequest<'a>> {
 }
 
 /// [`card_art_request`] for a tile that draws its art under `fit`: a POSTER's request names the
-/// blurred copy `fit` contains over, and a CHANNEL's its logo's ink box ([`Derive::INK`]); no other
-/// art asks for anything (a still, a headshot are never contained, whatever the row says). A screen that warms art for a row warms with the row's `fit`,
+/// blurred copy `fit` contains over, a CHANNEL's its logo's ink box ([`Derive::INK`]), and the episode's
+/// OWN still (`Art::Still`, `Art::Veiled`, or a poster tile standing in with it) its Hide spoilers veil
+/// ([`Derive::SPOILER`]) whenever `spoiler::veils` says so, ahead of anything the fit asks. A thumb and a
+/// headshot ask nothing (they are never contained, whatever the row says). A screen that warms art for a row warms with the row's `fit`,
 /// so the warm and the draw name one key.
 pub fn card_art_request_fitted<'a>(art: &Art<'a>, fit: ArtFit) -> Option<ArtRequest<'a>> {
     // A tile whose art is an unwatched episode's own still under Hide spoilers asks for its veil instead
@@ -1373,6 +1376,17 @@ pub fn poster_mark<T: crate::tile::Tile + ?Sized>(m: &T) -> PosterMark {
     } else {
         PosterMark::None
     }
+}
+
+/// [`poster_mark`] for a played LEAF known only by its `watched` flag, its resume point and its
+/// duration (the player's playing item, the queued Up Next episode), not by a catalog row: in progress
+/// by the one resume rule `PmsMovie::resume_frac` states (a resume point short of the end), else
+/// watched, else never started. It builds the [`crate::tile::TileFacts`] and asks [`poster_mark`], so
+/// it cannot read one item differently from the row a grid draws for it.
+pub fn leaf_mark(watched: bool, resume_ms: i64, dur_ms: i64) -> PosterMark {
+    let resume = (resume_ms > 0 && dur_ms > 0 && resume_ms < dur_ms)
+        .then(|| crate::tile::Resume { frac: resume_ms as f32 / dur_ms as f32, left_ms: dur_ms - resume_ms });
+    poster_mark(&crate::tile::TileFacts { kind: crate::tile::TileKind::Episode, watched, resume, ..Default::default() })
 }
 
 /// The same three states asked as the **write-verb** question: which ends of the watch range can
@@ -1824,46 +1838,14 @@ impl<const N: usize> Default for CtlPop<N> {
 /// (transport CC/Audio buttons, CircleButton vector icons, the Continue-Watching play badge).
 pub const DISC_ICON_RATIO: f32 = 0.54;
 
-/// A media card shared by the episode picker and the chapters strip so they resolve + animate
-/// identically: the thumbnail (at `res`, or a dark placeholder), a focus scale-pop about the centre +
-/// the focus treatment (soft drop-shadow + top sheen) when `focused` (the caller owns the `scale`
-/// spring).
-pub fn draw_card(
-    p: Painter,
-    frame: Rect,
-    sid: u16,
-    thumb: &str,
-    res: (c_int, c_int),
-    radius: f32,
-    focused: bool,
-    scale: f32,
-) {
-    draw_card_peaked(p, frame, sid, thumb, res, radius, focused, scale, CARD_FOCUS_SCALE);
-}
-
-/// [`draw_card`] for a caller whose scale spring targets a peak OTHER than [`CARD_FOCUS_SCALE`] —
-/// the episode filmstrip's own [`crate::theme::EP_CARD_FOCUS_SCALE`] pop, currently 1.04 against
-/// the shared 1.07. The pop factor is taken against the caller's own peak so the folded shadow
-/// still reaches full strength there.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_card_peaked(
-    p: Painter,
-    frame: Rect,
-    sid: u16,
-    thumb: &str,
-    res: (c_int, c_int),
-    radius: f32,
-    focused: bool,
-    scale: f32,
-    peak_scale: f32,
-) {
-    draw_art_peaked(p, frame, Art::Thumb { sid, key: thumb, res }, radius, focused, scale, peak_scale);
-}
-
-/// [`draw_card_peaked`] for a caller that hands the [`Art`] itself: a still the viewer's Hide spoilers
-/// setting may hold back ([`crate::spoiler::Guard::still_art`] answers [`Art::Veiled`] or the plain
-/// [`Art::Thumb`] `draw_card_peaked` draws), so the strip and the player's Up Next draw through the same
-/// card op whichever it is.
+/// The media card the episode filmstrip and the player's Up Next share, so they resolve + animate
+/// identically: the art (a 16:9 still at its own resolution, or a dark placeholder), a focus scale-pop
+/// about the centre + the focus treatment (soft drop-shadow + top sheen) when `focused` (the caller owns
+/// the `scale` spring, whose peak is `peak_scale`: the filmstrip's own
+/// [`crate::theme::EP_CARD_FOCUS_SCALE`], Up Next's [`CARD_FOCUS_SCALE`]; the pop factor is taken against
+/// it so the folded shadow still reaches full strength there). The caller hands the [`Art`] itself: a
+/// still the viewer's Hide spoilers setting may hold back ([`crate::spoiler::Guard::still_art`] answers
+/// [`Art::Veiled`] or the plain [`Art::Thumb`]), so both draw through the same card op whichever it is.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_art_peaked(p: Painter, frame: Rect, art: Art<'_>, radius: f32, focused: bool, scale: f32, peak_scale: f32) {
     // pop factor from the caller's scale spring (0 at rest → 1 at full focus scale) drives the folded shadow
@@ -10208,6 +10190,22 @@ fn a_channel_logo_is_requested_as_a_png_and_every_other_card_art_as_a_jpeg() {
     let thumb = card_art_request(&Art::Thumb { sid: 3, key: "/t/1", res: (10, 10) }).unwrap();
     assert!(!thumb.png);
     assert_eq!(card_art_request(&Art::Poster(None)), None);
+}
+
+/// **A played leaf reads the catalog's one resume rule.** `leaf_mark` (the player's playing item, the Up
+/// Next episode) agrees with `poster_mark` over the same row: a resume point short of the end is in
+/// progress, one at or past the end (a finished item whose `viewOffset` was never cleared) is not, an
+/// unknown duration is not, and otherwise `watched` decides.
+#[cfg(test)]
+#[test]
+fn a_played_leaf_reads_the_catalog_resume_rule() {
+    assert_eq!(leaf_mark(false, 0, 60_000), PosterMark::None);
+    assert_eq!(leaf_mark(true, 0, 60_000), PosterMark::Watched);
+    assert_eq!(leaf_mark(false, 30_000, 60_000), PosterMark::InProgress);
+    assert_eq!(leaf_mark(true, 30_000, 60_000), PosterMark::InProgress);
+    assert_eq!(leaf_mark(false, 60_000, 60_000), PosterMark::None);
+    assert_eq!(leaf_mark(true, 90_000, 60_000), PosterMark::Watched);
+    assert_eq!(leaf_mark(false, 30_000, 0), PosterMark::None);
 }
 
 /// **Hide spoilers reaches the request, not the screen.** An unwatched episode's still asks for its veil
