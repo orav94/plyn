@@ -49,6 +49,7 @@ pub(super) struct Restore {
     quality: Quality,
     size: SubtitleSize,
     position: SubtitlePosition,
+    background: plx_plex::plex::session::SubtitleBackground,
     tone: SubtitleTone,
     enhancements: AudioEnhancements,
 }
@@ -62,6 +63,7 @@ impl Restore {
             quality: quality(),
             size: subtitle_size(),
             position: subtitle_position(),
+            background: subtitle_background(),
             tone: crate::player::subtitle_tone(),
             enhancements: crate::player::audio_enhancements(),
         }
@@ -76,6 +78,7 @@ impl Drop for Restore {
         restore_quality(self.quality);
         restore_subtitle_size(self.size);
         restore_subtitle_position(self.position);
+        restore_subtitle_background(self.background);
         crate::player::restore_subtitle_tone(self.tone);
         crate::player::restore_audio_enhancements(self.enhancements);
     }
@@ -817,6 +820,14 @@ fn live_cell_indices_are_pinned() {
         assert_eq!(SUBTITLE_POSITION.raw(), index, "{position:?}");
     }
     assert_eq!(SubtitlePosition::from_index(250), SubtitlePosition::Low);
+    {
+        use plx_plex::plex::session::SubtitleBackground;
+        for (background, index) in [(SubtitleBackground::None, 0), (SubtitleBackground::Translucent, 1), (SubtitleBackground::Solid, 2)] {
+            restore_subtitle_background(background);
+            assert_eq!(SUBTITLE_BACKGROUND.raw(), index, "{background:?}");
+        }
+        assert_eq!(SubtitleBackground::from_index(250), SubtitleBackground::None);
+    }
 
     // quality: the index is the rung's position in QUALITY_LADDER (Auto first, Original second)
     for (q, index) in [

@@ -63,7 +63,7 @@ pub use playback_options::{DetailAutoplay, DolbyVisionMode, InstantDpadSeeking, 
 pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, put_own, stored_marker_grants, stored_server_catalog, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
     DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsPref,
     ProfilePrefsRecord, ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipIntervalPref,
-    SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, UnderPostersPref};
+    SubtitleBackgroundPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, UnderPostersPref};
 use prefs::ProfileMemory;
 use plx_os::tv::authority::{authority as storage_authority, Authority};
 use serde::de::DeserializeOwned;
@@ -1144,6 +1144,44 @@ impl SubtitlePosition {
 
     pub fn index(self) -> u8 {
         Self::LADDER.iter().position(|&p| p == self).unwrap_or(0) as u8
+    }
+}
+
+/// The persisted subtitle background, one per profile like [`SubtitlePosition`]: a dark box drawn
+/// behind each line of a TEXT subtitle (SubRip, WebVTT and the other text codecs the app turns into
+/// an ASS script itself, `media::player::text_ass::header`). Absence is `None`, the outline-only look
+/// every build before this preference drew. Authored ASS/SSA keeps its own styling and a picture
+/// subtitle (PGS, VobSub) is pixels, so neither takes it (`docs/ass-subtitles.md`).
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubtitleBackground {
+    #[default]
+    #[serde(rename = "none")]
+    None,
+    /// A dark, partly transparent box.
+    #[serde(rename = "translucent")]
+    Translucent,
+    /// An opaque dark box.
+    #[serde(rename = "solid")]
+    Solid,
+}
+
+impl SubtitleBackground {
+    /// Every rung, no box first — the order the picker lists them in.
+    pub const LADDER: [SubtitleBackground; 3] =
+        [SubtitleBackground::None, SubtitleBackground::Translucent, SubtitleBackground::Solid];
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::None
+    }
+
+    /// An in-memory index back to a rung — out of range is `None`, never a neighbouring rung, for
+    /// the reason [`SubtitleTone::from_index`] gives: the ladder can grow or shrink.
+    pub fn from_index(i: u8) -> SubtitleBackground {
+        Self::LADDER.get(i as usize).copied().unwrap_or(SubtitleBackground::None)
+    }
+
+    pub fn index(self) -> u8 {
+        Self::LADDER.iter().position(|&b| b == self).unwrap_or(0) as u8
     }
 }
 

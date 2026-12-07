@@ -235,11 +235,14 @@ fn frame_geometry(
 /// How far (vertical px, negative is up) each region of a Text-origin frame moves while the HUD is
 /// up (`lift`); an authored frame never moves. `regions` are `(y, height)` in frame pixels. Plan §2.4:
 /// - every active cue bottom-aligned: all regions move by the band's fixed `lift`, and by the `rise` that
-///   clears an open section (zero with none);
+///   clears an open section (zero with none), plus a boxed style's box reach below its line box
+///   (`text_style::box_reach`, zero with no background) as far as the safe area's top allows;
 /// - no bottom cue: nothing moves;
 /// - mixed: a region moves when its bottom edge is at or below `anchor - pitch / 2`, unless such a
 ///   region also starts above the frame's midline (a merged top+bottom region), in which case
-///   nothing moves, erring towards not lifting a top cue. A region right above the moving group
+///   nothing moves, erring towards not lifting a top cue. Under a background a block is one boxed
+///   region, so the line is drawn where a block of `CAPTION_ANCHOR_LINES` boxed lines starts when
+///   that is higher than the midline. A region right above the moving group
 ///   (a block whose lines are separate regions) joins it.
 ///
 /// The moved group is clamped once so its top stays on the screen, and the section's rise is clamped by the
@@ -259,14 +262,27 @@ fn lift_dys(
         return;
     }
     let pitch = text_style::CAPTION_LINE_PITCH * style.scale();
+    let reach = text_style::box_reach(&style);
     // `dys` doubles as the "moves" mark (-1) until the lift is known.
     if aligns.middle || aligns.top {
-        let bottom_edge = text_style::bottom_anchor_y(style.position) - pitch / 2.0;
+        let anchor = text_style::bottom_anchor_y(style.position);
+        let bottom_edge = anchor - pitch / 2.0;
+        // Above this a bottom region is a merged top+bottom one. With no box a block's lines are
+        // separate regions and only its last line reaches the bottom edge, so the midline tells them
+        // apart. A box makes the whole block ONE region, its top a box's reach above the first line,
+        // which a tall size at Middle or High puts above the midline: a block of up to
+        // `CAPTION_ANCHOR_LINES` lines is still a bottom block, and only a region reaching higher
+        // than that is a merged one.
+        let merged_above = if reach > 0.0 {
+            (text_style::SCR_H / 2.0).min(anchor - text_style::CAPTION_ANCHOR_LINES as f32 * pitch - 2.0 * reach)
+        } else {
+            text_style::SCR_H / 2.0
+        };
         let mut merged = false;
         for (dy, &(y, h)) in dys.iter_mut().zip(regions) {
             if (y + h) as f32 >= bottom_edge {
                 *dy = -1.0;
-                merged |= (y as f32) < text_style::SCR_H / 2.0;
+                merged |= (y as f32) < merged_above;
             }
         }
         if merged {
@@ -297,7 +313,12 @@ fn lift_dys(
     let position = style.position;
     let height = (moving_bottom(regions, dys).unwrap_or(top) - top) as f32;
     let rise = HudBand::clear_rise(band.rise_for(position), band.rest_limit(position), height);
-    let lift = (band.lift + rise).min(top.max(0) as f32);
+    // A boxed cue rises by its box's reach below the line box too, so the box clears the control row
+    // the ink clears (0 with no box), but never so far that the block's top crosses the safe area's top
+    // it would not cross without it (a band at the highest row top a HUD may report).
+    let base = band.lift + rise;
+    let reach = reach.min((top as f32 - base - text_style::CAPTION_SAFE_TOP_Y).max(0.0));
+    let lift = (base + reach).min(top.max(0) as f32);
     for dy in dys.iter_mut().filter(|d| **d != 0.0) {
         *dy = -lift;
     }
@@ -440,6 +461,99 @@ mod tests {
                 let dys = dys_of(ass::Origin::Text(style), true, &[plain, deep], BOTTOM);
                 assert_eq!(dys, [-200.0, -200.0], "{position:?} {size:?}");
                 assert_eq!(HudBand::CLASSIC.lift, 200.0);
+            }
+        }
+    }
+
+    /// A boxed cue rises by the lift and its box's reach below the line box, so the box ends where an
+    /// unboxed line box would; with no background the lift is exactly the band's.
+    #[test]
+    fn a_boxed_bottom_cue_also_rises_by_its_box_reach() {
+        use plx_plex::plex::session::SubtitleBackground;
+        for size in SubtitleSize::LADDER {
+            for background in SubtitleBackground::LADDER {
+                let style = TextStyle { background, ..style(size, SubtitlePosition::Low) };
+                let reach = text_style::box_reach(&style);
+                assert_eq!(reach == 0.0, background == SubtitleBackground::None, "{size:?} {background:?}");
+                let dys = dys_of(ass::Origin::Text(style), true, &[line_at(style, 0)], BOTTOM);
+                assert_eq!(dys, [-(HudBand::CLASSIC.lift + reach)], "{size:?} {background:?}");
+            }
+        }
+    }
+
+    /// The region libass's background box makes of a bottom block of `lines` lines: ONE region from
+    /// the box's top to its bottom (the line boxes grown by the box's reach on each side, plus the
+    /// facade's one transparent pixel), not a region per line.
+    fn boxed_block(style: TextStyle, lines: i32) -> (i32, i32) {
+        let pitch = text_style::CAPTION_LINE_PITCH * style.scale();
+        let reach = text_style::box_reach(&style);
+        let anchor = text_style::bottom_anchor_y(style.position);
+        let top = (anchor - lines as f32 * pitch - reach).floor() as i32 - 1;
+        let bottom = (anchor + reach).ceil() as i32 + 1;
+        (top, bottom - top)
+    }
+
+    /// A boxed block of up to three lines is one region whose top can be above the midline (a tall
+    /// size at the Middle or High position). Beside a top cue, or with the frame's classes unknown,
+    /// it is still a bottom block, not a merged top+bottom region: it rises, and the top cue stays.
+    #[test]
+    fn a_boxed_bottom_block_beside_a_top_cue_rises_at_every_size_and_position() {
+        use plx_plex::plex::session::SubtitleBackground;
+        for background in [SubtitleBackground::Translucent, SubtitleBackground::Solid] {
+            for position in SubtitlePosition::LADDER {
+                for size in SubtitleSize::LADDER {
+                    let style = TextStyle { background, ..style(size, position) };
+                    let reach = text_style::box_reach(&style);
+                    for lines in 1..=text_style::CAPTION_ANCHOR_LINES as i32 {
+                        let top_cue = (100, 48);
+                        let block = boxed_block(style, lines);
+                        for aligns in [TOP_AND_BOTTOM, UNKNOWN_ALIGNS] {
+                            assert_eq!(
+                                dys_of(text(style), true, &[top_cue, block], aligns),
+                                [0.0, -(HudBand::CLASSIC.lift + reach)],
+                                "{background:?} {position:?} {size:?} {lines} lines {aligns:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A region that runs from a top cue down into a boxed bottom block is still a merged one, and
+    /// nothing moves.
+    #[test]
+    fn a_merged_top_and_boxed_bottom_region_is_not_lifted() {
+        use plx_plex::plex::session::SubtitleBackground;
+        for position in SubtitlePosition::LADDER {
+            for size in SubtitleSize::LADDER {
+                let style = TextStyle { background: SubtitleBackground::Solid, ..style(size, position) };
+                let (_, bottom) = { let (y, h) = boxed_block(style, 1); (y, y + h) };
+                let merged = (100, bottom - 100);
+                assert_eq!(dys_of(text(style), true, &[merged], TOP_AND_BOTTOM), [0.0], "{position:?} {size:?}");
+            }
+        }
+    }
+
+    /// The box's extra rise never takes a block over the safe area's top: under a band at the
+    /// highest row top a HUD may report (`min_controls_top_y`), the tallest block (three Huge lines
+    /// at High) rises by the band's lift alone where the box's reach would carry it past the top.
+    #[test]
+    fn a_boxed_block_never_rises_past_the_safe_top_for_its_box() {
+        use plx_plex::plex::session::SubtitleBackground;
+        let band = HudBand::from_controls_top(plx_appkit::player_hud::min_controls_top_y());
+        for background in SubtitleBackground::LADDER {
+            for position in SubtitlePosition::LADDER {
+                for size in SubtitleSize::LADDER {
+                    let style = TextStyle { background, ..style(size, position) };
+                    let block = boxed_block(style, text_style::CAPTION_ANCHOR_LINES as i32);
+                    let dy = dys_in(band, text(style), true, &[block], BOTTOM)[0];
+                    let lifted = block.0 as f32 + dy;
+                    let without_box = block.0 as f32 - band.lift;
+                    assert!(lifted >= without_box.min(text_style::CAPTION_SAFE_TOP_Y),
+                        "{background:?} {position:?} {size:?}: the block's top rises to {lifted}");
+                    assert!(-dy >= band.lift.min(block.0 as f32), "{background:?} {position:?} {size:?}: it still rises by the band's lift");
+                }
             }
         }
     }

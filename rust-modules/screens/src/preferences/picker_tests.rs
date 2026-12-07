@@ -201,7 +201,9 @@ fn the_subtitle_pickers_write_locally_and_pop_on_the_receipt() {
     plx_media::route::restore_subtitle_position(plx_media::route::SubtitlePosition::Low);
     let tone = plx_media::player::subtitle_tone();
     plx_media::player::restore_subtitle_tone(plx_plex::plex::session::SubtitleTone::White);
-    for field in [PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor] {
+    let background = plx_media::route::subtitle_background();
+    plx_media::route::restore_subtitle_background(plx_plex::plex::session::SubtitleBackground::None);
+    for field in [PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor, PickerKind::SubtitleBackground] {
         let mut page = PickerPage::new(EntryId(0), field, &crate::registry::capture_fixture());
         let checked = page.state.checked;
         let emitted = drive(&mut page, ScreenEvent::Activate(checked), checked);
@@ -215,7 +217,8 @@ fn the_subtitle_pickers_write_locally_and_pop_on_the_receipt() {
         let reply = emitted.into_iter().find_map(|e| match e.fx {
             Fx::App(AppFx::Preferences(PreferenceCmd::Choose(plx_media::route::Choice::SubtitleSize(_), reply)))
             | Fx::App(AppFx::Preferences(PreferenceCmd::Choose(plx_media::route::Choice::SubtitlePosition(_), reply)))
-            | Fx::App(AppFx::Preferences(PreferenceCmd::Choose(plx_media::route::Choice::SubtitleTone(_), reply))) => Some(reply),
+            | Fx::App(AppFx::Preferences(PreferenceCmd::Choose(plx_media::route::Choice::SubtitleTone(_), reply)))
+            | Fx::App(AppFx::Preferences(PreferenceCmd::Choose(plx_media::route::Choice::SubtitleBackground(_), reply))) => Some(reply),
             _ => None,
         }).expect("a local subtitle command");
         reply.send(true).unwrap();
@@ -224,6 +227,7 @@ fn the_subtitle_pickers_write_locally_and_pop_on_the_receipt() {
     plx_media::route::restore_subtitle_size(size);
     plx_media::route::restore_subtitle_position(position);
     plx_media::player::restore_subtitle_tone(tone);
+    plx_media::route::restore_subtitle_background(background);
 }
 
 /// **The Subtitle color picker** lists every tone of the ladder (white, yellow, the grays) with the
@@ -336,7 +340,7 @@ fn ok_on_checked_profile_size_pops() {
 fn the_local_subtitle_pickers_never_touch_the_plex_account() {
     let _serial = plx_base::testlock::serial();
     let _session = plx_plex::plex::session::TempSession::new("pref-local-subtitle-pickers");
-    for field in [PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor] {
+    for field in [PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor, PickerKind::SubtitleBackground] {
         let mut page = PickerPage::new(EntryId(0), field, &crate::registry::capture_fixture());
         let mut emitted = drive(&mut page, ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::ContainerGroup(GroupId(0)) }), 0);
         emitted.extend(drive(&mut page, tick(), 0));

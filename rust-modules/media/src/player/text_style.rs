@@ -7,7 +7,7 @@
 //! mirror the maths `player_hud::caption_geometry_for`/`caption_layout` use, kept with hard-coded
 //! constants so a tie test in appkit can pin that the two cannot drift apart.
 
-use plx_plex::plex::session::{SubtitlePosition, SubtitleSize, SubtitleTone};
+use plx_plex::plex::session::{SubtitleBackground, SubtitlePosition, SubtitleSize, SubtitleTone};
 
 /// The logical canvas a text-origin subtitle frame is rendered into (`PlayResX/Y` of the header).
 /// `plx_base::surface::LOGICAL_*` is the one definition of the canvas; they are whole numbers.
@@ -223,11 +223,13 @@ pub struct TextStyle {
     /// rung ([`SubtitleTone::text_rgb8`]), because the greys only dim and are applied as a tint at
     /// draw time, so a change among them must not restyle a track.
     pub tone: SubtitleTone,
+    /// The viewer's BACKGROUND pick: the box drawn behind each event ([`box_colour`]), none by default.
+    pub background: SubtitleBackground,
 }
 
 impl Default for TextStyle {
     fn default() -> Self {
-        Self { size: SubtitleSize::Medium, position: SubtitlePosition::Low, tone: SubtitleTone::White }
+        Self { size: SubtitleSize::Medium, position: SubtitlePosition::Low, tone: SubtitleTone::White, background: SubtitleBackground::None }
     }
 }
 
@@ -244,6 +246,43 @@ pub fn primary_colour(tone: SubtitleTone) -> String {
     format!("&H00{b:02X}{g:02X}{r:02X}")
 }
 
+/// The `BackColour` of the box drawn behind each event for `background` (ASS `&HAABBGGRR`, where alpha
+/// `00` is opaque), or `None` for no box. The box is near-black so a gray tone, which multiplies the
+/// drawn bitmap at draw time (`player_hud::subtitle_tint`), can only keep it dark, and the colour
+/// pick never reaches it: `PrimaryColour` is the only colour the pick rewrites. Translucent lets about
+/// 40% of the picture through, enough to keep the scene behind it legible; Solid lets none through.
+pub fn box_colour(background: SubtitleBackground) -> Option<&'static str> {
+    match background {
+        SubtitleBackground::None => None,
+        SubtitleBackground::Translucent => Some("&H60000000"),
+        SubtitleBackground::Solid => Some("&H00000000"),
+    }
+}
+
+/// The box's padding beyond the outlined ink at scale 1, in canvas px, on every side. libass reads
+/// a `BorderStyle=4` style's `Shadow` as this padding (`add_background`, libass 0.17's
+/// `ass_render.c`), and it scales with the face like the ink does.
+pub const BOX_PADDING: f32 = 10.0;
+
+/// The `Shadow` of a boxed style at `scale`: [`BOX_PADDING`] scaled with the face, whole px.
+pub fn box_padding(scale: f32) -> u32 {
+    (BOX_PADDING * scale).round() as u32
+}
+
+/// The stroke of every synthesized style (`Outline` in `text_ass::header`), canvas px.
+pub const OUTLINE_PX: u32 = 2;
+
+/// How far below the line box libass anchors at the bottom margin a boxed style's box reaches: the
+/// outline and the padding, 0 with no box. The HUD lift adds it, so a lifted box ends where the
+/// lifted line box does with no box, above the transport's control row
+/// (`screens::player::ass_subtitles`'s `lift_dys`).
+pub fn box_reach(style: &TextStyle) -> f32 {
+    match box_colour(style.background) {
+        None => 0.0,
+        Some(_) => (OUTLINE_PX + box_padding(style.scale())) as f32,
+    }
+}
+
 impl TextStyle {
     /// The picks as the preferences hold them now.
     pub fn current() -> Self {
@@ -251,6 +290,7 @@ impl TextStyle {
             size: crate::route::subtitle_size(),
             position: crate::route::subtitle_position(),
             tone: header_tone(crate::player::subtitle_tone()),
+            background: crate::route::subtitle_background(),
         }
     }
 
@@ -259,11 +299,14 @@ impl TextStyle {
     }
 
     /// A number that differs for every distinct set of picks, so a stored copy is stale exactly
-    /// when the header it was built for no longer matches.
+    /// when the header it was built for no longer matches. The background is the most significant
+    /// digit, so every set of picks with no box keeps the number it had before the background existed.
     pub fn generation(&self) -> u32 {
+        let looks = (SubtitleSize::LADDER.len() * SubtitlePosition::LADDER.len() * SubtitleTone::LADDER.len()) as u32;
         (self.size.index() as u32 * SubtitlePosition::LADDER.len() as u32 + self.position.index() as u32)
             * SubtitleTone::LADDER.len() as u32
             + self.tone.index() as u32
+            + self.background.index() as u32 * looks
     }
 }
 
@@ -555,11 +598,53 @@ mod tests {
         for tone in [SubtitleTone::White, SubtitleTone::Yellow] {
             for size in SubtitleSize::LADDER {
                 for position in SubtitlePosition::LADDER {
-                    seen.insert(TextStyle { size, position, tone }.generation());
+                    seen.insert(TextStyle { size, position, tone, ..TextStyle::default() }.generation());
                 }
             }
         }
         assert_eq!(seen.len(), 30, "the colour pick is part of the generation");
         assert_eq!(TextStyle::default().generation(), TextStyle { size: SubtitleSize::Medium, position: SubtitlePosition::Low, ..TextStyle::default() }.generation());
+    }
+
+    /// The background is part of the generation, so a pick restyles a playing text track; with no
+    /// box every set of picks keeps the number it had before the background existed.
+    #[test]
+    fn generation_tells_every_background_apart_and_keeps_the_old_numbers_without_one() {
+        let mut seen = std::collections::BTreeSet::new();
+        for background in SubtitleBackground::LADDER {
+            for size in SubtitleSize::LADDER {
+                for position in SubtitlePosition::LADDER {
+                    for tone in SubtitleTone::LADDER {
+                        let style = TextStyle { size, position, tone, background };
+                        assert!(seen.insert(style.generation()), "{style:?}");
+                        if background == SubtitleBackground::None {
+                            let before = (size.index() as u32 * 3 + position.index() as u32) * 7 + tone.index() as u32;
+                            assert_eq!(style.generation(), before, "{style:?}");
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(seen.len(), 3 * 5 * 3 * 7);
+    }
+
+    /// `current()` reads the live background pick.
+    #[test]
+    fn current_reads_the_live_background_pick() {
+        let _g = plx_base::testlock::serial();
+        let before = crate::route::subtitle_background();
+        crate::route::restore_subtitle_background(SubtitleBackground::None);
+        let none = generation();
+        crate::route::restore_subtitle_background(SubtitleBackground::Solid);
+        assert_eq!(TextStyle::current().background, SubtitleBackground::Solid);
+        assert_ne!(generation(), none, "a stored header built without a box is stale after the pick moves");
+        crate::route::restore_subtitle_background(before);
+    }
+
+    #[test]
+    fn only_a_background_pick_has_a_box() {
+        assert_eq!(box_colour(SubtitleBackground::None), None);
+        assert_eq!(box_colour(SubtitleBackground::Translucent), Some("&H60000000"));
+        assert_eq!(box_colour(SubtitleBackground::Solid), Some("&H00000000"));
     }
 }
