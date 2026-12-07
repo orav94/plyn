@@ -54,8 +54,8 @@ pub struct DeckArt<'a> {
 /// Everything a poster or a still tile reads of one catalog row, as plain values borrowed from it.
 ///
 /// The application fills this (a screen, from its `PmsMovie`); the widgets take it where they used
-/// to take the row, which is what keeps `ui` free of the Plex types. Every field is the row's own
-/// fact copied across, never a decision: the resume rule, the composite-thumb test and the kind
+/// to take the row, which is what keeps `ui` free of the Plex types. Every field but one is the row's
+/// own fact copied across, never a decision: the resume rule, the composite-thumb test and the kind
 /// mapping stay with the layer that owns them, and arrive here already answered. The one field that is
 /// not the row's is [`TileFacts::spoilers`]: the viewer's Hide spoilers setting, handed by the screen that
 /// builds the tile so the shared art path (`crate::spoiler::veils`) decides from it and the row together.

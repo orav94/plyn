@@ -16,8 +16,9 @@
 //! - **what kind a row is** is the row's numeric `kind`, named here.
 //!
 //! Cheap by construction: every text field is a borrow of the row, so building one per tile per
-//! frame allocates nothing. Callers build it where they use it (`Art::Poster(Some(of(item)))`)
-//! and keep none.
+//! frame allocates nothing. Callers build it where they use it and keep none; a tile's ART is built
+//! through [`still`] / [`poster`] (`still(Some(of(item)), guard)`), which hand it the page's Hide spoilers
+//! guard, and no screen spells `Art::Still(` itself.
 
 use std::os::raw::c_int;
 
