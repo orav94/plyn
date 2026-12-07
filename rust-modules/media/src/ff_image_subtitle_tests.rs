@@ -222,7 +222,7 @@ fn terminated_ass_header_and_packets_render_through_http_side_reader() {
     let stop = SideStop::new();
     ass_source::reset();
     crate::player::request_subtitle(0);
-    crate::player::set_subtitle_offset(0);
+    crate::player::reset_subtitle_offset();
     FEED_SHARED.playpos_ns.store(0, Ordering::Relaxed);
     let reader = {
         let stop = stop.clone();

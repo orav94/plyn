@@ -2397,6 +2397,9 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         // The subtitle registries' colour fact, delivered to the session's readout for the Subtitles
         // menu to read (a field, not a registry): whichever backend plays.
         plx_media::player::deliver_subtitle_ink(&mut app.player.session);
+        // The Timing range follows the route, which can move without a landing (the backend an
+        // attempt runs on, a rebuild): hold the viewer's offset inside it.
+        plx_media::player::hold_subtitle_offset_to_range(&app.player.session);
         let foreground = playback_may_run(app);
         let backend_at = app.adapters.player.backend_tick();
         let _ = app.adapters.player.backend_set_foreground_at(&mut app.player.session, foreground, backend_at);

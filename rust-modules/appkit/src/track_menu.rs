@@ -2683,7 +2683,7 @@ mod tests {
     fn targets_map_flat_rows_to_off_sub_timing_and_style_in_drawn_order() {
         let _g = plx_base::testlock::serial();
         plx_media::player::sidecar::reset();
-        plx_media::player::set_subtitle_offset(0);
+        plx_media::player::reset_subtitle_offset();
         let ps = plx_media::route::PlaybackSession::IDLE;
         let store = store_with(vec![plx_data::metadata::Stream {
             id: 1,
@@ -2762,7 +2762,7 @@ mod tests {
     fn sidecar_and_settings_rows_map_to_their_own_commits_in_one_menu() {
         let _g = plx_base::testlock::serial();
         plx_media::player::sidecar::reset();
-        plx_media::player::set_subtitle_offset(0);
+        plx_media::player::reset_subtitle_offset();
         plx_media::player::restore_subtitle_tone(SubtitleTone::White);
         let ps = plx_media::route::PlaybackSession::IDLE;
         let store = store_with(vec![
@@ -2850,7 +2850,7 @@ mod tests {
     fn timing_returns_open_timing_once_a_subtitle_is_active_and_is_inert_while_off() {
         let _g = plx_base::testlock::serial();
         plx_media::player::sidecar::reset();
-        plx_media::player::set_subtitle_offset(0);
+        plx_media::player::reset_subtitle_offset();
         let ps = plx_media::route::PlaybackSession::IDLE;
         let store = store_with(vec![plx_data::metadata::Stream {
             id: 1,

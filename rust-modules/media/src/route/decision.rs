@@ -13487,8 +13487,8 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
     }
     // A retry or a remembered per-item correction carried its subtitle offset through the reset
     // (`reset_track_selection`); hold it to the range of the subtitle that actually landed, so an
-    // advance never outlives its sidecar.
-    crate::player::reclamp_subtitle_offset();
+    // advance never outlives the source that allowed it.
+    crate::player::reclamp_subtitle_offset(ps);
     // pump_play returns Some(ResolvedStart) for accepted AND refusing plans. The main-thread
     // runner owns the landing damage, even when this start contract is None (the Error page).
 
@@ -14526,6 +14526,38 @@ pub fn subtitle_presenter(ps: &PlaybackSession) -> SubtitlePresenter {
         SubtitlePresenter::ServerBurn(BurnReason::AudioConversion)
     } else {
         SubtitlePresenter::ServerBurn(BurnReason::Quality)
+    }
+}
+
+/// **Where the selected subtitle's cues come from** ([`crate::player::SubtitleSource`]), the one
+/// input of the Timing range (`player::offset_range_for`). A sidecar the app draws is a sidecar on
+/// any route; an embedded track is the side reader's over a remux, the Feed demuxer's on a direct
+/// play (priced at the source's measured rate, the video stream's where the server said, else the
+/// whole Part's), and nobody's on a URI playback, whose native player hands each cue over only as
+/// it is due (`player::uri_captions`). An attempt whose backend is not known yet (a landing, before
+/// it begins) is priced as the Feed: the frame tick (`player::hold_subtitle_offset_to_range`)
+/// narrows it once a URI attempt begins. Everything else (no subtitle, the server's burn) reads
+/// nothing ahead.
+///
+/// Read from the session alone, never from the sidecar's own state: a pick commits the selection
+/// before the sidecar is selected (`commit_subtitle_and_sidecar`), and the range must already be the
+/// new track's then.
+pub fn subtitle_source(ps: &PlaybackSession) -> crate::player::SubtitleSource {
+    use crate::player::SubtitleSource;
+    if sidecar_drawn_by_client(ps) {
+        return SubtitleSource::Sidecar;
+    }
+    match subtitle_presenter(ps) {
+        SubtitlePresenter::ClientOverRemux => SubtitleSource::SideReader,
+        SubtitlePresenter::Client => {
+            if ps.attempt_view().backend() == Some(crate::player::attempt_view::Backend::Uri) {
+                SubtitleSource::Unread
+            } else {
+                let video_kbps = if ps.cur_src.0 > 0 { ps.cur_src.0 } else { ps.cur_transport_kbps };
+                SubtitleSource::Demuxer { video_kbps }
+            }
+        }
+        SubtitlePresenter::None | SubtitlePresenter::ServerBurn(_) => SubtitleSource::Unread,
     }
 }
 
@@ -15807,7 +15839,7 @@ fn commit_subtitle_selection_inner(
     // track, a sidecar, or Off) starts at zero. Re-committing the same track — a subtitle OK
     // always republishes — keeps what the viewer found.
     if stream_id != ps.cur_sub_sid {
-        crate::player::set_subtitle_offset(0);
+        crate::player::reset_subtitle_offset();
         // What the track-memory note explained (the remembered subtitle is not what is shown) ends
         // with the first commit that changes what is shown. A landing sets the flag afresh from its
         // plan, but a pick the app draws in place (a sidecar, a track the side reader draws) runs
@@ -16206,6 +16238,10 @@ mod direct_play_mode_tests;
 #[cfg(test)]
 #[path = "decision_subtitle_style_tests.rs"]
 mod subtitle_style_tests;
+
+#[cfg(test)]
+#[path = "decision_subtitle_timing_tests.rs"]
+mod subtitle_timing_tests;
 
 #[cfg(test)]
 #[path = "decision_selection_known_tests.rs"]

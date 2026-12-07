@@ -536,6 +536,40 @@ mod tests {
         assert_eq!(judged_clock(130 * S, 111 * S, 3 * S), 127 * S, "a delay keeps cues due that long");
     }
 
+    /// **An advance judges against the subtitle clock, not the playhead** (issue #1284). Under a
+    /// -4 s offset the set on screen at playhead 107 s is the one at 111 s; a set read between the
+    /// two that has ended by 111 s (108..109.5 s) must never be the one drawn there, not even for
+    /// the moment between reading it and reading its CLEAR. Judged at the playhead, it went to the
+    /// store open and flashed at 111 s until its CLEAR was read.
+    #[test]
+    fn an_advance_never_flashes_a_set_that_ends_before_the_advanced_clock() {
+        const PLAYHEAD: i64 = 107 * S;
+        const ADVANCE: i64 = -4 * S;
+        let shown = PLAYHEAD - ADVANCE;
+        assert_eq!(judged_clock(PLAYHEAD, PLAYHEAD, ADVANCE), shown, "the clock a cue is judged at is the one it is drawn at");
+        let _g = plx_base::testlock::serial();
+        SHARED.sub_bitmaps.lock().unwrap().clear();
+        crate::player::request_subtitle(0);
+        let mut d = Delivery::new();
+        // remux time: D 108..109.5 s (over before 111 s), C 110..113 s (on screen at 111 s)
+        let file: [(SubCue<'static>, i64); 4] = [
+            (set(0, 108 * S + DELTA), 108 * S + DELTA),
+            (clear(0, 109 * S + S / 2 + DELTA), 109 * S + S / 2 + DELTA),
+            (set(0, 110 * S + DELTA), 110 * S + DELTA),
+            (clear(0, 113 * S + DELTA), 113 * S + DELTA),
+        ];
+        for (n, (cue, part_t)) in file.into_iter().enumerate() {
+            let clock = judged_clock(PLAYHEAD, PLAYHEAD, ADVANCE);
+            d.deliver(cue, DELTA, clock, 0, retention(PLAYHEAD));
+            d.advance(part_t - DELTA, clock, 0, retention(PLAYHEAD));
+            let at = shown_at(shown);
+            assert!(at.is_none() || at == Some(110 * S), "step {n}: a set over before {shown} ns is drawn there: key {at:?}");
+        }
+        assert_eq!(shown_at(shown), Some(110 * S), "the set on screen at the advanced clock is drawn");
+        crate::player::request_subtitle(-1);
+        SHARED.sub_bitmaps.lock().unwrap().clear();
+    }
+
     #[test]
     fn the_set_on_screen_at_the_playhead_still_appears_once_its_end_is_known_or_unseen() {
         const PLAYHEAD: i64 = 111 * S;

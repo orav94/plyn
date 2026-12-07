@@ -58,10 +58,13 @@ pub fn pacing_parks(pkt_part_ns: i64, delta_ns: i64, playpos_ns: i64) -> bool {
     pkt_part_ns.saturating_sub(delta_ns) > playpos_ns.saturating_add(WINDOW_NS)
 }
 
-/// Subtitle clock used to judge a cue while a seek's first displayed frame is pending.
+/// Subtitle clock used to judge a cue while a seek's first displayed frame is pending: the content
+/// time the viewer's offset puts on screen at the playhead, behind it for a delay and AHEAD of it
+/// for an advance. An image set that started at or before it is the one on screen there, so its
+/// end must be known before it is shown; judged at the playhead instead, a set read between the
+/// playhead and an advanced clock went to the store open and flashed until its end was read.
 pub fn judged_clock(playpos_ns: i64, anchor_playhead_ns: i64, offset_ns: i64) -> i64 {
-    let now = playpos_ns.max(anchor_playhead_ns);
-    now.min(now.saturating_sub(offset_ns))
+    playpos_ns.max(anchor_playhead_ns).saturating_sub(offset_ns)
 }
 
 /// One indexed subtitle rectangle in the stream's own canvas.

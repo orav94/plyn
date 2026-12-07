@@ -46,7 +46,7 @@ fn playing(ps: &mut PlaybackSession, machine: &str, rk: &str) -> ServerId {
 fn tidy() {
     plx_plex::plex::reset_servers_for_test();
     crate::player::reset_subtitle();
-    crate::player::set_subtitle_offset(0);
+    crate::player::reset_subtitle_offset();
     unseed_memory_for_test::<SubtitleOffsetEntry>();
 }
 
@@ -65,7 +65,7 @@ fn offset_replayed_before_its_write_lands_is_restored() {
     let sid = playing(&mut ps, "machine-delta-1", "rk-replay");
 
     let parked = Parked::new();
-    crate::player::set_subtitle_offset(1_800);
+    crate::player::restore_subtitle_offset(1_800);
     persist_subtitle_offset(&ps, 1_800);
     assert_eq!(
         session::peek().subtitle_offset_for("", "machine-delta-1", "rk-replay"),
@@ -136,7 +136,7 @@ fn an_offset_reset_to_original_is_forgotten_before_its_write_lands() {
 
     let parked = Parked::new();
     persist_subtitle_offset(&ps, 0);
-    crate::player::set_subtitle_offset(0);
+    crate::player::reset_subtitle_offset();
     reset_track_selection(&mut ps, sid, "rk-forget", None);
     assert_eq!(crate::player::subtitle_offset_ms(), 0, "Original is not restored as 900");
     assert_eq!(recall::<SubtitleOffsetEntry>("", &key("machine-forget", "rk-forget")), None);
@@ -320,7 +320,7 @@ fn offset_tuned_while_unseated_is_not_saved() {
     seed_memory_for_test::<SubtitleOffsetEntry>(&session::peek());
     playing(&mut ps, "machine-unseated", "rk-unseated");
 
-    crate::player::set_subtitle_offset(1_800);
+    crate::player::restore_subtitle_offset(1_800);
     persist_subtitle_offset(&ps, 1_800);
     plx_base::storage_worker::drain_for_test();
     assert_eq!(recall::<SubtitleOffsetEntry>("", &key("machine-unseated", "rk-unseated")), None, "not remembered");
