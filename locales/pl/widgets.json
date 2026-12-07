@@ -23,6 +23,7 @@
   "widgets.tracks.decoded_in_app_stereo": "{track} · odtwarzane w stereo",
   "widgets.action.mark_watched": "Oznacz jako obejrzane",
   "widgets.action.mark_unwatched": "Oznacz jako nieobejrzane",
+  "widgets.spoiler.summary_hidden": "Opis ukryty do obejrzenia",
   "widgets.action.play_start": "Odtwórz od początku",
   "widgets.action.play_trailer": "Odtwórz zwiastun",
   "widgets.source.remote": "Zdalny",

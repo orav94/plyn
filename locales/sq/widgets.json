@@ -23,6 +23,7 @@
   "widgets.tracks.decoded_in_app_stereo": "{track} · luhet në stereo",
   "widgets.action.mark_watched": "Shëno si të parë",
   "widgets.action.mark_unwatched": "Shëno si të papare",
+  "widgets.spoiler.summary_hidden": "Përshkrimi fshihet derisa ta shikosh",
   "widgets.action.play_start": "Luaj nga fillimi",
   "widgets.action.play_trailer": "Luaj trailerin",
   "widgets.source.remote": "Në distancë",

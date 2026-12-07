@@ -1087,6 +1087,7 @@ enum RootId {
     Favourites,
     LibraryOrder,
     UnderPosters,
+    HideSpoilers,
     Playback,
     AudioSubtitles,
     Language,
@@ -1122,6 +1123,7 @@ impl FormId for RootId {
             RootId::Resolution => 10,
             RootId::UnderPosters => 11,
             RootId::LibraryOrder => 13,
+            RootId::HideSpoilers => 14,
             RootId::Diagnostics => 12,
             // the base; `root_form` adds the position (`item_keyed`)
             RootId::Plaintext(_) => PLAINTEXT_KEY_BASE,
@@ -1132,6 +1134,7 @@ impl FormId for RootId {
             RootId::Favourites => "favourites",
             RootId::UnderPosters => "under_posters",
             RootId::LibraryOrder => "library_order",
+            RootId::HideSpoilers => "hide_spoilers",
             RootId::Playback => "playback",
             RootId::AudioSubtitles => "audio_subtitles",
             RootId::Language => "language",
@@ -1198,6 +1201,9 @@ struct RootState {
     /// What shows under a poster, as the Under posters row summarises it. Written to the canon only
     /// when it is not the default, so every default root's digest is unchanged.
     under_posters: plx_plex::plex::session::UnderPosters,
+    /// The Hide spoilers pick. Written to the canon only when it is not Off, so every default
+    /// root's digest is unchanged.
+    hide_spoilers: plx_plex::plex::session::HideSpoilers,
     /// Each unencrypted-connection switch, in row order. Written to the canon only when there is
     /// one, so every other root's digest is unchanged.
     plaintext: Vec<bool>,
@@ -1215,6 +1221,7 @@ impl LogicalState for RootState {
         }
         if self.trace != plx_os::playback_trace::Status::Off { w.u8(0xd1).u8(self.trace as u8); }
         if self.detail_autoplay == plx_plex::plex::session::DetailAutoplay::ThemeMusic { w.u8(0xd2); }
+        if !self.hide_spoilers.is_default() { w.u8(0xd3).u8(self.hide_spoilers.index()); }
         if !self.plaintext.is_empty() {
             w.u32(self.plaintext.len() as u32);
             for &on in &self.plaintext {
@@ -1270,6 +1277,8 @@ struct RootInputs {
     /// What shows under a poster (the stored setting, read at the build), which the Under posters
     /// row summarises the way Language shows its name.
     under_posters: plx_plex::plex::session::UnderPosters,
+    /// The Hide spoilers pick (the seated profile's, read at the build), which its row shows.
+    hide_spoilers: plx_plex::plex::session::HideSpoilers,
     /// The Library order row's value ("Server order", "Anime first"), read from the Browse publication.
     library_order: String,
     /// Unencrypted-connection switches, in row order — empty when signed out or when nobody has
@@ -1305,6 +1314,7 @@ fn sentence_for(id: Option<&RootId>) -> Cow<'static, str> {
         Some(RootId::Favourites) => Cow::Owned(format!("{} {}", msg::settings_libraries_detail(), msg::settings_libraries_more())),
         Some(RootId::LibraryOrder) => Cow::Borrowed(msg::library_order_row_detail()),
         Some(RootId::UnderPosters) => Cow::Borrowed(msg::under_posters_detail()),
+        Some(RootId::HideSpoilers) => Cow::Borrowed(msg::settings_hide_spoilers_detail()),
         Some(RootId::Playback) => Cow::Borrowed(msg::settings_playback_detail()),
         Some(RootId::AudioSubtitles) => Cow::Borrowed(msg::settings_audio_detail()),
         Some(RootId::Language) => Cow::Borrowed(msg::settings_language_detail()),
@@ -1321,7 +1331,7 @@ fn sentence_for(id: Option<&RootId>) -> Cow<'static, str> {
 
 fn root_form(inputs: &RootInputs) -> Form<RootId, Action, SettingsPage> {
     let signed_in = inputs.signed_in;
-    // Order (Settings v2): Libraries (Favorite libraries, Library order, Under posters), Playback (Video &
+    // Order (Settings v2): Libraries (Favorite libraries, Library order, Under posters, Hide spoilers), Playback (Video &
     // playback, Audio & subtitles), System (Language, Automatically Sign In, Play trailers
     // automatically, Interface resolution on webOS 1-3), Unencrypted connections, then Support
     // (Privacy & data, Diagnostics, Legal notices, About PlxNative). A row is its label and a value,
@@ -1353,6 +1363,14 @@ fn root_form(inputs: &RootInputs) -> Form<RootId, Action, SettingsPage> {
             Action::Door,
             Row::new(plx_os::i18n::msg::under_posters_title())
                 .value(under_posters::summary(inputs.under_posters))
+                .chevron(true),
+        )
+        .item(
+            RootId::HideSpoilers,
+            RowKind::Nav(SettingsPage::Picker(PickerKind::HideSpoilers)),
+            Action::Door,
+            Row::new(plx_os::i18n::msg::settings_hide_spoilers_title())
+                .value(super::preferences::hide_spoilers_root_label(inputs.hide_spoilers))
                 .chevron(true),
         );
     let playback = FormSection::new(plx_os::i18n::msg::settings_playback_section())
@@ -1486,6 +1504,7 @@ impl RootPage {
                 detail_autoplay: plx_plex::plex::session::DetailAutoplay::Trailers,
                 language: plx_os::i18n::Preference::System,
                 under_posters: plx_plex::plex::session::UnderPosters::DEFAULT,
+                hide_spoilers: plx_plex::plex::session::HideSpoilers::Off,
                 plaintext: Vec::new(),
                 trace: plx_os::playback_trace::Status::Off,
             },
@@ -1516,12 +1535,13 @@ impl RootPage {
         self.state.detail_autoplay = detail_autoplay;
         self.state.language = self.inputs.install_language;
         self.state.under_posters = self.inputs.preference::<plx_plex::plex::session::UnderPostersPref>();
+        self.state.hide_spoilers = self.inputs.preference::<plx_plex::plex::session::HideSpoilersPref>();
         let plaintext = if signed_in { self.plaintext_inputs() } else { Vec::new() };
         let form = root_form(&RootInputs {
             trace: self.state.trace,
             signed_in, multi_user, library_count: directory.pinned_count() as i64,
             auto_sign_in, detail_autoplay, resolution, resolution_offered, language: self.state.language,
-            under_posters: self.state.under_posters, library_order: library_order::root_value(directory), plaintext,
+            under_posters: self.state.under_posters, hide_spoilers: self.state.hide_spoilers, library_order: library_order::root_value(directory), plaintext,
         });
         let keep = self.form.selected_id().cloned();
         self.form.set(form, keep.as_ref());
@@ -1716,6 +1736,7 @@ impl Machine<InnerHost> for RootPage {
                 let mut landed = self.session_watch != Some(key)
                     || self.state.language != self.inputs.install_language
                     || self.state.under_posters != self.inputs.preference::<plx_plex::plex::session::UnderPostersPref>()
+                    || self.state.hide_spoilers != self.inputs.preference::<plx_plex::plex::session::HideSpoilersPref>()
                     || self.state.detail_autoplay != self.inputs.preference::<plx_plex::plex::session::DetailAutoplayPref>();
                 self.session_watch = Some(key);
                 if let Some((value, ticket)) = &self.pending_auto {

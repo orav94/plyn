@@ -79,6 +79,30 @@
     "value": "Off",
     "description": "Option of settings.detail_autoplay.title: disable automatic playback on detail pages"
   },
+  "settings.hide_spoilers.title": {
+    "value": "Hide spoilers",
+    "description": "Settings > Libraries row and its picker's title: keep an unwatched episode's thumbnail and description from giving it away. Row label, short."
+  },
+  "settings.hide_spoilers.detail": {
+    "value": "Blur the thumbnails of episodes you have not watched, and optionally hide their descriptions. Titles stay visible.",
+    "description": "Sentence explaining settings.hide_spoilers.title, beside the Settings root and in its picker. In-progress and watched episodes, movies and shows are never hidden."
+  },
+  "settings.hide_spoilers.off": {
+    "value": "Off",
+    "description": "Option of settings.hide_spoilers.title: nothing is hidden (the default)."
+  },
+  "settings.hide_spoilers.blur": {
+    "value": "Blur thumbnails",
+    "description": "Option of settings.hide_spoilers.title: an unwatched episode's still is drawn blurred."
+  },
+  "settings.hide_spoilers.blur_and_text": {
+    "value": "Blur thumbnails and hide descriptions",
+    "description": "Option of settings.hide_spoilers.title: the still is blurred and the episode's synopsis is replaced by a neutral line."
+  },
+  "settings.hide_spoilers.blur_and_text_short": {
+    "value": "Blur and hide text",
+    "description": "Settings root value of settings.hide_spoilers.title when settings.hide_spoilers.blur_and_text is chosen: a short form of it that fits beside the row label."
+  },
   "settings.resolution.title": {
     "value": "Interface resolution",
     "description": "Settings row: the size the interface is drawn at; lower is smoother but the text is softer"

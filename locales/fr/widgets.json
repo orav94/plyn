@@ -23,6 +23,7 @@
   "widgets.tracks.decoded_in_app_stereo": "{track} · lu en stéréo",
   "widgets.action.mark_watched": "Marquer comme vu",
   "widgets.action.mark_unwatched": "Marquer comme non vu",
+  "widgets.spoiler.summary_hidden": "Description masquée jusqu'au visionnage",
   "widgets.action.play_start": "Lire depuis le début",
   "widgets.action.play_trailer": "Lire la bande-annonce",
   "widgets.source.remote": "À distance",

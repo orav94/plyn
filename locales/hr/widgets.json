@@ -23,6 +23,7 @@
   "widgets.tracks.decoded_in_app_stereo": "{track} · reproducira se u stereu",
   "widgets.action.mark_watched": "Označi kao pogledano",
   "widgets.action.mark_unwatched": "Označi kao nepogledano",
+  "widgets.spoiler.summary_hidden": "Opis je skriven do gledanja",
   "widgets.action.play_start": "Pokreni od početka",
   "widgets.action.play_trailer": "Pokreni najavu",
   "widgets.source.remote": "Udaljeno",

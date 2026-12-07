@@ -41,7 +41,7 @@ pub(super) fn base_root_inputs() -> RootInputs {
         signed_in: true, multi_user: false, library_count: 0,
         auto_sign_in: false, detail_autoplay: plx_plex::plex::session::DetailAutoplay::Trailers, resolution: UiResolution::Auto, resolution_offered: true,
         language: plx_os::i18n::Preference::System,
-        under_posters: plx_plex::plex::session::UnderPosters::DEFAULT, plaintext: Vec::new(),
+        under_posters: plx_plex::plex::session::UnderPosters::DEFAULT, hide_spoilers: plx_plex::plex::session::HideSpoilers::Off, plaintext: Vec::new(),
         library_order: plx_os::i18n::msg::library_order_value_server().to_string(),
     }
 }
@@ -101,6 +101,10 @@ fn every_settings_row_fits_its_column_in_every_language() {
         ] {
             overflowing_root(&format!("{tag} detail_autoplay={detail_autoplay:?}"),
                 &RootInputs { detail_autoplay, ..base_root_inputs() }, &mut out);
+        }
+        for hide_spoilers in plx_plex::plex::session::HideSpoilers::LADDER {
+            overflowing_root(&format!("{tag} hide_spoilers={hide_spoilers:?}"),
+                &RootInputs { hide_spoilers, ..base_root_inputs() }, &mut out);
         }
         overflowing_root(&format!("{tag} resolution row hidden"),
             &RootInputs { resolution_offered: false, ..base_root_inputs() }, &mut out);

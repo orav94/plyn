@@ -119,6 +119,10 @@
     "value": "Mark as Unwatched",
     "description": "Action verb shared by the media context menu and detail-page controls."
   },
+  "widgets.spoiler.summary_hidden": {
+    "value": "Description hidden until watched",
+    "description": "Stands in place of an unwatched episode's synopsis while Settings > Libraries > Hide spoilers is set to hide descriptions (the detail page's episode strip, the episode's page, the player's Info section). A short neutral line; it must not hint at the content."
+  },
   "widgets.action.play_start": {
     "value": "Play from Start",
     "description": "Action verb shared by the media context menu and detail-page controls."
