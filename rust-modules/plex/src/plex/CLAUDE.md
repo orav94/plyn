@@ -113,7 +113,7 @@ conservative choice) learn nothing. It lives in `Preferences::server_key_pins`, 
 `ProfileCreds`, which are cloned per profile), soft-parsed and skipped while empty.
 **It is in the PUBLIC preferences, so sign-out forgets it by an explicit rule, not with the
 credentials:** `Mutation::ClearTenure` retains `public.preferences` whole except the keys in
-`storage::state::ACCOUNT_BOUND_PREFERENCES` (the account's own lists, `server_key_pins` and `plaintext_consent`, issue #385, and every profile's remembered browsing and playback memory: `track_memory`, `subtitle_offsets`, `version_choices`, `library_sorts` and `last_library`; read the constant for the current set), so sign-out — and "Delete all
+`storage::state::ACCOUNT_BOUND_PREFERENCES` (the account's own lists, `server_key_pins` and `plaintext_consent`, issue #385, and every profile's remembered browsing and playback memory: `track_memory`, `movie_track_memory`, `subtitle_offsets`, `version_choices`, `library_sorts` and `last_library`; read the constant for the current set), so sign-out — and "Delete all
 local data", which runs it first — leaves the stored record with no learned key, and the next account to sign in opens with none
 (`migration_tests::helper_signout_forgets_the_learned_server_keys_and_the_next_account_inherits_none`;
 for the answers, `helper_signout_forgets_the_plaintext_answers_and_signing_back_in_asks_again`).
@@ -518,7 +518,7 @@ a dead source is **absent** from Home and states itself in its own library secti
   at sign-out like every `ACCOUNT_BOUND = true` row in `prefs::DESCRIPTORS`, but their records carry no
   account stamp, so the one login that is not a sign-out, a stored session that could not be activated
   in `app/boot.rs`, would leave them to the next account: `replace_after_reauthentication_guarded_with_outcome`
-  clears all three, and the Home pins and recent searches, when the login's owner identity (`owner_identity`, the roster admin's plex.tv id; never the token, which every sign-in mints anew) differs from the stored one or either is unknown), and the four memory-door lists `track_memory`, `subtitle_offsets`, `version_choices` and `recent_channels`, Live TV's per-profile Recent row), flattened (`#[serde(flatten)] prefs`) into BOTH on-disk
+  clears all three, and the Home pins and recent searches, when the login's owner identity (`owner_identity`, the roster admin's plex.tv id; never the token, which every sign-in mints anew) differs from the stored one or either is unknown), and the five memory-door lists `track_memory`, `movie_track_memory`, `subtitle_offsets`, `version_choices` and `recent_channels`, Live TV's per-profile Recent row), flattened (`#[serde(flatten)] prefs`) into BOTH on-disk
   forms — the legacy file's `Session` and the canonical preference record — declared before each
   form's own `extensions`, so the flatten takes its keys first and the unknown-key map still sees
   only keys nobody models. A new key of that kind is a `Preferences` field (its serde attributes
@@ -555,8 +555,9 @@ a dead source is **absent** from Home and states itself in its own library secti
   the table to the struct (T-fields), to the os layer's `ACCOUNT_BOUND_PREFERENCES` (T-account) and to
   each row's parse policy (T-parse), both ways; a field with no row, or a row with no field, fails
   there.
-  The four memory-door lists (`track_memory`: each profile's remembered audio and subtitle picks per
-  show, `prefs/track_memory.rs`; `subtitle_offsets`; `version_choices`, the file Resume and Play start for an item; `recent_channels`: Live TV's Recent row, capped
+  The five memory-door lists (`track_memory`: each profile's remembered audio and subtitle picks per
+  show, `prefs/track_memory.rs`; `movie_track_memory`: the same picks per movie, in the same file,
+  under `track_memory`'s rules with a list, cap (64) and budget (33 KiB) of its own; `subtitle_offsets`; `version_choices`, the file Resume and Play start for an item; `recent_channels`: Live TV's Recent row, capped
   at `MAX_RECENT`, written by `Bridge::note_live_tune` through `route::remember`) have no `Copy` value and no whole-list accessor:
   their markers implement `Row` only (not `ListRow`), and they are written only through
   `ProfileMemory::upsert_with`. `track_memory` is account-bound (no stamp, no write; a write prunes
@@ -568,7 +569,9 @@ a dead source is **absent** from Home and states itself in its own library secti
   boot or a dev token reads none; matched by `route/track_memory.rs`, ranked above the PMS selection by `plan.rs`)
   and WRITTEN by the track menu: an explicit pick on an episode carries its descriptor
   (`TrackCommit`'s `memo`), `route::commit_audio_pick` / `commit_subtitle_pick` call `route::remember`
-  when the route accepted the pick, and nothing else writes it (a movie, an unseated boot, an
+  when the route accepted the pick (and so does the Audio & Subtitles panel's `route::commit_preplay_pick`),
+  and nothing else writes it (a movie's pick goes to `movie_track_memory` instead, read and written the
+  same way under the movie's own ratingKey; a trailer or extra, an unseated boot, an
   automatic choice and a harness setup commit remember nothing; the harness's
   `plxnative-trackmemory=clear` removes entries through the same door, and `=fill[:N]` writes N worst-case
   shows through it to read the DB8 write cost at the budget). A remembered Off beats the
@@ -681,9 +684,9 @@ a dead source is **absent** from Home and states itself in its own library secti
   helper starts from; the sealed credentials are sized as the helper will seal them, `Seal`: ACL-only,
   keymanager, or whichever of the two is larger when a fallback is permitted) and, if it
   would not fit, sheds from the payload `server_catalog` (a regenerable Frame-0 hint cache inside
-  `profile_prefs`), then `track_memory`, then `subtitle_offsets`, then `version_choices`, then
+  `profile_prefs`), then `track_memory`, then `movie_track_memory`, then `subtitle_offsets`, then `version_choices`, then
   `library_sorts` (`prefs::shed_memory`; the same oldest-from-the-largest-record rule as the
-  household budget for the four memory lists), only as far as it needs, and logs `prefs: evicted <n> <list> entries to fit
+  household budget for the five memory lists), only as far as it needs, and logs `prefs: evicted <n> <list> entries to fit
   the 256 KiB document`. The live session keeps what the payload lost until the next load. It never
   refuses a write: with nothing sheddable left the os layer still does, as before. The file backend
   has no cap and no guard. A stored document already AT the cap leaves no room for the strict tier's

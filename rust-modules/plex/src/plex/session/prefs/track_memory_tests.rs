@@ -630,3 +630,22 @@ fn eviction_matches_a_naive_reference_over_a_random_walk() {
     assert!(evictions > 20, "the walk must keep running into the budget ({evictions})");
 }
 
+
+/// **The document guard sheds the movie list after the show list**, by the same eviction rule
+/// (`shed_memory`): with nothing else to shed and the guard never satisfied, the shows go first,
+/// then the movies, and the guard reports both.
+#[test]
+fn the_document_guard_sheds_movies_after_shows() {
+    let mut p = Preferences::default();
+    let mut shows = Vec::new();
+    assert!(put(&mut shows, "", typical(1)));
+    p.track_memory = shows;
+    let mut movies = Vec::new();
+    assert!(put_movie(&mut movies, "", MovieTrackMemoryEntry::new(MACHINE, "77", Some(audio_pick()), None)));
+    assert!(put_movie(&mut movies, "", MovieTrackMemoryEntry::new(MACHINE, "78", Some(audio_pick()), None)));
+    p.movie_track_memory = movies;
+    let mut value = serde_json::to_value(&p).unwrap();
+    let shed = super::shed_memory(&mut value, |_| true);
+    assert_eq!(shed, vec![("track_memory", 1), ("movie_track_memory", 2)]);
+    assert!(value.get("movie_track_memory").is_none(), "an emptied list leaves the payload: {value}");
+}

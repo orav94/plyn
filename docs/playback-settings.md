@@ -96,17 +96,23 @@ nothing (never a full track), and switching the audio switches
 the forced track with it. It sits in the order below exactly where a remembered Off does, and it is
 not remembered again by an OK on the row that already holds it.
 Order: this playback's own pick, then (subtitles only) a subtitle file the
-server has already selected, then what the profile remembered for the show (episodes only), then
+server has already selected, then what the profile remembered for the show (an episode) or for the
+movie itself (a movie), then
 existing PMS item selections, then explicit show preferences, then account defaults. The remembered
-pick is written by the track menu: choosing an audio or subtitle track (or Off) while an episode
-plays remembers it for that show under the seated profile, and the next episode of the show starts on
-the same pick, matched by language, forced/SDH and the like rather than by stream id. A remembered
+pick is written by the track menu and by the detail page's Audio & Subtitles panel: choosing an
+audio or subtitle track (or Off) for an episode remembers it for that show under the seated profile,
+and the next episode of the show starts on the same pick; choosing one for a movie remembers it for
+that movie, and the movie's next play (Resume, Play again, another of its versions) starts on it.
+Either is matched by language, forced/SDH and the like rather than by stream id, which is also how a
+movie's pick finds its track in another version of the movie. A movie's memory is its own: it is
+kept in a list apart from the shows' (each holds 64 entries a profile, the oldest dropped first), so
+movies never push a show out, and a trailer or other extra remembers nothing. A remembered
 external subtitle (a sidecar or downloaded file) cannot be reused as that file: the next episode has
 its own, so the pick means that episode's text sidecar of the same language and forced-ness, drawn by
 the app wherever it can draw a sidecar and burned on a video re-encode. With no such sidecar the
 episode's embedded track of that language and forced-ness is used if it has one; with neither, the
 memory steps aside and the order continues (it never falls to Off). When a fresh
-play of an episode applies a remembered pick on a direct play, the app also writes the applied tracks
+play of an episode or a movie applies a remembered pick on a direct play, the app also writes the applied tracks
 to the server once, on the first decoded frame, so the server's selection for that viewer matches
 the screen (a forced track that only the container's own track names reveal, found on that frame,
 is the subtitle written, in that one write); a declined or fall-through pick, a retry and a
@@ -114,7 +120,8 @@ transcode write nothing, a Part with a
 downloaded subtitle gets no subtitle write (a forced track found on that frame included), and a
 pick the viewer makes first carries its own write (after an audio pick, the forced track found on that
 frame is then written on its own, as any subtitle change during playback is, unless the Part carries a
-downloaded subtitle; a subtitle pick has no track left to find and writes nothing more). A movie's pick, a pick the route refused (Force Direct Play), an automatic choice and an OK on the subtitle already
+downloaded subtitle; a subtitle pick has no track left to find and writes nothing more). A pick on a
+trailer or extra, a pick the route refused (Force Direct Play), an automatic choice and an OK on the subtitle already
 showing are not remembered. A remembered Off and a remembered Forced only beat the account's rule
 and the server's embedded selection, and unlike a remembered track neither falls through to them
 (Forced only with no forced track shows nothing). A subtitle file the server has selected for the

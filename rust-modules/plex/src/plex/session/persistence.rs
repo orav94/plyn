@@ -680,7 +680,7 @@ pub(super) fn projected_document(
 /// projected document is measured with the os layer's own counting rule (`state::logical_size`;
 /// the loaded envelope, ledger and any pending refresh are in hand, and future preference keys
 /// preserved above count), and if it would not fit, regenerable Frame-0 hints and per-profile
-/// memory are shed from the payload — `server_catalog`, `track_memory`, `subtitle_offsets`,
+/// memory are shed from the payload — `server_catalog`, `track_memory`, `movie_track_memory`, `subtitle_offsets`,
 /// `version_choices`, then `library_sorts` (`prefs::shed_memory`) — only as far as the document
 /// needs.
 ///

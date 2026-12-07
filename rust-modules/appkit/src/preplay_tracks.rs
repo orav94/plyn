@@ -19,8 +19,9 @@
 //!
 //! **A pick is the user pick the in-player menu makes**: [`commit`] is
 //! [`plx_media::route::commit_preplay_pick`], which queues `PUT /library/parts/{id}?audioStreamID=..
-//! &subtitleStreamID=..` (Off = `subtitleStreamID=0`) and, for an episode, writes the show's track
-//! memory, so the start's plan reads the pick instead of the old selection.
+//! &subtitleStreamID=..` (Off = `subtitleStreamID=0`) and writes the track memory (an episode's
+//! under its show, a movie's under the movie itself), so the start's plan reads the pick instead of
+//! the old selection, and so does every later start of the show or the movie.
 //!
 //! **One pick value.** What is chosen is a [`plx_data::metadata::PreplayPick`] (part, audio stream,
 //! subtitle as `Server` / `Off` / `Track`): the metadata store owns it; `MetadataCmd::PatchTracks`
@@ -258,7 +259,7 @@ pub fn pick_of(row: PickRow) -> Pick {
     }
 }
 
-/// A pick, resolved to the stream ids the PUT carries, the descriptors the show's memory keeps and
+/// A pick, resolved to the stream ids the PUT carries, the descriptors the track memory keeps and
 /// the [`PreplayPick`] that is the one value of what is chosen.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Selection {

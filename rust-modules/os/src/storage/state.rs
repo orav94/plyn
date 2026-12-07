@@ -1885,6 +1885,28 @@ mod tests {
             json!({"language": "be", "auto_sign_in": true}));
     }
 
+    /// Sign-out forgets a profile's movie track memory the same way: the list names a server and a
+    /// movie, and belongs to the account that watched it.
+    #[test]
+    fn clear_tenure_forgets_the_movie_track_memory() {
+        assert!(ACCOUNT_BOUND_PREFERENCES.contains(&"movie_track_memory"));
+        let state = initial();
+        let setting = Mutation::UpdatePreferences {
+            public: PublicPayload {
+                preferences: json!({
+                    "language": "be", "auto_sign_in": true,
+                    "movie_track_memory": [{"user": "", "account": "0011223344556677", "items": [
+                        {"machine_id": "m", "rating_key": "77", "subtitle": {"mode": "off"}}]}],
+                }),
+                ..PublicPayload::default()
+            },
+        };
+        let (state, _) = state.apply(&operation(&state, 2, setting)).unwrap();
+        let clear = Mutation::ClearTenure { auth_generation: generation(4) };
+        let (cleared, _) = state.apply(&operation(&state, 3, clear)).unwrap();
+        assert_eq!(cleared.public.preferences, json!({"language": "be", "auto_sign_in": true}));
+    }
+
     /// The taught hold hints are the television's, not the account's: sign-out keeps them, so the
     /// self-appearing hint does not teach a second time after the next sign-in.
     #[test]
