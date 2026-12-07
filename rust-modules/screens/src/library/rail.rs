@@ -62,8 +62,11 @@ pub(super) struct RailHint {
 impl RailHint {
     /// Whether the rail should be shown for this hint; `in_rail` is focus already on a letter,
     /// which always keeps it up.
+    ///
+    /// The threshold is a velocity of the 1x spring, so it is judged at the frame's animation speed
+    /// (`motion::anim_vel`): a faster spring's single row step peaks proportionally faster.
     pub(super) fn wants_rail(self, in_rail: bool) -> bool {
-        in_rail || self.right_edge || self.scroll_vel.abs() > FAST_SCROLL_VEL
+        in_rail || self.right_edge || self.scroll_vel.abs() > plx_machine::motion::anim_vel(FAST_SCROLL_VEL)
     }
 }
 

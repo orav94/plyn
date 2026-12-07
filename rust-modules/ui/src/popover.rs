@@ -1275,7 +1275,8 @@ pub mod host {
     pub fn set_reflow(on: bool, dt: f32) {
         if FADE_ON.load(Relaxed) && matches!(held(), Held::Ground(_)) {
             // the new ground exists: the old look gives way to it
-            let b = (f32::from_bits(FADE_B.load(Relaxed)) + dt / CROSSFADE_S).min(1.0);
+            // on animation time: it hands over from the reflow the springs just finished
+            let b = (f32::from_bits(FADE_B.load(Relaxed)) + plx_machine::motion::anim_dt(dt) / CROSSFADE_S).min(1.0);
             FADE_B.store(b.to_bits(), Relaxed);
             if b >= 1.0 {
                 end_fade();

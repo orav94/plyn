@@ -40,7 +40,7 @@
 use super::{
     DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, HideSpoilers, LastLibrary, LibraryOrder, LibraryViews, NativeAudioRefusal, NextEpisodeMode, OpaqueExtensions,
     PlaintextConsent, HoldHintTaught, PlaybackQuality, ServerKeyPin, Session, SkipInterval, SubtitleBackground, SubtitleOffsetEntry, SubtitleOffsets, SubtitlePosition,
-    SubtitleSize, SubtitleTone, UiResolution, UnderPosters, VersionChoiceEntry, VersionChoices,
+    SubtitleSize, SubtitleTone, UiResolution, AnimationSpeed, UnderPosters, VersionChoiceEntry, VersionChoices,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -222,6 +222,13 @@ pub struct Preferences {
     /// unchanged. Soft-parsed: a spelling this build does not know costs the preference only.
     #[serde(default, deserialize_with = "de_soft_ui_resolution", skip_serializing_if = "is_default_ui_resolution")]
     pub ui_resolution: UiResolution,
+    /// **Animation speed** ([`AnimationSpeed`]): the factor every moving animation runs at.
+    /// Install-wide, not per profile: it describes the television, and the runner applies it before
+    /// anyone is seated. Absence is Normal (the interface as authored); skipped at the default so a
+    /// session predating the field, committed replay fixtures included, serializes exactly as it did.
+    /// Soft-parsed: a spelling this build does not know costs the preference only.
+    #[serde(default, deserialize_with = "de_soft_animation_speed", skip_serializing_if = "is_default_animation_speed")]
+    pub animation_speed: AnimationSpeed,
     /// **Which "Hold [OK] for options" hints this install has been taught** ([`HoldHintTaught`],
     /// `plx_ui::hold_hint`): the self-appearing hint stands once per install per surface, so the
     /// flags survive relaunches. Install-wide, kept across sign-out, shared by every profile (it is
@@ -728,6 +735,10 @@ setting!(AutoSignInPref: bool = auto_sign_in, "auto_sign_in", Install,
     account false, live false, settings None, parse BoolOff);
 setting!(UiResolutionPref: UiResolution = ui_resolution, "ui_resolution", Install,
     account false, live false, settings None, parse Soft);
+// Applied on the next frame, but not by a media cell: the runner reads it from the captured session
+// (`app/run.rs`), so `live` (the media layer's own cells, all per profile) is false.
+setting!(AnimationSpeedPref: AnimationSpeed = animation_speed, "animation_speed", Install,
+    account false, live false, settings None, parse Soft);
 setting!(HoldHintTaughtPref: HoldHintTaught = hold_hint_taught, "hold_hint_taught", Install,
     account false, live false, settings None, parse Soft);
 setting!(LastHeroBlurPref: Option<[[f32; 3]; 4]> = last_hero_blur, "last_hero_blur", Install,
@@ -830,6 +841,7 @@ pub const DESCRIPTORS: &[Descriptor] = &[
     Descriptor::of::<DetailAutoplayPref>(),
     Descriptor::of::<LastHeroBlurPref>(),
     Descriptor::of::<UiResolutionPref>(),
+    Descriptor::of::<AnimationSpeedPref>(),
     Descriptor::of::<HoldHintTaughtPref>(),
     Descriptor::of::<PlaintextConsentRow>(),
     Descriptor::of::<ServerKeyPinsRow>(),
@@ -1922,6 +1934,16 @@ where
     Ok(serde_json::from_value::<UiResolution>(v).unwrap_or_default())
 }
 
+pub(super) fn de_soft_animation_speed<'de, D>(d: D) -> Result<AnimationSpeed, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Ok(v) = serde_json::Value::deserialize(d) else {
+        return Ok(AnimationSpeed::default());
+    };
+    Ok(serde_json::from_value::<AnimationSpeed>(v).unwrap_or_default())
+}
+
 /// The taught flags are a preference too: an unreadable shape is "not taught".
 pub(super) fn de_soft_hold_hint_taught<'de, D>(d: D) -> Result<HoldHintTaught, D::Error>
 where
@@ -1940,6 +1962,10 @@ pub(super) fn is_default_hold_hint_taught(taught: &HoldHintTaught) -> bool {
 /// `skip_serializing_if` needs a function, not just `PartialEq` with `Default::default()`.
 pub(super) fn is_default_ui_resolution(mode: &UiResolution) -> bool {
     *mode == UiResolution::default()
+}
+
+pub(super) fn is_default_animation_speed(speed: &AnimationSpeed) -> bool {
+    *speed == AnimationSpeed::default()
 }
 
 /// The audio-enhancement toggle is a preference too: an unknown shape degrades to both flags

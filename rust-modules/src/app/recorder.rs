@@ -1695,6 +1695,28 @@ mod tests {
         eprintln!("product wire fingerprint: {old:#018x} -> {:#018x}",state_fp());
     }
 
+    /// **The runner's animation speed** (`run::animation_speed`): the install's Animation speed when no
+    /// recorder is armed, and 1x while recording or replaying, whatever the install chose, so a
+    /// fixture's spring hashes never depend on the setting.
+    #[test]
+    fn the_runner_applies_the_install_animation_speed_except_under_a_recorder() {
+        use plx_plex::plex::session::{AnimationSpeed, Session};
+        let _serial = plx_base::testlock::serial();
+        let (_runtime, mut retained) = super::super::bridge::BridgeRetained::for_test(|| 0);
+        let speed = super::super::run::animation_speed;
+        assert_eq!(speed(&Recplay::Off, &retained), 1.0, "a session that never chose runs at 1x");
+        for (choice, factor) in [(AnimationSpeed::Fast, 1.5), (AnimationSpeed::Faster, 2.0), (AnimationSpeed::Fastest, 3.0)] {
+            retained.set_session_for_test(std::sync::Arc::new(Session::default().with_animation_speed(choice)));
+            assert_eq!(speed(&Recplay::Off, &retained), factor, "{choice:?}");
+            let initial = super::super::bootstrap::Initial::synthetic_home(1, 32517, None).unwrap();
+            let recording = Recplay::recording_with_sink(&initial, Box::new(plx_ui::rec::MemSink::default())).unwrap();
+            assert_eq!(speed(&recording, &retained), 1.0, "recording runs at 1x");
+            let manifest = Header::new(state_fp(), &initial).to_json().to_string();
+            let replay = replay_for_test(Recording::parse(&manifest, &[], state_fp()).unwrap(), ReplayMode::Targets);
+            assert_eq!(speed(&replay, &retained), 1.0, "replay runs at 1x");
+        }
+    }
+
     fn replay_for_test(rec:Recording, mode:ReplayMode) -> Recplay {
         Recplay::Replaying(Replay { resolution:ResolutionReplay {mode,..Default::default()}, rec,
             at:0,graded:0,diverged:0,present_diffs:0,result_diffs:0,land_diffs:0,result_at:0,

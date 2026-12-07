@@ -668,14 +668,14 @@ impl Drop for Root {
     }
 }
 
-/// **The file backend keeps only `language` and `ui_resolution` at sign-out** (session.rs
+/// **The file backend keeps only `language`, `ui_resolution` and `animation_speed` at sign-out** (session.rs
 /// `clear_for_erase`: the credential-free `install_preferences::save` before the credential file
 /// goes; both are install-wide choices the next launch reads before anyone is signed in). Every
 /// other preference, the per-profile lists and the install-wide scalars alike, is gone on the next
 /// boot: that is today's fact, and it is what the per-profile move must not silently widen or
 /// narrow.
 #[test]
-fn the_file_backend_keeps_only_the_language_and_resolution_at_sign_out() {
+fn the_file_backend_keeps_only_the_install_choices_at_sign_out() {
     use plx_os::i18n::Preference;
     let _serial = plx_base::testlock::serial();
     let root = Root::new("signout-keeps-language");
@@ -683,7 +683,7 @@ fn the_file_backend_keeps_only_the_language_and_resolution_at_sign_out() {
     redirect_for_test(None);
     redirect_candidates_for_test(Some(vec![root.dir.join("legacy-auth.json")]));
 
-    save(&all_non_default().with_ui_resolution(UiResolution::Hd720));
+    save(&all_non_default().with_ui_resolution(UiResolution::Hd720).with_animation_speed(super::AnimationSpeed::Faster));
     assert_eq!(peek().prefs.subtitle_size, SubtitleSize::Large, "setup: the non-default preferences are stored");
     assert_eq!(peek().language, Preference::Be);
     assert_eq!(peek().ui_resolution(), UiResolution::Hd720);
@@ -697,12 +697,14 @@ fn the_file_backend_keeps_only_the_language_and_resolution_at_sign_out() {
 
     assert_eq!(fresh.language, Preference::Be, "language is kept");
     assert_eq!(fresh.ui_resolution(), UiResolution::Hd720, "and so is the Interface resolution");
+    assert_eq!(fresh.animation_speed(), super::AnimationSpeed::Faster, "and the Animation speed");
     // A session minted after sign-out is a FRESH one, not `Session::default()`: it writes the
     // explicit fresh quality (`auto`) and has trailer autoplay on. Neither is a kept preference.
     let mut expected = legacy(&Session::default());
     expected["client_id"] = json!("new-install-id");
     expected["language"] = json!("be");
     expected["ui_resolution"] = json!("720p");
+    expected["animation_speed"] = json!("faster");
     expected["playback_quality"] = json!("auto");
     expected["trailer_autoplay"] = json!(true);
     assert_eq!(legacy(&fresh), expected, "everything else is the fresh-install session");
@@ -807,4 +809,30 @@ fn subtitle_background_is_omitted_at_default_and_round_trips_each_rung() {
         assert_eq!(parsed.prefs.subtitle_background, SubtitleBackground::None);
         assert!(legacy_key(&parsed, "subtitle_background").is_none());
     }
+}
+
+/// **Animation speed round-trips and is omitted at its default** (Settings > System > Animation
+/// speed): a session that never chose it serializes exactly as before the key existed, every rung
+/// reads back from both stored forms, and a spelling this build does not know is Normal.
+#[test]
+fn animation_speed_is_omitted_at_default_and_round_trips_every_rung() {
+    use super::AnimationSpeed;
+    assert_eq!(Preferences::default().animation_speed, AnimationSpeed::Normal);
+    assert!(legacy(&Session::default()).get("animation_speed").is_none());
+    assert!(public(&Session::default())["preferences"].get("animation_speed").is_none());
+    assert_eq!(legacy_from(json!({})).animation_speed(), AnimationSpeed::Normal);
+
+    for (speed, tag) in [(AnimationSpeed::Fast, "fast"), (AnimationSpeed::Faster, "faster"), (AnimationSpeed::Fastest, "fastest")] {
+        let chosen = Session::default().with_animation_speed(speed);
+        assert_eq!(legacy_key(&chosen, "animation_speed"), Some(json!(tag)));
+        assert_eq!(canonical_key(&chosen, "animation_speed"), Some(json!(tag)));
+        assert_eq!(legacy_from(json!({ "animation_speed": tag })).animation_speed(), speed);
+        assert_eq!(speed.tag(), tag);
+    }
+    for bad in [json!("ludicrous"), json!(null), json!(3), json!(true)] {
+        let parsed = legacy_from(json!({ "animation_speed": bad }));
+        assert_eq!(parsed.animation_speed(), AnimationSpeed::Normal);
+        assert!(legacy_key(&parsed, "animation_speed").is_none());
+    }
+    assert_eq!(AnimationSpeed::LADDER.map(AnimationSpeed::factor), [1.0, 1.5, 2.0, 3.0]);
 }

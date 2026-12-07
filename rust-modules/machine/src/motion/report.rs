@@ -16,6 +16,8 @@ thread_local! {
     static DECOR: Cell<u32> = const { Cell::new(0) };
 
     static DT: Cell<f32> = const { Cell::new(1.0 / 60.0) };
+    /// The frame's animation speed factor ([`set_speed`]): 1.0 unless the runner says otherwise.
+    static SPEED: Cell<f32> = const { Cell::new(1.0) };
     static CLOCK_US: Cell<u64> = const { Cell::new(0) };
     #[cfg(any(test, feature = "test-support"))]
     static LOCAL_MOTION: Cell<u32> = const { Cell::new(0) };
@@ -54,6 +56,18 @@ pub fn frame_begin_judging_rest_with(dt: f32, rest_dt: f32) {
     CLOCK_US.set(CLOCK_US.get().wrapping_add((dt * 1_000_000.0).round().max(0.0) as u64));
 }
 pub fn now_ms() -> u32 { (CLOCK_US.get() / 1000) as u32 }
+/// **The frame's animation speed** (Settings > System > Animation speed), captured by the runner
+/// once per frame right after [`frame_begin_judging_rest_with`], beside the `dt` it stamps, and read by
+/// every integrator through [`super::speed`]. It scales ANIMATION time only: the frame clock
+/// ([`now_ms`], `Tick`, the `dt` a step is handed) stays real time, so the marquee, the spinners and
+/// every wait on the viewer keep their pace. A recording or a replay runs at 1.0 (the runner's
+/// choice), so a fixture's hashes never depend on it. Anything that is not a finite positive number
+/// is 1.0, so a bad value can only ever cost the setting.
+pub fn set_speed(speed: f32) {
+    SPEED.set(if speed.is_finite() && speed > 0.0 { speed } else { 1.0 });
+}
+/// The speed [`set_speed`] last captured on this thread; 1.0 until it is called.
+pub fn speed() -> f32 { SPEED.get() }
 pub fn settled(pos: f32, target: f32, vel: f32) -> bool {
     let dt = DT.get();
     // Invalid arithmetic must never make a visibly broken animation look quiet.
@@ -127,11 +141,26 @@ pub fn note_jump(changed: bool) {
     if DEPTH.get() == 0 { PAGE_JUMPED.set(true); }
 }
 
+/// Runs at animation speed `speed` on this thread until the guard drops, then back to 1.0 — a
+/// test's way to step the shared machinery as the runner would at that setting.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn speed_for_test(speed: f32) -> SpeedForTest {
+    set_speed(speed);
+    SpeedForTest(())
+}
+#[cfg(any(test, feature = "test-support"))]
+pub struct SpeedForTest(());
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for SpeedForTest {
+    fn drop(&mut self) { set_speed(1.0); }
+}
 #[cfg(any(test, feature = "test-support"))]
 pub fn take_local_motion() -> u32 { LOCAL_MOTION.replace(0) }
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_for_test() {
     frame_begin(1.0 / 60.0);
+    SPEED.set(1.0);
     FROZEN.set(false);
     LOCAL_MOTION.set(0);
 }

@@ -1290,7 +1290,7 @@ impl HeaderSwap {
             let running = self.glides.iter().find(|running| same_item(&running.item, &new.item))?;
             let span = new.to - new.from;
             (span.abs() >= SAME_X).then(|| ((running.to - running.from) * self.slide.vel / span, span.abs()))
-        }).max_by(|a, b| a.1.total_cmp(&b.1)).map_or(0.0, |(rate, _)| rate.clamp(0.0, crate::widgets::K_TAB_CAP.sqrt()))
+        }).max_by(|a, b| a.1.total_cmp(&b.1)).map_or(0.0, |(rate, _)| rate.clamp(0.0, plx_machine::motion::omega(crate::widgets::K_TAB_CAP)))
     }
 
     /// The row `old` is being replaced by `new`: start a swap when a slotted control changed (its

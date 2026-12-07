@@ -237,7 +237,8 @@ impl PopoverMotion {
     /// appear 0, then `appear` rises over [`DIP_IN_MS`] on the dip's smoothstep and lands exactly on
     /// its target. Time-driven, so a frame dump and a replay see the same curve.
     fn step_dip(&mut self, t: Tick, present: &mut PresentHandle<'_>) {
-        self.dip_ms += t.dt() * 1000.0;
+        // animation time (Animation speed); the text hold above is a budget and stays real
+        self.dip_ms += plx_machine::motion::anim_dt(t.dt()) * 1000.0;
         self.vel = 0.0;
         if self.dip_ms >= DIP_OUT_MS + DIP_IN_MS {
             self.appear = self.target;

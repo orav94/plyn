@@ -63,7 +63,7 @@ pub use playback_options::{DetailAutoplay, DolbyVisionMode, InstantDpadSeeking, 
 pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, put_own, stored_marker_grants, stored_server_catalog, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
     DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, HideSpoilersPref, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsPref,
     ProfilePrefsRecord, ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipIntervalPref,
-    SubtitleBackgroundPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, UnderPostersPref};
+    SubtitleBackgroundPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, AnimationSpeedPref, UnderPostersPref};
 use prefs::ProfileMemory;
 use plx_os::tv::authority::{authority as storage_authority, Authority};
 use serde::de::DeserializeOwned;
@@ -1694,6 +1694,52 @@ impl UiResolution {
     }
 }
 
+/// **How fast the interface animates** (Settings > System > Animation speed): one factor on every
+/// moving animation, the springs' natural frequency and the timed ramps tied to a move alike
+/// (`plx_machine::motion::omega`), so the curves keep their shape and only their pace changes. The
+/// frame clock, the marquee, the spinners and every wait on the viewer keep real time.
+/// Install-wide (a property of the television, not of a person) and applied on the next frame: the
+/// runner reads it from the captured session once per frame. Absence, and any spelling this build
+/// does not know, is `Normal`, the interface as authored.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnimationSpeed {
+    #[default]
+    #[serde(rename = "normal")]
+    Normal,
+    #[serde(rename = "fast")]
+    Fast,
+    #[serde(rename = "faster")]
+    Faster,
+    #[serde(rename = "fastest")]
+    Fastest,
+}
+
+impl AnimationSpeed {
+    /// Every option, the order the picker lists them in.
+    pub const LADDER: [AnimationSpeed; 4] =
+        [AnimationSpeed::Normal, AnimationSpeed::Fast, AnimationSpeed::Faster, AnimationSpeed::Fastest];
+
+    /// The factor the frame's animation time runs at: 1x, 1.5x, 2x, 3x.
+    pub fn factor(self) -> f32 {
+        match self {
+            AnimationSpeed::Normal => 1.0,
+            AnimationSpeed::Fast => 1.5,
+            AnimationSpeed::Faster => 2.0,
+            AnimationSpeed::Fastest => 3.0,
+        }
+    }
+
+    /// The serialized spelling, for an identity comparison that must not depend on the language.
+    pub fn tag(self) -> &'static str {
+        match self {
+            AnimationSpeed::Normal => "normal",
+            AnimationSpeed::Fast => "fast",
+            AnimationSpeed::Faster => "faster",
+            AnimationSpeed::Fastest => "fastest",
+        }
+    }
+}
+
 /// **How bright the player's overlay and captions are drawn while the picture is HDR** — one per
 /// profile, like [`SubtitleTone`]. A television maps graphics white in an HDR picture to a far
 /// brighter level than the same white in SDR (the HUD and the captions are graphics; the panel
@@ -2793,6 +2839,18 @@ impl Session {
         self.prefs.ui_resolution
     }
 
+    /// How fast the interface animates; see [`AnimationSpeed`].
+    pub fn animation_speed(&self) -> AnimationSpeed {
+        self.prefs.animation_speed
+    }
+
+    /// This session with the Animation speed set, every other field intact.
+    pub fn with_animation_speed(&self, speed: AnimationSpeed) -> Self {
+        let mut next = self.clone();
+        next.prefs.animation_speed = speed;
+        next
+    }
+
     /// Which hold hints this install has been taught; see [`HoldHintTaught`].
     pub fn hold_hint_taught(&self) -> HoldHintTaught {
         self.prefs.hold_hint_taught
@@ -3742,14 +3800,14 @@ pub fn screen_input_revision() -> (u64, u64) {
 #[cfg(any(test, feature = "test-support"))]
 pub fn install_cleared_for_test(ui_resolution: UiResolution) {
     plx_base::testlock::assert_held("cleared screen input fixture");
-    let kept = Retained { language: plx_os::i18n::Preference::System, ui_resolution };
+    let kept = Retained { language: plx_os::i18n::Preference::System, ui_resolution, ..Default::default() };
     set_cache_locked(Cached::Settled(std::sync::Arc::new(ReadState::Cleared { kept })));
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn install_locked_defaults_for_test(ui_resolution: UiResolution) {
     plx_base::testlock::assert_held("locked screen input fixture");
-    let kept = Retained { language: plx_os::i18n::Preference::System, ui_resolution };
+    let kept = Retained { language: plx_os::i18n::Preference::System, ui_resolution, ..Default::default() };
     set_cache_locked(Cached::Transient { state: std::sync::Arc::new(ReadState::Locked { kept }) });
 }
 
@@ -4560,11 +4618,13 @@ fn read_identity(read: &ReadState) -> Vec<u8> {
     match read {
         ReadState::Missing => vec![0],
         ReadState::Blocked => vec![1],
-        ReadState::Locked { kept } => [vec![1], kept.language.tag().as_bytes().to_vec(), kept.ui_resolution.tag().as_bytes().to_vec()].concat(),
+        ReadState::Locked { kept } => [vec![1], kept.language.tag().as_bytes().to_vec(), kept.ui_resolution.tag().as_bytes().to_vec(),
+            kept.animation_speed.tag().as_bytes().to_vec()].concat(),
         // Its own bucket, distinct from both Missing and Locked/Blocked: a concurrent transition
         // into or out of Cleared must be detectable by `DeferredLoad::apply`'s identity check, not
         // silently matched against whichever of those two buckets it happens to share a vec! with.
-        ReadState::Cleared { kept } => [vec![2], kept.language.tag().as_bytes().to_vec(), kept.ui_resolution.tag().as_bytes().to_vec()].concat(),
+        ReadState::Cleared { kept } => [vec![2], kept.language.tag().as_bytes().to_vec(), kept.ui_resolution.tag().as_bytes().to_vec(),
+            kept.animation_speed.tag().as_bytes().to_vec()].concat(),
         ReadState::Ready { session, .. } => serde_json::to_vec(&**session).expect("Session serialization"),
     }
 }
@@ -4733,6 +4793,19 @@ fn kept_for_next_launch(write: &async_persistence::LiveWrite) -> bool {
         | async_persistence::CompletionOutcome::ProtectionUncertain(_)
         | async_persistence::CompletionOutcome::Superseded => false,
     }
+}
+
+/// Blocking persistence seam for the Animation speed picker, dispatched on the storage worker. The
+/// session cache this writes is what the runner reads the speed from, so the pick applies on the
+/// frame after the write lands; it is claimed (the picker's tick) only once it is durable, exactly as
+/// [`set_ui_resolution`] claims its own.
+pub fn set_animation_speed(speed: AnimationSpeed) -> bool {
+    let mut already = false;
+    let write = update_with_outcome(|current| {
+        already = current.animation_speed() == speed;
+        (!already).then(|| current.with_animation_speed(speed))
+    });
+    already || write.is_some_and(|write| kept_for_next_launch(&write))
 }
 
 /// Blocking persistence seam for the Interface resolution picker, dispatched on the storage
@@ -5602,7 +5675,7 @@ pub struct Erasure {
 }
 
 /// Clear the credentials for a sign-out (`all_local == false`), which retains the install-wide
-/// language and Interface resolution, or for "Delete all local data", which then resets the
+/// language, Interface resolution and Animation speed, or for "Delete all local data", which then resets the
 /// language to System.
 ///
 /// A retry carries the first worker's confirmed choices, so a failed auxiliary write cannot
@@ -5748,7 +5821,10 @@ pub fn clear_for_erase(all_local: bool, retry: Option<Retained>) -> Erasure {
             retained.language = plx_os::i18n::Preference::System;
             // The file backend's retained file is gone whole. Native ClearTenure keeps every other
             // public preference, and its Cleared state accepts the removal of `language` alone.
-            if !native { retained.ui_resolution = UiResolution::Auto; }
+            if !native {
+                retained.ui_resolution = UiResolution::Auto;
+                retained.animation_speed = AnimationSpeed::Normal;
+            }
         }
     } else if native && !matches!(outcome, ClearOutcome::Durable { .. })
         && !install_preferences::save(kept) {
@@ -6429,17 +6505,51 @@ mod ui_resolution_tests {
     /// language, in the cached session `peek` serves and in the owned one a writer starts from.
     #[test]
     fn a_signed_out_read_carries_the_resolution_like_the_language() {
-        let kept = Retained { language: plx_os::i18n::Preference::Be, ui_resolution: UiResolution::Sd540 };
+        let kept = Retained { language: plx_os::i18n::Preference::Be, ui_resolution: UiResolution::Sd540, animation_speed: AnimationSpeed::Fastest };
         for read in [ReadState::Cleared { kept }, ReadState::Locked { kept }] {
             for session in [session_from_read(&read), (*session_of(&read)).clone()] {
                 assert_eq!(session.language, plx_os::i18n::Preference::Be);
                 assert_eq!(session.ui_resolution(), UiResolution::Sd540);
+                assert_eq!(session.animation_speed(), AnimationSpeed::Fastest, "and the Animation speed");
                 assert!(session.account_token.is_empty());
             }
         }
         let other = Retained { ui_resolution: UiResolution::Hd720, ..kept };
         assert_ne!(read_identity(&ReadState::Cleared { kept }), read_identity(&ReadState::Cleared { kept: other }),
             "a change of resolution is a change of identity for a deferred load");
+        let slower = Retained { animation_speed: AnimationSpeed::Normal, ..kept };
+        assert_ne!(read_identity(&ReadState::Locked { kept }), read_identity(&ReadState::Locked { kept: slower }),
+            "and so is a change of Animation speed");
+    }
+
+    /// The retained file holds the Animation speed beside the resolution, soft like it: a spelling
+    /// this build does not know costs the speed and nothing else, and Normal is not written, so a file
+    /// for an owner who never chose is byte-identical to an older build's.
+    #[test]
+    fn the_retained_file_is_soft_about_the_animation_speed() {
+        let _serial = plx_base::testlock::serial();
+        let dir = std::env::temp_dir().join(format!("plx-retained-speed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        redirect_candidates_for_test(Some(vec![dir.join("auth.json")]));
+        let path = dir.join("auth.language.json");
+        let be = plx_os::i18n::Preference::Be;
+        for (body, speed) in [
+            (r#"{"version":1,"language":"be","animation_speed":"warp"}"#, AnimationSpeed::Normal),
+            (r#"{"version":1,"language":"be"}"#, AnimationSpeed::Normal),
+            (r#"{"version":1,"language":"be","ui_resolution":"720p","animation_speed":"faster"}"#, AnimationSpeed::Faster),
+        ] {
+            std::fs::write(&path, body).unwrap();
+            assert_eq!(install_preferences::load().map(|kept| (kept.language, kept.animation_speed)), Some((be, speed)), "{body}");
+        }
+        let kept = Retained { language: be, ui_resolution: UiResolution::Auto, animation_speed: AnimationSpeed::Fastest };
+        assert!(install_preferences::save(kept));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"version":1,"language":"be","animation_speed":"fastest"}"#);
+        assert_eq!(install_preferences::load(), Some(kept));
+        assert!(install_preferences::save(Retained { animation_speed: AnimationSpeed::Normal, ..kept }));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"version":1,"language":"be"}"#, "Normal is not written");
+        redirect_candidates_for_test(None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The retained file holds the resolution beside the language, a spelling this build does not
@@ -6460,9 +6570,9 @@ mod ui_resolution_tests {
         ] {
             std::fs::write(&path, body).unwrap();
             let loaded = install_preferences::load();
-            assert_eq!(loaded, Some(Retained { language, ui_resolution: resolution }), "{body}");
+            assert_eq!(loaded, Some(Retained { language, ui_resolution: resolution, animation_speed: Default::default() }), "{body}");
         }
-        assert!(install_preferences::save(Retained { language: plx_os::i18n::Preference::Be, ui_resolution: UiResolution::Auto }));
+        assert!(install_preferences::save(Retained { language: plx_os::i18n::Preference::Be, ui_resolution: UiResolution::Auto, animation_speed: Default::default() }));
         assert!(!std::fs::read_to_string(&path).unwrap().contains("ui_resolution"), "Automatic is not written");
         redirect_candidates_for_test(None);
         let _ = std::fs::remove_dir_all(&dir);

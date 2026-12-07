@@ -274,7 +274,7 @@ struct PendingErase {
     retry_at: u32,
     /// Consecutive clears that reported a surviving credential; drives [`erase_retry_delay`].
     incomplete: u32,
-    /// The install language and Interface resolution the first attempt read before clearing. A
+    /// The install language, Interface resolution and Animation speed the first attempt read before clearing. A
     /// retry carries them, because once the credential file is gone a re-read can no longer see
     /// what to retain.
     kept: Option<plx_plex::plex::session::Retained>,
@@ -1545,7 +1545,8 @@ mod tests {
         let _restore = Restore(plx_os::i18n::saved_preference());
         plx_plex::plex::session::save(&plx_plex::plex::session::Session {
             client_id: "install".into(), account_token: "old".into(), ..Default::default() }
-            .with_ui_resolution(UiResolution::Hd720));
+            .with_ui_resolution(UiResolution::Hd720)
+            .with_animation_speed(plx_plex::plex::session::AnimationSpeed::Fastest));
         assert!(plx_plex::plex::session::set_language(Preference::Be), "setup: a durable language");
         let relaunch = || {
             plx_plex::plex::session::redirect_for_test(Some(session.path()));
@@ -1568,6 +1569,8 @@ mod tests {
             "an ordinary sign-out must keep the install-wide language across relaunch");
         assert_eq!(signed_out.ui_resolution(), UiResolution::Hd720,
             "and the install-wide Interface resolution");
+        assert_eq!(signed_out.animation_speed(), plx_plex::plex::session::AnimationSpeed::Fastest,
+            "and the install-wide Animation speed");
 
         plx_os::i18n::set_saved_preference(Preference::Be);
         assert!(adapter.begin_erase(2, true, &mut meta).is_none());
@@ -1580,6 +1583,8 @@ mod tests {
             "Delete all local data must not leave the language behind on disk");
         assert_eq!(relaunch().ui_resolution(), UiResolution::Auto,
             "the file backend's retained file goes whole, resolution included");
+        assert_eq!(relaunch().animation_speed(), plx_plex::plex::session::AnimationSpeed::Normal,
+            "and the Animation speed with it");
     }
 
     #[test]

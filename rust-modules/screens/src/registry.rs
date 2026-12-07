@@ -256,6 +256,9 @@ pub enum PreferenceCmd {
     /// The Interface resolution picked in its picker: install-wide, applied at the next launch. The
     /// app writes it through the session; `reply` learns whether the write was durable.
     UiResolution { mode: plx_plex::plex::session::UiResolution, reply: std::sync::mpsc::Sender<bool> },
+    /// Settings > System > Animation speed: install-wide, written like the resolution; it applies on
+    /// the frame after the write lands (the runner reads it from the captured session).
+    AnimationSpeed { speed: plx_plex::plex::session::AnimationSpeed, reply: std::sync::mpsc::Sender<bool> },
 }
 
 /// Whether an item has a context menu to open (`item_menu::has_actions`): the one predicate the

@@ -19,7 +19,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::sync::mpsc::{self, Receiver};
 use plx_appkit::skip_policy::MarkerPrefsView;
-use plx_plex::plex::session::{SubtitleBackground, SubtitleBackgroundPref, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UiResolution, UriEngine, DetailAutoplay, HideSpoilers, HideSpoilersPref, QualityPref, DirectPlayModePref, SubtitleSizePref, SubtitlePositionPref, SubtitleTonePref, HdrOverlayBrightnessPref, NextEpisodeModePref, DeckPressPref, SkipIntervalPref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, DolbyVisionModePref, DetailAutoplayPref};
+use plx_plex::plex::session::{SubtitleBackground, SubtitleBackgroundPref, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UiResolution, AnimationSpeed, UriEngine, DetailAutoplay, HideSpoilers, HideSpoilersPref, QualityPref, DirectPlayModePref, SubtitleSizePref, SubtitlePositionPref, SubtitleTonePref, HdrOverlayBrightnessPref, NextEpisodeModePref, DeckPressPref, SkipIntervalPref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, DolbyVisionModePref, DetailAutoplayPref};
 use plx_plex::plex::account::{AudioPreferences, PreferenceError, PreferenceRequest, PreferenceSnapshot, PreferenceUpdate};
 use plx_media::route::{Choice, DeckPress, DirectPlayMode, NextEpisodeMode, Quality, SkipInterval, SubtitlePosition, SubtitleSize, SubtitleTone, HdrOverlayBrightness};
 use plx_ui::form::{Form, FormId, FormSection, FormTable, RowKey, RowKind};
@@ -60,6 +60,7 @@ impl PickerKind {
         Self::RemoteControl => plx_os::i18n::msg::settings_playback_remote_control(),
         Self::SubtitleTimingScope => plx_os::i18n::msg::settings_playback_subtitle_timing_scope(),
         Self::UiResolution => plx_os::i18n::msg::settings_resolution_title(),
+        Self::AnimationSpeed => plx_os::i18n::msg::settings_animation_speed_title(),
         Self::DetailAutoplay => plx_os::i18n::msg::settings_detail_autoplay_title(),
         Self::HideSpoilers => plx_os::i18n::msg::settings_hide_spoilers_title(),
         Self::AudioLanguage => plx_os::i18n::msg::settings_audio_language(), Self::SubtitleMode => plx_os::i18n::msg::settings_audio_subtitles(),
@@ -86,6 +87,7 @@ impl PickerKind {
         Self::RemoteControl => plx_os::i18n::msg::settings_playback_remote_control_copy(),
         Self::SubtitleTimingScope => plx_os::i18n::msg::settings_playback_subtitle_timing_scope_copy(),
         Self::UiResolution => plx_os::i18n::msg::settings_resolution_detail(),
+        Self::AnimationSpeed => plx_os::i18n::msg::settings_animation_speed_detail(),
         Self::DetailAutoplay => plx_os::i18n::msg::settings_detail_autoplay_detail(),
         Self::HideSpoilers => plx_os::i18n::msg::settings_hide_spoilers_detail(),
         Self::AudioLanguage | Self::SubtitleMode | Self::SubtitleLanguage | Self::ForcedSubtitles => plx_os::i18n::msg::settings_audio_account_note(),
@@ -95,7 +97,7 @@ impl PickerKind {
         match self {
             Self::Quality | Self::DirectPlay | Self::HdrOverlay | Self::NextEpisode | Self::DeckPress | Self::SkipInterval | Self::InstantDpadSeeking | Self::UriEngine | Self::DolbyVision | Self::IntroSkip | Self::CreditsSkip | Self::RemoteControl => Some(Kind::Playback),
             Self::AudioLanguage | Self::SubtitleMode | Self::SubtitleLanguage | Self::ForcedSubtitles | Self::SubtitleSize | Self::SubtitlePosition | Self::SubtitleColor | Self::SubtitleTimingScope | Self::SubtitleBackground => Some(Kind::AudioSubtitles),
-            Self::UiResolution | Self::DetailAutoplay | Self::HideSpoilers => None,
+            Self::UiResolution | Self::AnimationSpeed | Self::DetailAutoplay | Self::HideSpoilers => None,
         }
     }
     /// Whether this field is a Plex ACCOUNT preference (saved to the account, loaded with it); every
@@ -119,7 +121,7 @@ impl Kind {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Value { IntroSkip(MarkerSkipMode, u64), CreditsSkip(MarkerSkipMode, u64), InstantDpadSeeking(InstantDpadSeeking), RemoteControl(RemoteControl), SubtitleTimingScope(SubtitleTimingScope), UriEngine(UriEngine), DolbyVision(DolbyVisionMode), DetailAutoplay(DetailAutoplay), HideSpoilers(HideSpoilers), Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleTone(SubtitleTone), SubtitleBackground(SubtitleBackground), HdrOverlay(HdrOverlayBrightness), NextEpisode(NextEpisodeMode), DeckPress(DeckPress), SkipInterval(SkipInterval), UiResolution(UiResolution), Language(String), Mode(i64), Forced(i64) }
+enum Value { IntroSkip(MarkerSkipMode, u64), CreditsSkip(MarkerSkipMode, u64), InstantDpadSeeking(InstantDpadSeeking), RemoteControl(RemoteControl), SubtitleTimingScope(SubtitleTimingScope), UriEngine(UriEngine), DolbyVision(DolbyVisionMode), DetailAutoplay(DetailAutoplay), HideSpoilers(HideSpoilers), Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleTone(SubtitleTone), SubtitleBackground(SubtitleBackground), HdrOverlay(HdrOverlayBrightness), NextEpisode(NextEpisodeMode), DeckPress(DeckPress), SkipInterval(SkipInterval), UiResolution(UiResolution), AnimationSpeed(AnimationSpeed), Language(String), Mode(i64), Forced(i64) }
 
 /// The hashed half of a transaction: what the page shows while a load or save is in flight.
 struct Io { busy: bool, status: String }
@@ -303,6 +305,7 @@ impl Txn {
             Value::SkipInterval(interval) => PreferenceCmd::Choose(Choice::SkipInterval(interval), reply),
             // Install-wide, not a seated profile's live setting, so it has no `Choice`.
             Value::UiResolution(mode) => PreferenceCmd::UiResolution { mode, reply },
+            Value::AnimationSpeed(speed) => PreferenceCmd::AnimationSpeed { speed, reply },
             _ => return,
         };
         self.pending = Some(Pending::Local(rx)); io.busy = true; self.saving = true;
@@ -385,8 +388,9 @@ impl FormId for RowId {
             Self::Field(PickerKind::HdrOverlay) => 8,
             // Listed on the Settings root, never on a field list; the number only keeps the match total.
             Self::Field(PickerKind::UiResolution) => 9,
+            Self::Field(PickerKind::AnimationSpeed) => 24,
             Self::Field(PickerKind::DetailAutoplay) => 19,
-            Self::Field(PickerKind::HideSpoilers) => 21,
+            Self::Field(PickerKind::HideSpoilers) => 23,
             Self::Field(PickerKind::InstantDpadSeeking) => 10,
             Self::Field(PickerKind::DolbyVision) => 11,
             Self::Field(PickerKind::UriEngine) => 17,
@@ -415,6 +419,7 @@ impl FormId for RowId {
             Self::Field(PickerKind::SubtitleLanguage) => "subtitle_language",
             Self::Field(PickerKind::ForcedSubtitles) => "forced_subtitles",
             Self::Field(PickerKind::UiResolution) => "ui_resolution",
+            Self::Field(PickerKind::AnimationSpeed) => "animation_speed",
             Self::Field(PickerKind::DetailAutoplay) => "detail_autoplay",
             Self::Field(PickerKind::HideSpoilers) => "hide_spoilers",
             Self::Field(PickerKind::InstantDpadSeeking) => "instant_dpad_seeking",
@@ -661,6 +666,7 @@ fn resolve_value(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::DetailAutoplay => Value::DetailAutoplay(local.preference::<DetailAutoplayPref>()),
         PickerKind::HideSpoilers => Value::HideSpoilers(local.preference::<HideSpoilersPref>()),
         PickerKind::UiResolution => unreachable!("resolution requires the retained inputs"),
+        PickerKind::AnimationSpeed => Value::AnimationSpeed(local.session.animation_speed()),
         // A deprecated code (`pb`) resolves to its replacement so the picker checks that entry.
         PickerKind::AudioLanguage => Value::Language(prefs.and_then(|p| p.stated_language.as_deref()).map(plx_plex::plex::languages::canonical).unwrap_or_default().to_string()),
         PickerKind::SubtitleLanguage => Value::Language(prefs.and_then(|p| p.subtitle_language.as_deref()).map(plx_plex::plex::languages::canonical).unwrap_or_default().to_string()),
@@ -708,6 +714,8 @@ fn field_options(field: PickerKind, _quality: Quality, _direct_play: DirectPlayM
             .map(|i| (skip_interval_label(i), Value::SkipInterval(i))).collect(),
         PickerKind::UiResolution => UiResolution::LADDER.into_iter()
             .map(|m| (resolution_label(m), Value::UiResolution(m))).collect(),
+        PickerKind::AnimationSpeed => AnimationSpeed::LADDER.into_iter()
+            .map(|s| (animation_speed_label(s).into(), Value::AnimationSpeed(s))).collect(),
         PickerKind::SubtitleMode => [(plx_os::i18n::msg::settings_audio_manual(), 0), (plx_os::i18n::msg::settings_audio_foreign(), 1), (plx_os::i18n::msg::settings_audio_always(), 2)]
             .into_iter().map(|(label, mode)| (label.into(), Value::Mode(mode))).collect(),
         PickerKind::ForcedSubtitles => [plx_os::i18n::msg::settings_audio_prefer_regular(), plx_os::i18n::msg::settings_audio_prefer_forced(), plx_os::i18n::msg::settings_audio_only_forced(), plx_os::i18n::msg::settings_audio_only_regular()]
@@ -893,6 +901,15 @@ pub(crate) fn resolution_label(mode: UiResolution) -> String {
     match mode.size() {
         None => plx_os::i18n::msg::settings_resolution_auto().to_string(),
         Some((w, h)) => format!("{w}x{h}"),
+    }
+}
+/// What the Animation speed reads, on the Settings root and in its picker.
+pub(crate) fn animation_speed_label(speed: AnimationSpeed) -> &'static str {
+    match speed {
+        AnimationSpeed::Normal => plx_os::i18n::msg::settings_animation_speed_normal(),
+        AnimationSpeed::Fast => plx_os::i18n::msg::settings_animation_speed_fast(),
+        AnimationSpeed::Faster => plx_os::i18n::msg::settings_animation_speed_faster(),
+        AnimationSpeed::Fastest => plx_os::i18n::msg::settings_animation_speed_fastest(),
     }
 }
 fn skip_interval_label(interval: SkipInterval) -> String {

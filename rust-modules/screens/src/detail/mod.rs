@@ -3760,7 +3760,8 @@ fn may_sample_control_ground(nav_page_alpha: f32, hero_alpha: f32) -> bool {
 }
 
 fn ease(value: &mut f32, target: f32, dt: f32) -> bool {
-    let next = *value + (target - *value) * (dt / 0.35).clamp(0.0, 1.0);
+    // on animation time (Settings > System > Animation speed); exactly `dt` at 1x
+    let next = *value + (target - *value) * (plx_machine::motion::anim_dt(dt) / 0.35).clamp(0.0, 1.0);
     let moved = (next - *value).abs() > 0.001;
     *value = next;
     moved

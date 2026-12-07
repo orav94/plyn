@@ -100,6 +100,8 @@ pub enum PickerKind {
     ForcedSubtitles,
     /// Settings > System > Interface resolution (install-wide; pushed from the Settings root).
     UiResolution,
+    /// Settings > System > Animation speed (install-wide; pushed from the Settings root).
+    AnimationSpeed,
     DetailAutoplay,
     /// Optional immediate D-pad jumps.
     InstantDpadSeeking,
@@ -185,7 +187,7 @@ impl PickerKind {
         match self {
             PickerKind::Quality | PickerKind::DirectPlay | PickerKind::HdrOverlay | PickerKind::NextEpisode | PickerKind::DeckPress | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::UriEngine | PickerKind::DolbyVision | PickerKind::IntroSkip | PickerKind::CreditsSkip | PickerKind::RemoteControl => SettingsPage::Playback,
             PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::SubtitleColor | PickerKind::SubtitleTimingScope | PickerKind::SubtitleBackground => SettingsPage::AudioSubtitles,
-            PickerKind::UiResolution | PickerKind::DetailAutoplay | PickerKind::HideSpoilers => SettingsPage::Root,
+            PickerKind::UiResolution | PickerKind::AnimationSpeed | PickerKind::DetailAutoplay | PickerKind::HideSpoilers => SettingsPage::Root,
         }
     }
 }

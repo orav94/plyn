@@ -176,12 +176,14 @@ fn not_held() -> [(SettingsPage, &'static str); 2] {
     ]
 }
 
-const PICKERS: [PickerKind; 23] = [
+const PICKERS: [PickerKind; 25] = [
     PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor, PickerKind::SubtitleBackground, PickerKind::HdrOverlay,
     PickerKind::NextEpisode, PickerKind::SkipInterval, PickerKind::DeckPress, PickerKind::AudioLanguage, PickerKind::SubtitleMode,
     PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::UiResolution, PickerKind::InstantDpadSeeking, PickerKind::UriEngine,
     PickerKind::DolbyVision, PickerKind::DetailAutoplay, PickerKind::IntroSkip, PickerKind::CreditsSkip, PickerKind::RemoteControl,
     PickerKind::HideSpoilers,
+    PickerKind::AnimationSpeed,
+    PickerKind::SubtitleTimingScope,
 ];
 
 /// The pages the surface hands a frame to are exactly the ones whose draw is the shared parts, and

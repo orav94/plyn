@@ -153,6 +153,7 @@ fn every_picker_level_fits_its_column_in_every_language() {
             // The Interface resolution and Detail page autoplay pickers open from the Settings root, not a field list.
             let fields: Vec<PickerKind> = fields.iter().copied()
                 .chain((kind == Kind::Playback).then_some(PickerKind::UiResolution))
+                .chain((kind == Kind::Playback).then_some(PickerKind::AnimationSpeed))
                 .chain((kind == Kind::Playback).then_some(PickerKind::DetailAutoplay))
                 .chain((kind == Kind::Playback).then_some(PickerKind::HideSpoilers))
                 .collect();
@@ -266,7 +267,7 @@ fn every_explanation_under_a_title_fits_the_column_in_every_language() {
     let _serial = plx_base::testlock::serial();
     let layout = RouteLayout::screen();
     let all_fields = [PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor, PickerKind::SubtitleBackground,
-        PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::UriEngine, PickerKind::DolbyVision, PickerKind::DetailAutoplay, PickerKind::HideSpoilers, PickerKind::IntroSkip, PickerKind::CreditsSkip, PickerKind::UiResolution, PickerKind::AudioLanguage, PickerKind::SubtitleMode,
+        PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::UriEngine, PickerKind::DolbyVision, PickerKind::DetailAutoplay, PickerKind::HideSpoilers, PickerKind::IntroSkip, PickerKind::CreditsSkip, PickerKind::UiResolution, PickerKind::AnimationSpeed, PickerKind::AudioLanguage, PickerKind::SubtitleMode,
         PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles];
     let mut out = Vec::new();
     for language in SHIPPED {

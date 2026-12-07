@@ -99,7 +99,7 @@ pub(super) fn clear_locked(all_local: bool, retry: Option<Retained>) -> Erasure 
     if all_local {
         preference_failures.extend(install_preferences::erase());
         if preference_failures.is_empty() {
-            retained = Retained { language: plx_os::i18n::Preference::System, ui_resolution: UiResolution::Auto };
+            retained = Retained::default();
         }
     } else if !install_preferences::save_v2(kept, &session.client_id) {
         preference_failures.push("install preferences could not be retained".into());

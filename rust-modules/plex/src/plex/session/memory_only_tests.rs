@@ -205,7 +205,7 @@ fn an_edit_after_a_memory_only_sign_in_neither_refuses_nor_loses_the_session() {
     assert!(set_language(plx_os::i18n::Preference::Be));
     assert!(set_ui_resolution(UiResolution::Hd720));
     let (kept, id) = install_preferences::read().expect("the install file");
-    assert_eq!(kept, Retained { language: plx_os::i18n::Preference::Be, ui_resolution: UiResolution::Hd720 });
+    assert_eq!(kept, Retained { language: plx_os::i18n::Preference::Be, ui_resolution: UiResolution::Hd720, animation_speed: Default::default() });
     assert_eq!(id.as_deref(), Some("install-1"));
     assert_eq!(peek().account_token, ACCOUNT);
     assert_eq!(install.files_holding_a_credential(), Vec::<PathBuf>::new());
@@ -276,7 +276,7 @@ fn a_new_process_ignores_planted_credentials_and_keeps_only_the_install_choices(
     assert!(!install.files_holding_a_credential().is_empty(), "setup: the credentials are on disk");
 
     install.run_as(StoreMode::MemoryOnly);
-    let kept = Retained { language: plx_os::i18n::Preference::Be, ui_resolution: UiResolution::Hd720 };
+    let kept = Retained { language: plx_os::i18n::Preference::Be, ui_resolution: UiResolution::Hd720, animation_speed: Default::default() };
     assert!(install_preferences::save_v2(kept, "planted-install"));
     let planted = install.files();
 
@@ -377,11 +377,11 @@ fn the_version_1_file_is_byte_identical_to_what_webos_and_desktop_have_always_wr
     let _serial = plx_base::testlock::serial();
     let install = Install::new("v1-bytes", StoreMode::Durable);
     let be = plx_os::i18n::Preference::Be;
-    assert!(install_preferences::save(Retained { language: be, ui_resolution: UiResolution::Hd720 }));
+    assert!(install_preferences::save(Retained { language: be, ui_resolution: UiResolution::Hd720, animation_speed: Default::default() }));
     assert_eq!(read_file(&install.install_file()), r#"{"version":1,"language":"be","ui_resolution":"720p"}"#);
-    assert!(install_preferences::save(Retained { language: be, ui_resolution: UiResolution::Auto }));
+    assert!(install_preferences::save(Retained { language: be, ui_resolution: UiResolution::Auto, animation_speed: Default::default() }));
     assert_eq!(read_file(&install.install_file()), r#"{"version":1,"language":"be"}"#);
-    assert_eq!(install_preferences::load(), Some(Retained { language: be, ui_resolution: UiResolution::Auto }));
+    assert_eq!(install_preferences::load(), Some(Retained { language: be, ui_resolution: UiResolution::Auto, animation_speed: Default::default() }));
     assert_eq!(install_preferences::read().map(|(_, id)| id), Some(None), "a version 1 file carries no id");
 }
 
@@ -389,7 +389,7 @@ fn the_version_1_file_is_byte_identical_to_what_webos_and_desktop_have_always_wr
 fn the_version_2_file_carries_the_client_id_and_round_trips() {
     let _serial = plx_base::testlock::serial();
     let install = Install::new("v2-file", StoreMode::MemoryOnly);
-    let kept = Retained { language: plx_os::i18n::Preference::Be, ui_resolution: UiResolution::Hd720 };
+    let kept = Retained { language: plx_os::i18n::Preference::Be, ui_resolution: UiResolution::Hd720, animation_speed: Default::default() };
     assert!(install_preferences::save_v2(kept, "id-1"));
     assert_eq!(read_file(&install.install_file()),
         r#"{"version":2,"language":"be","ui_resolution":"720p","client_id":"id-1"}"#);
@@ -408,6 +408,13 @@ fn the_version_2_file_carries_the_client_id_and_round_trips() {
     assert_eq!(install.files(), BTreeMap::new());
     assert!(install_preferences::save_v2(kept, ""));
     assert_eq!(read_file(&install.install_file()), r#"{"version":1,"language":"be","ui_resolution":"720p"}"#);
+
+    // Decision 7: a memory-only install keeps the client id, the language and the resolution and
+    // nothing else, so a chosen Animation speed is not written to its file (it lasts the run).
+    let fast = Retained { animation_speed: AnimationSpeed::Fastest, ..kept };
+    assert!(install_preferences::save_v2(fast, "id-2"));
+    assert_eq!(read_file(&install.install_file()),
+        r#"{"version":2,"language":"be","ui_resolution":"720p","client_id":"id-2"}"#);
 }
 
 #[test]

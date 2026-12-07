@@ -12,11 +12,11 @@ use super::prefs::{Descriptor, Fallback, ListRow, Parse, ProfileMemory, Row, Sco
 use super::prefs::{DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, UriEnginePref, AudioEnhancementsPref, AutoSignInPref, DeckPressPref, UnderPostersPref, DirectPlayModePref, LastHeroBlurPref,
     LastLibraryRow, LibraryOrderRow, LibraryViewsRow, NextEpisodeModePref, PlaintextConsentRow, QualityPref, ServerKeyPinsRow,
     HdrOverlayBrightnessPref, SkipIntervalPref, SubtitleOffsetsPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, VersionChoicesPref,
-    HoldHintTaughtPref, HudEndTimePref, TrailerAutoplayPref, DetailAutoplayPref, UiResolutionPref};
+    HoldHintTaughtPref, HudEndTimePref, TrailerAutoplayPref, DetailAutoplayPref, UiResolutionPref, AnimationSpeedPref};
 use super::{
     DetailAutoplay, DolbyVisionMode, InstantDpadSeeking, RemoteControl, UriEngine, CanonicalSessionPreferences, DeckPress, UnderPosters, UnderPostersLadder, DetailPart, DetailParts, DirectPlayMode, LastLibrary, LibraryOrder, LibraryViews, NextEpisodeMode,
     PlaintextChoice, PlaintextConsent, PlaybackQuality, Preferences, ServerKeyPin, Session, SkipInterval,
-    HdrOverlayBrightness, HoldHintTaught, SubtitleOffsetEntry, VersionChoiceEntry, SubtitlePosition, SubtitleSize, SubtitleTone, UiResolution,
+    HdrOverlayBrightness, HoldHintTaught, SubtitleOffsetEntry, VersionChoiceEntry, SubtitlePosition, SubtitleSize, SubtitleTone, UiResolution, AnimationSpeed,
 };
 use serde::de::{self, Deserializer, Visitor};
 use serde_json::{json, Value};
@@ -129,8 +129,9 @@ fn every_marker_names_its_own_field() {
     check_row::<DetailAutoplayPref>(DetailAutoplay::ThemeMusic);
     check_row::<LastHeroBlurPref>(Some([[0.5, 0.25, 0.125]; 4]));
     check_row::<UiResolutionPref>(UiResolution::Hd720);
+    check_row::<AnimationSpeedPref>(AnimationSpeed::Fastest);
     check_row::<HoldHintTaughtPref>(HoldHintTaught { card: true, pill: false });
-    // The table lists these twenty-seven `Setting` rows, the six list rows below, the five
+    // The table lists these twenty-eight `Setting` rows, the six list rows below, the five
     // memory-door rows (`TrackMemoryPref`, whose field check is
     // `track_memory_tests::the_list_row_names_its_own_field`, `MovieTrackMemoryPref`, checked by
     // `track_memory_tests::the_movie_row_names_its_own_field`, `RecentChannelsPref`, checked by
@@ -139,7 +140,7 @@ fn every_marker_names_its_own_field() {
     // `the_version_choices_row_names_its_own_field`) and the per-profile record list
     // (`ProfilePrefsPref`, `profile_prefs_tests::nothing_picked_serializes_to_no_key`): a row needs
     // its line in one of the four places.
-    assert_eq!(DESCRIPTORS.len(), 27 + 6 + 5 + 1 + 1, "plus `HudSelectionPref`, a `String` row checked by `profile_prefs_tests`");
+    assert_eq!(DESCRIPTORS.len(), 28 + 6 + 5 + 1 + 1, "plus `HudSelectionPref`, a `String` row checked by `profile_prefs_tests`");
 }
 
 /// The list rows do what `check_row` proves for the `Copy` ones: the marker names its own field
@@ -266,6 +267,7 @@ fn the_a5_rows_declare_the_scope_and_binding_main_has() {
         ("auto_sign_in", Scope::Install, false, Parse::BoolOff),
         ("last_hero_blur", Scope::Install, false, Parse::OptionalSoft),
         ("ui_resolution", Scope::Install, false, Parse::Soft),
+        ("animation_speed", Scope::Install, false, Parse::Soft),
         ("hold_hint_taught", Scope::Install, false, Parse::Soft),
         ("plaintext_consent", Scope::Account, true, Parse::SoftVec),
         ("server_key_pins", Scope::Account, true, Parse::SoftVec),
@@ -394,6 +396,7 @@ fn garbage_fixtures() -> Vec<(&'static str, Vec<Value>)> {
         // A5. A switch's garbage excludes the booleans, which are VALID values for it.
         ("auto_sign_in", not_a_bool()),
         ("ui_resolution", generic()),
+        ("animation_speed", generic()),
         ("hold_hint_taught", generic()),
         ("trailer_autoplay", not_a_bool()),
         ("detail_autoplay", generic()),

@@ -198,7 +198,9 @@ pub fn alpha(now: u32, until: u32, held: bool) -> f32 {
         return 1.0;
     }
     let gone = now - until;
-    if gone >= FADE_MS { 0.0 } else { 1.0 - gone as f32 / FADE_MS as f32 }
+    // the fade is animation (Animation speed); the deadline before it is the viewer's and stays real
+    let fade = plx_machine::motion::anim_ms(FADE_MS);
+    if gone >= fade { 0.0 } else { 1.0 - gone as f32 / fade as f32 }
 }
 
 #[cfg(test)]

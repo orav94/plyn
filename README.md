@@ -74,6 +74,8 @@ itself. (In this capture the frame under it was decoded by the simulator.)
 
 - **An interface that keeps up with the remote.** 60 fps on the 2019 set I develop on, with
   frame-rate regression scenes that measure it on the television rather than trusting it.
+  **Settings → System → Animation speed** runs every animation up to three times faster, on the
+  same curves.
 - **Sign in on the TV** with an on-screen QR code and pick a Plex Home profile.
 - **Browse and search your libraries** — on your own servers and on ones shared with you. Your
   servers' libraries, that is, plus the plex.tv Watchlist as its own tab, where any title can be added or

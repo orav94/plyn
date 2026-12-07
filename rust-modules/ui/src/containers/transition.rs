@@ -251,7 +251,9 @@ impl Transition for PageDip {
     }
 
     fn tick(&mut self, t: Tick, present: &mut PresentHandle<'_>) -> bool {
-        let dt = t.dt();
+        // The dip's ramps run on animation time (Animation speed); the floor wait below stays on the
+        // real frame clock (`t.ms`).
+        let dt = plx_machine::motion::anim_dt(t.dt());
         if matches!(self.phase, DipPhase::Out | DipPhase::In) {
             present.note(plx_machine::present::PresentEvent::Motion);
         }

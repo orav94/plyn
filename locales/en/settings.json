@@ -115,6 +115,30 @@
     "value": "Automatic",
     "description": "Value of settings.resolution.title: the native 1920x1080 size, the same on every TV"
   },
+  "settings.animation_speed.title": {
+    "value": "Animation speed",
+    "description": "Settings row in System: how fast every moving animation (pages, rows, menus) plays; applies at once"
+  },
+  "settings.animation_speed.detail": {
+    "value": "How fast pages, rows and menus move.",
+    "description": "Sentence explaining settings.animation_speed.title"
+  },
+  "settings.animation_speed.normal": {
+    "value": "Default",
+    "description": "Option of settings.animation_speed.title: the interface's own pace (1x)"
+  },
+  "settings.animation_speed.fast": {
+    "value": "Fast",
+    "description": "Option of settings.animation_speed.title: animations 1.5 times as fast"
+  },
+  "settings.animation_speed.faster": {
+    "value": "Faster",
+    "description": "Option of settings.animation_speed.title: animations twice as fast"
+  },
+  "settings.animation_speed.fastest": {
+    "value": "Fastest",
+    "description": "Option of settings.animation_speed.title: animations three times as fast"
+  },
   "settings.about.title": {
     "value": "About Plyn",
     "description": "Settings, account, onboarding or privacy UI: settings.about.title"

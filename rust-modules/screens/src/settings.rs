@@ -1093,6 +1093,7 @@ enum RootId {
     Language,
     AutoSignIn,
     DetailAutoplay,
+    AnimationSpeed,
     Resolution,
     /// One server's switch. Its key is [`PLAINTEXT_KEY_BASE`] plus its position in the section
     /// ([`root_form`] assigns it); its identity is the machine, so a rebuild keeps the row.
@@ -1121,6 +1122,7 @@ impl FormId for RootId {
             RootId::Legal => 8,
             RootId::About => 9,
             RootId::Resolution => 10,
+            RootId::AnimationSpeed => 15,
             RootId::UnderPosters => 11,
             RootId::LibraryOrder => 13,
             RootId::HideSpoilers => 14,
@@ -1141,6 +1143,7 @@ impl FormId for RootId {
             RootId::AutoSignIn => "auto_sign_in",
             RootId::DetailAutoplay => "detail_autoplay",
             RootId::Resolution => "resolution",
+            RootId::AnimationSpeed => "animation_speed",
             // one row per server, so no one name fits them all: the position names each (`row.<i>`)
             RootId::Plaintext(_) => return None,
             RootId::Privacy => "privacy",
@@ -1269,6 +1272,8 @@ struct RootInputs {
     auto_sign_in: bool,
     detail_autoplay: plx_plex::plex::session::DetailAutoplay,
     resolution: UiResolution,
+    /// The install's Animation speed, which its row reads.
+    animation_speed: plx_plex::plex::session::AnimationSpeed,
     /// Whether this set is offered the Interface resolution row at all: webOS 1-3 only
     /// (`plx_os::tv::device::ui_resolution_offered`). A plain flag, like the others, so the
     /// builder stays pure and a test can state either answer.
@@ -1321,6 +1326,7 @@ fn sentence_for(id: Option<&RootId>) -> Cow<'static, str> {
         Some(RootId::AutoSignIn) => Cow::Borrowed(msg::settings_auto_sign_in_detail()),
         Some(RootId::DetailAutoplay) => Cow::Borrowed(msg::settings_detail_autoplay_detail()),
         Some(RootId::Resolution) => Cow::Borrowed(msg::settings_resolution_detail()),
+        Some(RootId::AnimationSpeed) => Cow::Borrowed(msg::settings_animation_speed_detail()),
         Some(RootId::Privacy) => Cow::Borrowed(msg::settings_privacy_detail()),
         Some(RootId::Diagnostics) => Cow::Borrowed(msg::settings_diagnostics_detail()),
         Some(RootId::Legal) => Cow::Borrowed(msg::settings_legal_detail()),
@@ -1333,7 +1339,7 @@ fn root_form(inputs: &RootInputs) -> Form<RootId, Action, SettingsPage> {
     let signed_in = inputs.signed_in;
     // Order (Settings v2): Libraries (Favorite libraries, Library order, Under posters, Hide spoilers), Playback (Video &
     // playback, Audio & subtitles), System (Language, Automatically Sign In, Play trailers
-    // automatically, Interface resolution on webOS 1-3), Unencrypted connections, then Support
+    // automatically, Animation speed, Interface resolution on webOS 1-3), Unencrypted connections, then Support
     // (Privacy & data, Diagnostics, Legal notices, About PlxNative). A row is its label and a value,
     // a switch or a chevron: its sentence is [`sentence_for`]'s.
     //
@@ -1410,6 +1416,17 @@ fn root_form(inputs: &RootInputs) -> Form<RootId, Action, SettingsPage> {
             Action::Door,
             Row::new(plx_os::i18n::msg::settings_detail_autoplay_title())
                 .value(super::preferences::detail_autoplay_label(inputs.detail_autoplay))
+                .chevron(true),
+        )
+        // Install-wide like the resolution below, and signed in only like it (the signed-out root is
+        // the sign-in path's short list). Unlike it, a pick applies on the next frame.
+        .item_if(
+            signed_in,
+            RootId::AnimationSpeed,
+            RowKind::Nav(SettingsPage::Picker(PickerKind::AnimationSpeed)),
+            Action::Door,
+            Row::new(plx_os::i18n::msg::settings_animation_speed_title())
+                .value(super::preferences::animation_speed_label(inputs.animation_speed))
                 .chevron(true),
         )
         // Signed in AND on webOS 1-3 only (`resolution_offered`), like the switches above for the
@@ -1529,6 +1546,8 @@ impl RootPage {
         // The SEATED profile's own setting, else the TV's older key, else Trailers (`DetailAutoplayPref`).
         let detail_autoplay = self.inputs.preference::<plx_plex::plex::session::DetailAutoplayPref>();
         let resolution = sess.ui_resolution();
+        // The captured session's (not the settled snapshot's): the install's value, as the runner applies it.
+        let animation_speed = self.inputs.session.animation_speed();
         let resolution_offered = self.inputs.resolution_offered;
         let multi_user = sess.home_users.len() > 1;
         self.state.auto_sign_in = auto_sign_in;
@@ -1540,7 +1559,7 @@ impl RootPage {
         let form = root_form(&RootInputs {
             trace: self.state.trace,
             signed_in, multi_user, library_count: directory.pinned_count() as i64,
-            auto_sign_in, detail_autoplay, resolution, resolution_offered, language: self.state.language,
+            auto_sign_in, detail_autoplay, resolution, animation_speed, resolution_offered, language: self.state.language,
             under_posters: self.state.under_posters, hide_spoilers: self.state.hide_spoilers, library_order: library_order::root_value(directory), plaintext,
         });
         let keep = self.form.selected_id().cloned();

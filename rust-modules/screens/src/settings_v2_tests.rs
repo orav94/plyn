@@ -12,7 +12,7 @@ fn inputs(signed_in: bool) -> RootInputs {
     RootInputs {
         trace: Status::Off,
         signed_in, multi_user: false, library_count: 3, auto_sign_in: false, detail_autoplay: plx_plex::plex::session::DetailAutoplay::Trailers,
-        resolution: UiResolution::Auto, resolution_offered: false,
+        resolution: UiResolution::Auto, resolution_offered: false, animation_speed: Default::default(),
         language: plx_os::i18n::Preference::System,
         under_posters: plx_plex::plex::session::UnderPosters::DEFAULT, hide_spoilers: plx_plex::plex::session::HideSpoilers::Off, plaintext: Vec::new(),
         library_order: plx_os::i18n::msg::library_order_value_server().to_string(),
@@ -33,7 +33,7 @@ fn the_root_is_four_groups_of_rows_without_sub_lines() {
     assert_eq!(ids(&inputs), vec![
         RootId::Favourites, RootId::LibraryOrder, RootId::UnderPosters, RootId::HideSpoilers,
         RootId::Playback, RootId::AudioSubtitles,
-        RootId::Language, RootId::AutoSignIn, RootId::DetailAutoplay,
+        RootId::Language, RootId::AutoSignIn, RootId::DetailAutoplay, RootId::AnimationSpeed,
         RootId::Privacy, RootId::Diagnostics, RootId::Legal, RootId::About,
     ]);
     let mut form = FormTable::<RootId, Action, SettingsPage>::new(super::super::registry::BAND);
@@ -61,7 +61,8 @@ fn the_signed_out_root_drops_every_signed_in_row() {
 /// metrics, in the Settings layout's own table frame), and how far it may drift before this test
 /// says the row heights or the section break moved. It is a pin of our geometry, not a number
 /// read off the board.
-const ALL_ROWS_SCROLL: f32 = 364.0;
+/// (424 since the Hide spoilers and Animation speed rows: two 60 px rows more than the 304 it was.)
+const ALL_ROWS_SCROLL: f32 = 424.0;
 const ALL_ROWS_SCROLL_TOLERANCE: f32 = 6.0;
 
 /// Sv2s-R2: every conditional row at once is the board's longest root, and it scrolls.

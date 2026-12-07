@@ -273,14 +273,15 @@ impl PanelMotion {
         let shift = SHIFT_FRAC * self.last_natural.get().w;
         if let Some(slide) = &mut self.slide {
             for layer in &mut slide.leaving {
-                layer.alpha = (layer.alpha - dt / OUT_S).max(0.0);
+                // The fades ride the slide, so they run on its animation time.
+                layer.alpha = (layer.alpha - plx_machine::motion::anim_dt(dt) / OUT_S).max(0.0);
                 layer.x.step(-slide.dir * shift, SLIDE_K, dt);
                 plx_machine::motion::report::note_spring(layer.alpha, 0.0, 1.0);
             }
             slide.leaving.retain(|l| l.alpha > 0.0);
             let loudest = slide.leaving.iter().fold(0.0_f32, |m, l| m.max(l.alpha));
             if loudest <= GATE {
-                slide.live_alpha = (slide.live_alpha + dt / IN_S).min(1.0);
+                slide.live_alpha = (slide.live_alpha + plx_machine::motion::anim_dt(dt) / IN_S).min(1.0);
             }
             slide.live_x.step(0.0, SLIDE_K, dt);
             if slide.live_alpha < 1.0 {

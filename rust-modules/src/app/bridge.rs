@@ -861,6 +861,20 @@ impl Bridge<'_> {
 }
 
 impl BridgeRetained {
+    /// **The install's Animation speed, as the captured session holds it**: what the frame loop
+    /// stamps into the motion report each frame (`run::clock_and_press`). Read from the screen inputs
+    /// the Bridge already captured, never from the session registry, so the runner and the Settings
+    /// row read one value; a pick lands here the pump after its write does.
+    pub(crate) fn animation_speed(&self) -> plx_plex::plex::session::AnimationSpeed {
+        self.screen_inputs.session.animation_speed()
+    }
+
+    /// Seat `session` as the captured session, as a capture would (tests only).
+    #[cfg(test)]
+    pub(crate) fn set_session_for_test(&mut self, session: std::sync::Arc<plx_plex::plex::session::Session>) {
+        self.screen_inputs.session = session;
+    }
+
     /// The wall time of this frame's clock reading: `None` where there is no reading or the zone's
     /// offset could not be read ([`super::clock::Reading::wall`]).
     fn wall(&self) -> Option<plx_ui::fmt::Wall> {

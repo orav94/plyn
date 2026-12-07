@@ -40,6 +40,7 @@ pub(super) fn base_root_inputs() -> RootInputs {
         trace: plx_os::playback_trace::Status::Off,
         signed_in: true, multi_user: false, library_count: 0,
         auto_sign_in: false, detail_autoplay: plx_plex::plex::session::DetailAutoplay::Trailers, resolution: UiResolution::Auto, resolution_offered: true,
+        animation_speed: plx_plex::plex::session::AnimationSpeed::Normal,
         language: plx_os::i18n::Preference::System,
         under_posters: plx_plex::plex::session::UnderPosters::DEFAULT, hide_spoilers: plx_plex::plex::session::HideSpoilers::Off, plaintext: Vec::new(),
         library_order: plx_os::i18n::msg::library_order_value_server().to_string(),
@@ -111,6 +112,10 @@ fn every_settings_row_fits_its_column_in_every_language() {
         for resolution in UiResolution::LADDER {
             overflowing_root(&format!("{tag} resolution={resolution:?}"),
                 &RootInputs { resolution, ..base_root_inputs() }, &mut out);
+        }
+        for animation_speed in plx_plex::plex::session::AnimationSpeed::LADDER {
+            overflowing_root(&format!("{tag} animation_speed={animation_speed:?}"),
+                &RootInputs { animation_speed, ..base_root_inputs() }, &mut out);
         }
         for &library_count in &[0i64, 1, 88] {
             overflowing_root(&format!("{tag} library_count={library_count}"),
