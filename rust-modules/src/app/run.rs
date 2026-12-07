@@ -12282,6 +12282,78 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert_eq!(home_probe(&rig.app).cw_elems.first().copied(), Some(tile), "episode 2 sits in the same tile");
     }
 
+    // ---- Home is read again when the app comes back (`app/reread.rs`, `Reread::resume`) ---------
+
+    /// The Continue Watching reads the fixture has received so far.
+    fn cw_reads(rig: &Rig) -> usize {
+        rig.requests.lock().unwrap().iter().filter(|r| r.starts_with("GET /hubs/continueWatching")).count()
+    }
+
+    /// The WILL and DID edges of a background, then of a foreground, as the host delivers them.
+    fn background_and_foreground(app: &mut App) {
+        let mut fr = Frame::begin(&app.player.session, app.runtime.metadata_view());
+        for edge in EDGES {
+            deliver(app, &mut fr, true, HostEvent::Lifecycle(edge));
+        }
+    }
+
+    /// **A visible Home is read again, quietly, when the app comes back** (`docs/parity-gaps.md`
+    /// said it was not). Home holds episode 1 in Continue Watching; the server moves on to episode 2
+    /// while the app is away. Left visible, nothing reads Home again (this fixture's server is not
+    /// owned, so no notification feed asks either); the foreground edge owes one quiet refetch of
+    /// its source (`Action::HomeQuiet`), which reaches the server without moving the prompted
+    /// refetch generation, and its answer is staged or landed by the publish rule.
+    #[test]
+    fn a_visible_home_is_read_again_quietly_when_the_app_comes_back() {
+        let _serial = plx_base::testlock::serial();
+        let server = ReturnServer::new();
+        let Some(mut rig) = server.rig() else { return };
+        let mut t = product_transition(&mut rig.app);
+        settle(&mut rig.app, &mut t);
+        home_with_continue_watching(&mut rig, &mut t);
+        let (reads, gen) = (cw_reads(&rig), rig.app.runtime.bridge(&mut rig.app.bridge).hub_refetches_for_test());
+        server.stopped.store(true, Ordering::SeqCst);
+        for _ in 0..super::super::reread::COVER_FRAMES * 2 { step(&mut rig.app, &mut t, vec![]); }
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(cw_reads(&rig), reads, "premise: a Home left on screen reads nothing by itself");
+        assert!(matches!(rig.app.route(), AppArg::Home), "premise: Home is on top");
+
+        background_and_foreground(&mut rig.app);
+        for _ in 0..3 { step(&mut rig.app, &mut t, vec![]); }
+        poll_until("the foreground never read Home again", || cw_reads(&rig) > reads);
+        assert_eq!(cw_reads(&rig), reads + 1, "one read for the one source");
+        assert_eq!(rig.app.runtime.bridge(&mut rig.app.bridge).hub_refetches_for_test(), gen,
+            "a quiet read: the prompted refetch generation did not move");
+        poll_until("the quiet read's answer never arrived", || {
+            step(&mut rig.app, &mut t, vec![]);
+            rig.app.runtime.stores.machines.hubs.has_staged() || first_cw_rk(&rig.app) == "2"
+        });
+    }
+
+    /// **A Home covered by a Detail when the app comes back is read again too**, at once, by the
+    /// epoch move (`Reread::resume` -> `Owed::Covered`), not only after the cover time.
+    #[test]
+    fn a_home_under_a_detail_is_read_again_when_the_app_comes_back() {
+        let _serial = plx_base::testlock::serial();
+        let server = ReturnServer::new();
+        let Some(mut rig) = server.rig() else { return };
+        let mut t = product_transition(&mut rig.app);
+        settle(&mut rig.app, &mut t);
+        home_with_continue_watching(&mut rig, &mut t);
+        super::super::bridge::nav_push(&mut rig.app.pages,
+            AppArg::Content(plx_screens::registry::ContentArg::Detail { sid: rig.sid, rk: "S".into() }));
+        for _ in 0..8 { step(&mut rig.app, &mut t, vec![]); }
+        assert!(matches!(rig.app.route(), AppArg::Content(_)), "premise: the Detail is on top, Home under it");
+        std::thread::sleep(Duration::from_millis(20));
+        let reads = cw_reads(&rig);
+
+        background_and_foreground(&mut rig.app);
+        // Well inside the cover time (`COVER_FRAMES`): this read is the foreground's, not the cover's.
+        for _ in 0..3 { step(&mut rig.app, &mut t, vec![]); }
+        poll_until("the foreground never read the covered Home again", || cw_reads(&rig) > reads);
+        assert_eq!(cw_reads(&rig), reads + 1);
+    }
+
     /// **10c, a key during the hold**: the dip is dark and waiting on a refetch that has not
     /// answered. A fresh key press ends the wait on the spot, so input never queues behind the
     /// read; Home appears with the content it has. The press is NOT delivered to the player that is

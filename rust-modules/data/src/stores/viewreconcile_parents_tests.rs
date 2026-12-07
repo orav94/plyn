@@ -159,6 +159,35 @@ fn marking_the_last_episode_watched_ticks_the_shows_library_tile_and_its_season(
     assert!(grid_watched(&stores, 0), "its show");
 }
 
+/// **Playback, not a press** (`docs/parity-gaps.md`, "watch state stale on a grid after
+/// playback"): the last unwatched episode of a show reached through the Library grid is played to
+/// its end. The server counted the view itself (the end-of-stream scrobble), and the app reports
+/// only the stop it took (`Stores::stops_landed`). Its read-back reads the episode, then its season
+/// and show, and the grid's show and season tiles, which nothing pressed, get their tick. The movie
+/// case is `an_end_of_stream_scrobbles_the_other_servers_copy_but_not_the_origin_again`
+/// (`viewreconcile_tests.rs`): the grid's movie tile reads watched after the same kind of stop.
+#[test]
+fn playing_the_last_episode_to_its_end_ticks_the_shows_library_tile_and_its_season() {
+    let _g = plx_base::testlock::serial();
+    let pms = serve();
+    pms.truth.watched.lock().unwrap().insert("4".into());
+    let (mut stores, sid) = library(&pms);
+    assert!(!grid_watched(&stores, 0) && !grid_watched(&stores, 1) && !grid_watched(&stores, 2),
+        "premise: the show, its season and the episode are unticked");
+    // The stream reached its end: the server holds the episode watched now.
+    pms.truth.watched.lock().unwrap().insert("3".into());
+    let directory = DirectorySnapshot::default();
+    let stop = crate::viewstate::StopRecord {
+        sid, rk: "3".into(), pos_ms: 60_000, dur_ms: 60_000, ok: true, was_watched: false,
+    };
+    let _ = stores.stops_landed(vec![stop], directory.view(), &crate::pms::registry_keys_for_test());
+    drive(&mut stores, |s| settled(s) && pms.truth.requests.lock().unwrap().len() == 2);
+    assert_eq!(*pms.truth.requests.lock().unwrap(), ["3", "2,1"], "the episode, then its season and show");
+    assert!(grid_watched(&stores, 2), "the episode itself");
+    assert!(grid_watched(&stores, 1), "its season");
+    assert!(grid_watched(&stores, 0), "its show");
+}
+
 /// A season row and a show row in Search update the same way.
 #[test]
 fn a_season_row_and_a_show_row_in_search_update_the_same_way() {
