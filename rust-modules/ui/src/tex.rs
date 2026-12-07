@@ -146,6 +146,10 @@ fn hash_derive(h: &mut impl Hasher, derive: Option<Derive>) {
             2u8.hash(h);
             (c.short_side, c.skip_shape, c.ground, c.dim).hash(h);
         }
+        Some(Derive::Veil(c)) => {
+            3u8.hash(h);
+            (c.short_side, c.skip_shape, c.ground, c.dim).hash(h);
+        }
     }
 }
 

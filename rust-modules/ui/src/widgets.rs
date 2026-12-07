@@ -370,6 +370,15 @@ pub enum Art<'a> {
         key: &'a str,
         res: (c_int, c_int),
     },
+    /// **An unwatched episode's still held back by Hide spoilers**, drawn from a path: [`Art::Thumb`]'s
+    /// twin whose request asks for [`Derive::SPOILER`], so the texture it draws is the picture's blur and
+    /// never the picture ([`crate::spoiler`]). Never built by hand: a surface asks
+    /// [`crate::spoiler::Guard::still_art`], which answers this or the plain `Thumb` it always was.
+    Veiled {
+        sid: u16,
+        key: &'a str,
+        res: (c_int, c_int),
+    },
     /// A credit's headshot (the Cast & Crew shelf). Distinct from [`Art::Thumb`] because a
     /// missing headshot is ROUTINE here — the server has one for most actors and for few crew —
     /// and an empty circle beside named circles reads as a broken image rather than as a person
@@ -409,6 +418,7 @@ impl Art<'_> {
             Self::Thumb { sid, key, .. } => (key.as_ptr() as usize, *sid, *key, 2),
             Self::Person { sid, key, .. } => (key.as_ptr() as usize, *sid, *key, 3),
             Self::Channel { sid, logo, .. } => (logo.as_ptr() as usize, *sid, *logo, 4),
+            Self::Veiled { sid, key, .. } => (key.as_ptr() as usize, *sid, *key, 5),
             Self::Poster(None) | Self::Still(None) => return None,
         };
         let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -927,7 +937,7 @@ pub fn art_uv(art: &Art, tw: f32, th: f32, r: Rect) -> [f32; 4] {
 pub fn art_crop(art: &Art) -> crate::Crop {
     match art {
         Art::Person { .. } => crate::Crop::Headshot,
-        Art::Poster(_) | Art::Still(_) | Art::Thumb { .. } | Art::Channel { .. } => crate::Crop::Centre,
+        Art::Poster(_) | Art::Still(_) | Art::Thumb { .. } | Art::Veiled { .. } | Art::Channel { .. } => crate::Crop::Centre,
     }
 }
 
@@ -1018,16 +1028,22 @@ pub fn card_art_request<'a>(art: &Art<'a>) -> Option<ArtRequest<'a>> {
 /// art asks for anything (a still, a headshot are never contained, whatever the row says). A screen that warms art for a row warms with the row's `fit`,
 /// so the warm and the draw name one key.
 pub fn card_art_request_fitted<'a>(art: &Art<'a>, fit: ArtFit) -> Option<ArtRequest<'a>> {
-    let (srv, path, (w, h), png) = match art {
-        Art::Poster(m) => { let m = (*m)?; (m.src, m.thumb, POSTER_RES, false) }
-        Art::Still(m) => { let m = (*m)?; (m.src, still_key(&m), STILL_RES, false) }
-        Art::Thumb { sid, key, res } | Art::Person { sid, key, res } => (*sid, *key, *res, false),
-        Art::Channel { sid, logo, .. } => (*sid, *logo, channel_tile::LOGO_RES, true),
-    };
-    let derive = match art {
-        Art::Poster(_) => fit.derive_request(),
-        Art::Channel { .. } => Some(Derive::INK),
-        _ => None,
+    // A tile whose art is an unwatched episode's own still under Hide spoilers asks for its veil instead
+    // of anything else (`crate::spoiler::veils`): the picture it draws is then the blur, whatever its fit.
+    let (srv, path, (w, h), png, derive) = match art {
+        Art::Poster(m) => {
+            let m = (*m)?;
+            let derive = if crate::spoiler::veils(&m, m.thumb) { Some(Derive::SPOILER) } else { fit.derive_request() };
+            (m.src, m.thumb, POSTER_RES, false, derive)
+        }
+        Art::Still(m) => {
+            let m = (*m)?;
+            let path = still_key(&m);
+            (m.src, path, STILL_RES, false, crate::spoiler::veils(&m, path).then_some(Derive::SPOILER))
+        }
+        Art::Thumb { sid, key, res } | Art::Person { sid, key, res } => (*sid, *key, *res, false, None),
+        Art::Veiled { sid, key, res } => (*sid, *key, *res, false, Some(Derive::SPOILER)),
+        Art::Channel { sid, logo, .. } => (*sid, *logo, channel_tile::LOGO_RES, true, Some(Derive::INK)),
     };
     Some(ArtRequest { srv, path, w, h, png, derive })
 }
@@ -1195,7 +1211,9 @@ pub fn card_fitted(p: Painter, frame: Rect, art: Art, fan_name: Option<&str>, ra
                 }
             }
         }
-        Art::Thumb { key, .. } => {
+        // A veiled still is a thumb whose texture is already its blur (`Derive::SPOILER`): it draws
+        // exactly as a thumb does, and its skeleton until the blur arrives.
+        Art::Thumb { key, .. } | Art::Veiled { key, .. } => {
             let ArtImage { tex: t, w: tw, h: th, .. } = image;
             if t != 0 {
                 if shown < 1.0 { crate::placeholder::ground_under(p, r, rad); }
@@ -1839,21 +1857,18 @@ pub fn draw_card_peaked(
     scale: f32,
     peak_scale: f32,
 ) {
+    draw_art_peaked(p, frame, Art::Thumb { sid, key: thumb, res }, radius, focused, scale, peak_scale);
+}
+
+/// [`draw_card_peaked`] for a caller that hands the [`Art`] itself: a still the viewer's Hide spoilers
+/// setting may hold back ([`crate::spoiler::Guard::still_art`] answers [`Art::Veiled`] or the plain
+/// [`Art::Thumb`] `draw_card_peaked` draws), so the strip and the player's Up Next draw through the same
+/// card op whichever it is.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_art_peaked(p: Painter, frame: Rect, art: Art<'_>, radius: f32, focused: bool, scale: f32, peak_scale: f32) {
     // pop factor from the caller's scale spring (0 at rest → 1 at full focus scale) drives the folded shadow
     let f = if focused { pop_factor(scale, peak_scale) } else { 0.0 };
-    card(
-        p,
-        frame,
-        Art::Thumb {
-            sid,
-            key: thumb,
-            res,
-        },
-        radius,
-        focused,
-        scale,
-        f,
-    );
+    card(p, frame, art, radius, focused, scale, f);
 }
 
 /// A pop spring's scale as a 0..1 focus factor against the `peak` it targets — what drives a
@@ -10193,4 +10208,44 @@ fn a_channel_logo_is_requested_as_a_png_and_every_other_card_art_as_a_jpeg() {
     let thumb = card_art_request(&Art::Thumb { sid: 3, key: "/t/1", res: (10, 10) }).unwrap();
     assert!(!thumb.png);
     assert_eq!(card_art_request(&Art::Poster(None)), None);
+}
+
+/// **Hide spoilers reaches the request, not the screen.** An unwatched episode's still asks for its veil
+/// (`Derive::SPOILER`) at the same path and size; under `Off`, in progress or watched it asks exactly
+/// what it did before the setting existed; a tile drawing SHOW art (the poster standing in, a deck's
+/// cover) is never veiled, and neither is a movie. A path-drawn still (`Art::Veiled`) asks the same.
+#[cfg(test)]
+#[test]
+fn a_held_back_still_asks_for_its_veil_and_nothing_else_changes() {
+    use crate::spoiler::Guard;
+    use crate::tile::{DeckArt, Resume};
+    let episode = |spoilers: Guard, watched: bool, resume: Option<Resume>| TileFacts { kind: TileKind::Episode, src: 2, still: "/ep/1/thumb", thumb: "/show/poster",
+        art: "/show/art", watched, unwatched: !watched && resume.is_none(), resume, spoilers, ..Default::default() };
+    let ask = |art: Art<'_>| card_art_request(&art).map(|q| (q.srv, q.path.to_owned(), q.w, q.h, q.derive));
+    let plain = ask(Art::Still(Some(episode(Guard::Off, false, None))));
+    assert_eq!(plain, Some((2, "/ep/1/thumb".to_owned(), STILL_RES.0, STILL_RES.1, None)), "Off asks what it always did");
+    for guard in [Guard::Blur, Guard::BlurAndText] {
+        assert_eq!(ask(Art::Still(Some(episode(guard, false, None)))),
+            Some((2, "/ep/1/thumb".to_owned(), STILL_RES.0, STILL_RES.1, Some(Derive::SPOILER))), "{guard:?}: the same key, veiled");
+        assert_eq!(ask(Art::Still(Some(episode(guard, true, None)))), plain, "{guard:?}: watched is shown");
+        assert_eq!(ask(Art::Still(Some(episode(guard, false, Some(Resume { frac: 0.5, left_ms: 1 }))))), plain, "{guard:?}: in progress is shown");
+        // A poster tile of an episode draws the SHOW poster: never veiled.
+        assert_eq!(ask(Art::Poster(Some(episode(guard, false, None)))).map(|q| q.4), Some(None));
+        // A server with no show poster: the poster tile's thumb IS the episode's still, and it is veiled.
+        let posterless = TileFacts { thumb: "/ep/1/thumb", ..episode(guard, false, None) };
+        assert_eq!(ask(Art::Poster(Some(posterless))).map(|q| q.4), Some(Some(Derive::SPOILER)));
+        // A movie is never veiled.
+        let movie = TileFacts { kind: TileKind::Movie, still: "", thumb: "/m/poster", ..episode(guard, false, None) };
+        assert_eq!(ask(Art::Poster(Some(movie))).map(|q| q.4), Some(None));
+        assert_eq!(ask(Art::Still(Some(movie))).map(|q| q.4), Some(None));
+        // A deck card that opted in to the deck artwork: with no cover or composite resolved yet its
+        // still is the rung `card_art::pick` falls to, and that still is veiled; show art never is.
+        let deck = TileFacts { deck: Some(DeckArt { cover: "", card: "" }), ..episode(guard, false, None) };
+        let deck_ask = ask(Art::Still(Some(deck))).expect("a deck card asks for art");
+        assert_eq!(deck_ask.4, (deck_ask.1 == "/ep/1/thumb").then_some(Derive::SPOILER), "only the episode's own still is veiled: {deck_ask:?}");
+    }
+    let veiled = card_art_request(&Art::Veiled { sid: 4, key: "/s", res: (640, 360) }).unwrap();
+    assert_eq!((veiled.srv, veiled.path, veiled.w, veiled.h, veiled.png, veiled.derive), (4, "/s", 640, 360, false, Some(Derive::SPOILER)));
+    let thumb = card_art_request(&Art::Thumb { sid: 4, key: "/s", res: (640, 360) }).unwrap();
+    assert_eq!(thumb.derive, None, "the plain thumb asks for nothing derived: the sharp and the veiled still are two entries");
 }
