@@ -46,9 +46,10 @@
 //! * **Results reach the stores as edits carrying facts**: `publish_view` of a
 //!   [`crate::viewstate::ViewFact::Facts`] at `Scope::Leaf` (a show's facts describe the show row,
 //!   never its episodes). Facts are the server's word, so they are not recorded in the ledger. They
-//!   reach Home's hubs, Browse's listing, Search, Person, Collection and Detail's Related and
-//!   collection-member tiles, each only where `ViewEdit::changes` says the row differs. Browse's
-//!   section shelves (re-read whole after a burst) and Detail's own item, episodes and seasons
+//!   reach Home's hubs, Browse's listing and section shelves, Search, Person, Collection, the
+//!   Watchlist's matched copies and Detail's Related and collection-member tiles, each only where
+//!   `ViewEdit::changes` says the row differs (a show's episode counts step its unwatched count on
+//!   every one). Detail's own item, episodes and seasons
 //!   take no `Facts` (a stop's `Offset` does reach the loaded item and its episode): they cannot be patched from a facts row (the season tabs' counts and the hero's
 //!   on-deck episode are the server's numbers). Every row a read-back publishes is also listed for
 //!   the application ([`ViewReconcileStore::take_landed`]), which re-reads each Detail page whose
