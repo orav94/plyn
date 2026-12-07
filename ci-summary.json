@@ -323,21 +323,21 @@
    "test": "plxnative_modules::app::bridge::home_retention_tests::home_worker_results_cross_the_addressed_dispatcher_ingest_once"
   }
  ],
- "generated": "2026-12-07T07:02:51Z",
+ "generated": "2026-12-07T07:44:21Z",
  "metrics": [
   {
-   "change30_pct": -0.2,
+   "change30_pct": -0.3,
    "change7_pct": 8.4,
-   "d30": 466,
-   "delta30": -1,
+   "d30": 466.5,
+   "delta30": -1.5,
    "delta7": 36.0,
    "group": "ci",
    "id": "pr_wait",
    "kind": "wait",
    "label": "PR CI wait",
-   "n_now": 111,
+   "n_now": 112,
    "n_prev": 156,
-   "now": 465,
+   "now": 465.0,
    "prev7": 429.0,
    "shown": true,
    "state": "flat",
@@ -391,8 +391,8 @@
   {
    "change30_pct": 7.4,
    "change7_pct": 3.9,
-   "d30": 1115,
-   "delta30": 82.5,
+   "d30": 1114.5,
+   "delta30": 83.0,
    "delta7": 45.5,
    "group": "ci",
    "id": "nightly|ARM build + gates / build + verify",
@@ -622,7 +622,7 @@
   {
    "change30_pct": 54.2,
    "change7_pct": 5.7,
-   "d30": 24,
+   "d30": 24.0,
    "delta30": 13.0,
    "delta7": 2.0,
    "group": "ci",
@@ -643,7 +643,7 @@
   {
    "change30_pct": 50.0,
    "change7_pct": 7.1,
-   "d30": 20,
+   "d30": 20.0,
    "delta30": 10.0,
    "delta7": 2.0,
    "group": "ci",
