@@ -1589,9 +1589,17 @@ fn corner_count(
     let sz = theme::size::CAPTION;
     let (run, w) = measure.fit_line_measured(text, v, sz, false);
     let gap = theme::space::XS * 0.5;
-    let numeral_x = if icon.is_some() { glyph.x + d + gap } else { glyph.x };
+    // With a glyph the numeral follows it; alone it is centred in a pill at least as wide as it is
+    // tall, so a single digit's shadow is the tick's round one rather than a sliver under the digit.
+    let (numeral_x, pill_w) = match icon {
+        Some(_) => (glyph.x + d + gap, d + gap + w),
+        None => {
+            let pill_w = w.max(d);
+            (glyph.x + (pill_w - w) * 0.5, pill_w)
+        }
+    };
     // One shadow under glyph and numeral together, the tick's own (`corner_mark`).
-    let pill = Rect::new(glyph.x, glyph.y, numeral_x - glyph.x + w, d);
+    let pill = Rect::new(glyph.x, glyph.y, pill_w, d);
     p.shadow(pill, d * 0.5, d * TICK_SHADOW_BLUR, d * TICK_SHADOW_DY, theme::TILE_MARK_SHADOW);
     if let Some(icon) = icon {
         crate::icons::draw(p, icon, glyph, theme::TILE_MARK_INK);

@@ -225,3 +225,27 @@ fn the_unwatched_badge_draws_only_on_a_poster_row_in_the_top_left_corner() {
     }
     assert_ne!(theme::TILE_MARK_INK[..3], theme::RESUME_FILL[..3], "the count is in the marks' ink, not the resume amber");
 }
+
+/// The badge's shadow is the tick's round one under a single digit (as wide as it is tall), and
+/// grows with the words past that ("99+"), the numeral centred over it either way.
+#[test]
+fn the_unwatched_badges_shadow_is_round_under_one_digit_and_holds_the_numeral_centred() {
+    let card = Rect::new(100.0, 200.0, 250.0, 375.0);
+    let (d, _) = tick_box(card.w);
+    for (viewed, text) in [(Some(37), "3"), (Some(0), "99+")] {
+        let show = counted(TileKind::Show, Some(if text == "3" { 40 } else { 140 }), viewed);
+        let mut runs = Vec::new();
+        let shadows: Vec<Rect> = crate::draw_census::capture_inks(|| {
+            runs = crate::draw_census::capture_text(|| {
+                assert!(unwatched_badge(Painter::recording(), &Art::Poster(Some(show)), card, 14.0, &LegacyMeasure));
+            });
+        }).into_iter().filter(|(tag, _, _)| *tag == 4).map(|(_, r, _)| r).collect();
+        assert_eq!(shadows.len(), 1, "{text}: one shadow");
+        let pill = shadows[0];
+        assert!((pill.h - d).abs() < 0.01 && pill.w >= pill.h - 0.01, "{text}: never narrower than tall: {pill:?}");
+        let w = plx_machine::machine::Measure::width_str(&LegacyMeasure, text, theme::size::CAPTION, false);
+        assert!((pill.w - w.max(d)).abs() < 0.01, "{text}: the pill is the numeral's width or the tick's, the wider");
+        let at = runs.iter().find(|(t, _)| t == text).map(|(_, at)| *at).expect("the numeral is drawn");
+        assert!((at.x - (pill.x + (pill.w - w) * 0.5)).abs() < 0.01, "{text}: centred: {at:?} in {pill:?}");
+    }
+}
