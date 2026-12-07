@@ -79,8 +79,12 @@ struct PlaybackRequest {
     /// ([`ResolveEnv::queue_show_rk`]), so a retry or a quality change of this playback builds the
     /// same queue.
     show_rk: String,
-    /// Existing server PlayQueue ID from an external controller (`playMedia` `containerKey`) to
-    /// adopt instead of creating a new queue.
+    /// An existing server PlayQueue this play stays IN, adopted instead of creating a new queue: an
+    /// external controller's (`playMedia` `containerKey`), or the shuffled queue the viewer started
+    /// ([`request_play_shuffled`]). The queue's own order is the authority there, so Next, Previous
+    /// and Up Next inside it carry the id on ([`request_play_queue_item`]) and every re-resolve of
+    /// the play (a retry, a quality change, a foreground restore) re-reads this queue
+    /// ([`kept_queue`]) instead of POSTing a new one built from the show in broadcast order.
     adopted_play_queue: Option<i64>,
 }
 
@@ -11863,11 +11867,61 @@ pub fn request_play_queue_item(
         &row.show_title
     };
     let queue = super::queue_navigation::QueueContinuation::capture(ps, row);
+    // A queue the outgoing play stayed in (a shuffled one, a controller's) is the queue this row
+    // is in too, so the next play stays in it as well.
+    let adopted_play_queue = ps.request.as_ref().and_then(|r| r.adopted_play_queue)
+        .filter(|id| queue.as_ref().is_some_and(|q| q.id() == id.to_string()));
     request_play_with_queue(ps, meta, caps, PlaybackRequest {
         sid: row.sid, rk: row.rk.clone(), part: row.part.clone(), vcodec: row.vcodec.clone(),
         acodec: row.acodec.clone(), title: title.clone(), ctx: ctx.into(), preview: false, live: None, version: None,
-        show_rk: row.show_rk.clone(), adopted_play_queue: None,
+        show_rk: row.show_rk.clone(), adopted_play_queue,
     }, None, None, false, crate::player::report::AttemptOrigin::Fresh, queue, false, None)
+}
+
+/// **Start a shuffled play**: the selected row of `queue`, the shuffled queue the viewer's Shuffle
+/// just created for a show or a season ([`plx_plex::plex::Client::create_shuffled_play_queue`]),
+/// from its beginning. The queue the POST answered rides in as the continuation, so the resolve
+/// re-reads that queue's window instead of creating another, and the request keeps its id
+/// ([`PlaybackRequest::adopted_play_queue`]) so nothing later replaces it with a queue in broadcast
+/// order. `false` (nothing requested) when the answer has no playable selected episode.
+pub fn request_play_shuffled(
+    ps: &mut PlaybackSession,
+    meta: &mut plx_data::stores::metadata::MetadataStore,
+    caps: std::sync::Arc<plx_os::devcaps::Caps>,
+    queue: &plx_plex::plex::PlayQueueResult,
+    ctx: &str,
+) -> bool {
+    let Some(row) = queue.shuffled_start() else { return false };
+    let Some(continuation) = super::queue_navigation::QueueContinuation::created(
+        queue.id.to_string(), queue.version, queue.items.clone(), row) else { return false };
+    let title = if row.show_title.is_empty() { &row.title } else { &row.show_title };
+    request_play_with_queue(ps, meta, caps, PlaybackRequest {
+        sid: row.sid, rk: row.rk.clone(), part: row.part.clone(), vcodec: row.vcodec.clone(),
+        acodec: row.acodec.clone(), title: title.clone(), ctx: ctx.into(), preview: false, live: None, version: None,
+        show_rk: row.show_rk.clone(), adopted_play_queue: (queue.id > 0).then_some(queue.id),
+    }, None, None, false, crate::player::report::AttemptOrigin::Fresh, Some(continuation), false, None)
+}
+
+/// The queue a RE-RESOLVE of `request` stays in: when the play is in a queue it must keep
+/// ([`PlaybackRequest::adopted_play_queue`]) and that queue is the session's, its row for the
+/// request's item, re-read around that row's queue item id. Every retry path hands the common door
+/// no continuation, and without this one the resolve would adopt the queue by its id alone (a
+/// window around the SERVER's selection, which need not hold the row) or, failing that, POST a new
+/// queue from the show in broadcast order: a shuffled queue would silently stop being shuffled at
+/// the first quality change. `None` for every other request, which re-resolves exactly as before.
+fn kept_queue(ps: &PlaybackSession, request: &PlaybackRequest) -> Option<super::queue_navigation::QueueContinuation> {
+    let id = request.adopted_play_queue.filter(|id| *id > 0)?;
+    if ps.pq_id != id.to_string() || request.rk.is_empty() {
+        return None;
+    }
+    // The playing row's own queue item id when the request IS the playing item (a queue may hold
+    // one episode twice); the ratingKey otherwise (a re-resolve before the plan landed).
+    let playing = plx_plex::plex::same_item((ps.cur_sid, &ps.cur_rk), (request.sid, &request.rk));
+    let item_id = if playing { ps.pq_item_id.parse().unwrap_or(0) } else { 0 };
+    let row = with_queue(ps, |rows| {
+        plx_plex::plex::queue_index_of(rows, item_id, request.sid, &request.rk).map(|i| rows[i].clone())
+    })?;
+    super::queue_navigation::QueueContinuation::capture(ps, &row)
 }
 
 /// Start playback adopting an existing server-side PlayQueue (`containerKey=/playQueues/{id}`
@@ -12255,6 +12309,11 @@ fn request_play_with_queue(
     same_episode_feed_retry: bool,
     viewer_reconfigure: Option<(ViewerReconfigure, bool)>,
 ) -> bool {
+    // Read before anything below retires the outgoing queue: a re-resolve stays in its queue.
+    let queue = match queue {
+        None if retry.is_some() => kept_queue(ps, &request),
+        queue => queue,
+    };
     ps.finished = false; // a flag the previous stop never took must not mark THIS item
     let sid = request.sid;
     let rk = &request.rk;
@@ -16238,6 +16297,10 @@ mod memory_tests;
 #[cfg(test)]
 #[path = "decision_queue_beside_tests.rs"]
 mod queue_beside_tests;
+
+#[cfg(test)]
+#[path = "decision_queue_shuffle_tests.rs"]
+mod queue_shuffle_tests;
 
 #[cfg(test)]
 #[path = "decision_queue_predecessor_tests.rs"]

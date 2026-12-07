@@ -125,6 +125,27 @@ impl Client {
         ))
     }
 
+    /// POST /playQueues for a SHUFFLED play of a whole show or one season (`source_rk`, the show's or
+    /// the season's own ratingKey): the container is the `uri`, `shuffle=1` lets the server pick the
+    /// order, and no `key` is sent, so the server also picks the first item, which is the queue's
+    /// selected row ([`shuffle_queue_query`]). The only request in the app that sends `shuffle=1`;
+    /// every other queue is built by [`Client::create_play_queue`] with `shuffle=0`.
+    ///
+    /// The answer is believed only when its selected row is a playable episode
+    /// ([`PlayQueueResult::shuffled_start`]): a server that did not expand the container answers
+    /// the show's own row, which has no part to play. `None` then, and on any failure; nothing
+    /// falls back to an unshuffled queue, since that would be a different action from the one the
+    /// viewer chose.
+    pub fn create_shuffled_play_queue(&self, machine_id: &str, source_rk: &str) -> Option<PlayQueueResult> {
+        if machine_id.is_empty() || source_rk.is_empty() {
+            return None;
+        }
+        let q = self.playback_identity(shuffle_queue_query(machine_id, source_rk));
+        let queue = PlayQueueResult::of(self.post_json(&q.build())?, self.id(), "");
+        queue.shuffled_start()?;
+        Some(self.complete_before(queue))
+    }
+
     /// A queue the server says has rows before the selected one, but whose answer OPENS on the
     /// selected row (a window that starts where playback does), is read again around its selected
     /// item with the existing window read ([`Client::play_queue_window`]), so Previous is not lost
@@ -171,6 +192,18 @@ fn show_queue_query(machine_id: &str, show_rk: &str, rating_key: &str, session: 
         .int("shuffle", 0)
         .int("repeat", 0)
         .str("X-Plex-Session-Identifier", session)
+}
+
+/// The `POST /playQueues` of a shuffled play ([`Client::create_shuffled_play_queue`]): the show or
+/// season `source_rk` is the `uri`, `shuffle=1`, and neither a `key` (the server picks the first
+/// item) nor `continuous` (a container's queue already holds every episode under it). Its own
+/// function so the wire shape is graded without a server.
+fn shuffle_queue_query(machine_id: &str, source_rk: &str) -> QueryBuilder {
+    QueryBuilder::new("/playQueues")
+        .str("type", "video")
+        .str("uri", &item_uri(machine_id, source_rk))
+        .int("shuffle", 1)
+        .int("repeat", 0)
 }
 
 /// One retained row of the play queue: everything a queue list draws, plus everything
@@ -401,6 +434,51 @@ mod tests {
             .build();
         assert!(episode.contains("metadata%2F102") && !episode.contains("key="), "{episode}");
         assert!(episode.contains("continuous=1"), "{episode}");
+    }
+
+    /// **A shuffled play is the one queue that sends `shuffle=1`.** The show (or the season) is the
+    /// `uri`, there is no `key` (the server picks the first item as well as the order) and no
+    /// `continuous`; the show-based queue of an ordinary play still sends `shuffle=0`.
+    #[test]
+    fn a_shuffled_play_asks_for_the_container_shuffled_and_every_other_queue_does_not() {
+        let shuffled = shuffle_queue_query("machine", "50").build();
+        assert!(shuffled.starts_with("/playQueues?"), "{shuffled}");
+        assert!(shuffled.contains("uri=server%3A%2F%2Fmachine%2Fcom.plexapp.plugins.library%2Flibrary%2Fmetadata%2F50"), "{shuffled}");
+        assert!(shuffled.contains("shuffle=1") && shuffled.contains("repeat=0"), "{shuffled}");
+        assert!(!shuffled.contains("key=") && !shuffled.contains("continuous"), "{shuffled}");
+        let show = show_queue_query("machine", "50", "102", "sess").build();
+        assert!(show.contains("shuffle=0") && !show.contains("shuffle=1"), "{show}");
+    }
+
+    /// **A shuffled answer is believed only when it starts on a playable episode.** The server's
+    /// selected row is the first item of its order, wherever it sits in broadcast order; a selected
+    /// id no row has, or a selected row that is the show itself (no part), starts nothing.
+    #[test]
+    fn a_shuffled_answer_starts_on_its_selected_episode_only_when_it_can_play_it() {
+        let body = |selected: i64, rows: &str| {
+            result(
+                &format!(
+                    r#"{{"MediaContainer":{{"playQueueID":91,"playQueueShuffled":1,"playQueueSelectedItemID":{selected},
+                    "playQueueSelectedItemOffset":0,"playQueueTotalCount":3,"Metadata":[{rows}]}}}}"#
+                ),
+                "",
+            )
+        };
+        let ep = |id: i64, rk: &str| {
+            format!(
+                r#"{{"playQueueItemID":{id},"ratingKey":"{rk}","type":"episode",
+                "Media":[{{"videoCodec":"h264","audioCodec":"aac","Part":[{{"key":"/library/parts/{rk}/f.mkv"}}]}}]}}"#
+            )
+        };
+        let rows = [ep(9003, "103"), ep(9001, "101"), ep(9002, "102")].join(",");
+        let q = body(9003, &rows);
+        assert_eq!(q.shuffled_start().map(|r| r.rk.as_str()), Some("103"), "the server's first pick");
+        assert_eq!(q.next.as_ref().map(|r| r.rk.as_str()), Some("101"), "the successor is the queue's next row");
+        assert_eq!(q.remaining, 2);
+        assert!(body(9999, &rows).shuffled_start().is_none(), "a selected id no row has");
+        assert!(body(0, &rows).shuffled_start().is_none(), "no selection");
+        let container = r#"{"playQueueItemID":9001,"ratingKey":"50","type":"show"}"#;
+        assert!(body(9001, container).shuffled_start().is_none(), "the show's own row plays nothing");
     }
 
     /// A queue body whose selected row (`playQueueSelectedItemID`) is `selected` of rows
@@ -848,6 +926,22 @@ impl PlayQueueResult {
                 row.item_id == self.selected_item_id
                     && super::same_item((row.sid, &row.rk), (sid, rating_key))
             })
+    }
+
+    /// The row this answer selected, by its queue item id alone (the rating-key fallback of
+    /// [`queue_index_of`] would believe an id that names no row).
+    pub fn selected_row(&self) -> Option<&QueueRow> {
+        (self.selected_item_id != 0)
+            .then(|| self.items.iter().find(|row| row.item_id == self.selected_item_id))
+            .flatten()
+    }
+
+    /// The row a shuffled play starts on: the selected row, when it is an episode with a part to
+    /// play. `None` for an answer that selected nothing, or selected the container itself (a server
+    /// that did not expand the show or season into its episodes).
+    pub fn shuffled_start(&self) -> Option<&QueueRow> {
+        self.selected_row()
+            .filter(|row| row.kind == "episode" && !row.rk.is_empty() && !row.part.is_empty())
     }
 
     /// The server says rows precede the selected one, and the returned window starts ON it.
