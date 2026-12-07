@@ -93,6 +93,7 @@ fn only_the_controls_that_play_lose_their_stop_and_the_row_is_never_empty() {
             let set = hero::HeroSet {
                 delete: false,
                 play_trailer: bits & 128 != 0,
+                shuffle: false,
                 watchlist: bits & 1 != 0, go_show: bits & 2 != 0, version: bits & 4 != 0, restart: bits & 8 != 0,
                 trailer: bits & 16 != 0, alt: bits & 32 != 0, tracks: bits & 64 != 0, mark,
             };
@@ -148,7 +149,7 @@ fn the_hero_group_spans_the_controls_that_own_a_stop() {
         let _driver = NoDriver::set(no_driver);
         let screen = bare(&guard, sid, "movie");
         let meta = test_store().view();
-        let set = screen.hero_set(meta);
+        let set = screen.hero_set(meta, test_can_play());
         assert_eq!(hero::hero_ctls(set).1, 4, "Play, Watchlist, Mark watched, Restart");
         let mut groups = Vec::new();
         Focusable::<TestHost>::groups(&screen, &cx(&measure, None), &mut groups);
@@ -221,7 +222,7 @@ fn a_movie_whose_only_stops_write_opens_on_the_first_section_below_the_row() {
     let meta = test_store().view();
     {
         let _driver = NoDriver::set(true);
-        let set = screen.hero_set(meta);
+        let set = screen.hero_set(meta, test_can_play());
         let stops = hero::Stops { full_trailer: false, no_playback: true };
         let (row, n) = hero::visible_ctls(set, stops);
         assert_eq!(&row[..n], &[hero::HeroCtl::Watchlist, hero::HeroCtl::MarkWatched], "premise: every stop of the row writes");
@@ -253,7 +254,7 @@ fn a_row_with_a_stop_that_does_not_write_opens_on_it() {
         let guard = install(item);
         let _driver = NoDriver::set(true);
         let screen = bare(&guard, sid, if what == "an episode" { "ep" } else { "leaf" });
-        let set = screen.hero_set(test_store().view());
+        let set = screen.hero_set(test_store().view(), test_can_play());
         let stops = hero::Stops { full_trailer: false, no_playback: true };
         let (row, n) = hero::visible_ctls(set, stops);
         assert!(row[..n].iter().any(|ctl| ctl.writes_account()), "{what}: premise: the row has a write control too");
@@ -380,7 +381,7 @@ fn the_control_focus_lands_on_draws_a_focused_face_and_a_disabled_one_never_woul
         let guard = install(resumable(sid));
         let _driver = NoDriver::set(no_driver);
         let mut screen = bare(&guard, sid, "movie");
-        let set = screen.hero_set(test_store().view());
+        let set = screen.hero_set(test_store().view(), test_can_play());
         let at_rest = drawn(&mut screen, None);
         // Every control the row owns a stop on draws a focused face: a focus that travels onto one
         // is never invisible. (With a driver the page opens on Play; without one it opens below the
@@ -815,7 +816,7 @@ fn alt_lands(run: &mut Running, sid: ServerId, other: ServerId) {
         ],
     }, &plx_data::pms::registry_keys_for_test());
     run.changed();
-    assert!(run.screen.hero_set(test_store().view()).alt, "premise: the second source landed");
+    assert!(run.screen.hero_set(test_store().view(), test_can_play()).alt, "premise: the second source landed");
 }
 
 /// **A seat nobody chose follows the head** (`screens/src/CLAUDE.md`). A movie whose first landing has
@@ -1023,7 +1024,7 @@ fn a_lifted_hero_control_is_left_out_of_the_page_pass_and_drawn_alone_by_the_lif
     let measure = plx_ui::fixture::FixtureMeasure;
     let guard = install(resumable(sid));
     let mut screen = bare(&guard, sid, "movie");
-    let set = screen.hero_set(test_store().view());
+    let set = screen.hero_set(test_store().view(), test_can_play());
     let (row, n) = hero::visible_ctls(set, hero::Stops { full_trailer: false, no_playback: false });
     assert!(n >= 3, "rig: a row of several controls");
     for _ in 0..120 {

@@ -120,6 +120,11 @@ pub enum Action {
     Play(String),
     /// play this leaf ignoring its resume point
     PlayFromStart(String),
+    /// Shuffle: play every episode of this SHOW or SEASON (its own ratingKey) in an order the server
+    /// shuffles, from the first episode it picks (`app::input::apply_item_action` creates the
+    /// queue, `plx_media::route::request_play_shuffled` starts it). Offered on a show card that is
+    /// not on the deck, a season tab and the show page's … menu, never on a leaf.
+    Shuffle(String),
     /// play the item's already-loaded trailer extra — never the parent, never a PMS fetch
     PlayTrailer {
         rk: String,
@@ -196,6 +201,7 @@ impl Action {
             | Action::MarkUnwatched(rk)
             | Action::Play(rk)
             | Action::PlayFromStart(rk)
+            | Action::Shuffle(rk)
             | Action::RemoveFromDeck(rk)
             | Action::GoToCatalog(rk)
             | Action::WatchlistRemove(rk)
@@ -227,6 +233,7 @@ impl Action {
             Action::Hero(_) => 14,
             Action::Pick(_) => 15,
             Action::Delete(_) => 16,
+            Action::Shuffle(_) => 17,
         };
         c.u32(tag).str(self.rk());
         if let Action::WatchlistAdd { hex } = self {
@@ -283,6 +290,8 @@ pub enum ItemRow {
     MarkWatched,
     MarkUnwatched,
     PlayFromStart,
+    /// Shuffle a show or a season (a show card off the deck, a season tab).
+    Shuffle,
     PlayTrailer,
     RemoveFromDeck,
     Play,
@@ -320,6 +329,7 @@ impl ItemRow {
             ItemRow::MarkWatched => "mark_watched",
             ItemRow::MarkUnwatched => "mark_unwatched",
             ItemRow::PlayFromStart => "play_from_start",
+            ItemRow::Shuffle => "shuffle",
             ItemRow::PlayTrailer => "play_trailer",
             ItemRow::RemoveFromDeck => "remove_from_deck",
             ItemRow::Play => "play",
@@ -352,6 +362,7 @@ impl FormId for ItemRow {
             ItemRow::WatchlistRemove => 10,
             ItemRow::WatchlistAdd => 11,
             ItemRow::PlayVersion => 12,
+            ItemRow::Shuffle => 14,
             ItemRow::Hero(ctl) => HERO_KEY_BASE + ctl.elem(),
             ItemRow::Version(n) => VERSION_KEY_BASE + u32::from(*n),
             ItemRow::Pick(row) => PICK_KEY_BASE + row.key().0,
@@ -488,11 +499,14 @@ fn build_card(
     // same container the shelf was built from) AND for a container, whose three states are already
     // on the row as the `unwatched`/`watched` PAIR (`pms::parse_item`: a show is "neither" exactly
     // while some of its leaves are viewed and some are not).
+    // A SHOW card's Shuffle, never a deck card's: the deck is where a show is resumed, and a
+    // leaf, a season card or a collection has no shuffle of its own here.
     let mut sec = state_rows(
         sec,
         &m.rk,
         plx_ui::widgets::row_watch_state(&tile_facts::of(m)),
         leaf,
+        m.kind == 1 && !from_deck,
         leaf && m.versions.len() >= 2,
         trailer.filter(|_| m.kind == 0 || m.kind == 1),
         &m.title,
@@ -557,6 +571,7 @@ fn state_rows(
     rk: &str,
     mark: PosterMark,
     leaf: bool,
+    shuffle: bool,
     versions: bool,
     trailer: Option<&plx_data::metadata::Extra>,
     parent_title: &str,
@@ -586,6 +601,15 @@ fn state_rows(
         RowKind::Button,
         Action::PlayFromStart(rk.to_string()),
         Row::new(plx_ui::widgets::play_from_start_verb()).licon(Icon::Restart),
+    )
+    // A container's other way to play, where a leaf's Play from Start sits: the show or season
+    // (`rk`) in an order the server shuffles.
+    .item_if(
+        shuffle,
+        ItemRow::Shuffle,
+        RowKind::Button,
+        Action::Shuffle(rk.to_string()),
+        Row::new(plx_os::i18n::msg::browse_menu_shuffle()).licon(Icon::Shuffle),
     )
     // Present only when there is a choice to make: a single-version item plays the one it has.
     .item_if(
@@ -630,7 +654,7 @@ fn state_rows(
 /// divider only exists when there is a group above it). An episode is a LEAF, so all three states are
 /// reachable and a part-watched one gets the pair, exactly as a shelf card does.
 fn build_episode(rk: &str, mark: PosterMark, versions: &[MediaVersion], face: Option<&watchlist::Face>) -> ItemForm {
-    let sec = state_rows(FormSection::new(""), rk, mark, true, versions.len() >= 2, None, "");
+    let sec = state_rows(FormSection::new(""), rk, mark, true, false, versions.len() >= 2, None, "");
     Form::new().section(watchlist::push_face(sec, face))
 }
 
@@ -705,15 +729,16 @@ fn build_watchlist_add(hex: [u8; 12]) -> ItemForm {
     Form::new().section(FormSection::new("").item(id, RowKind::Button, action, row))
 }
 
-/// The DETAIL page's season strip: [`build_episode`]'s row set with the one difference a season
-/// makes — **no "Play from Start"**.
+/// The DETAIL page's season strip: [`build_episode`]'s row set with the two differences a season
+/// makes — **no "Play from Start"**, and **Shuffle** in its place (the season's episodes in an
+/// order the server shuffles, which IS a thing a season plays as a whole).
 ///
 /// That row means "play THIS item from 00:00", and a season is not a thing you play: the press
 /// would have to pick a leaf, which is a second decision the row does not state. Starting a season
 /// from its beginning is what the first episode's own tile does, exactly and visibly. So
 /// `leaf: false` — the same flag [`build`] passes for a show, for the same reason.
 fn build_season(rk: &str, mark: PosterMark, face: Option<&watchlist::Face>) -> ItemForm {
-    let sec = state_rows(FormSection::new(""), rk, mark, false, false, None, "");
+    let sec = state_rows(FormSection::new(""), rk, mark, false, true, false, None, "");
     Form::new().section(watchlist::push_face(sec, face))
 }
 
@@ -1725,7 +1750,7 @@ pub(crate) mod tests {
         let menu = build(&item(1, PosterMark::InProgress), false);
         assert_eq!(
             labels(&menu),
-            ["Go to Show", "—", "Mark as Watched", "Mark as Unwatched"]
+            ["Go to Show", "—", "Mark as Watched", "Mark as Unwatched", "Shuffle"]
         );
         assert_eq!(
             menu.action(ItemRow::MarkWatched).watch_write(),
@@ -1739,10 +1764,10 @@ pub(crate) mod tests {
         // a show whose every leaf is seen is DONE, and offering to mark it watched again was the
         // old row set's other wrong answer (it read `!unwatched`, which cannot tell the two apart)
         let menu = build(&item(1, PosterMark::Watched), false);
-        assert_eq!(labels(&menu), ["Go to Show", "—", "Mark as Unwatched"]);
+        assert_eq!(labels(&menu), ["Go to Show", "—", "Mark as Unwatched", "Shuffle"]);
         // …and one nobody has opened offers only the way forward
         let menu = build(&item(1, PosterMark::None), false);
-        assert_eq!(labels(&menu), ["Go to Show", "—", "Mark as Watched"]);
+        assert_eq!(labels(&menu), ["Go to Show", "—", "Mark as Watched", "Shuffle"]);
     }
 
     #[test]
@@ -1846,6 +1871,36 @@ pub(crate) mod tests {
         assert!(!menu.offers(ItemRow::GoToShow) && !menu.offers(ItemRow::GoToItem));
     }
 
+    /// **Shuffle is offered on a show card off the deck and on a season tab, and nowhere else**: not on
+    /// a movie, an episode, a season CARD, a deck card (even a show's), or the episode filmstrip; a
+    /// collection has no menu at all ([`has_actions`]). The row sits where a leaf's Play from Start
+    /// would, after the watch rows, wears the shuffle mark, and acts on the menu's own item: the
+    /// show's or the season's ratingKey.
+    #[test]
+    fn shuffle_is_offered_on_a_show_card_and_a_season_tab_only() {
+        for mark in [PosterMark::None, PosterMark::InProgress, PosterMark::Watched] {
+            let show = build(&item(1, mark), false);
+            assert_eq!(show.action(ItemRow::Shuffle), Action::Shuffle("42".into()), "{mark:?}");
+            assert_eq!(show.ids().last(), Some(&ItemRow::Shuffle), "after the watch rows: {mark:?}");
+            let season = build_season("78", mark);
+            assert_eq!(season.action(ItemRow::Shuffle), Action::Shuffle("78".into()), "{mark:?}");
+            for (kind, from_deck) in [(0, false), (3, false), (2, false), (1, true), (2, true), (3, true), (0, true)] {
+                assert!(!build(&item(kind, mark), from_deck).offers(ItemRow::Shuffle), "kind {kind}, deck {from_deck}, {mark:?}");
+            }
+            assert!(!build_episode("77", mark).offers(ItemRow::Shuffle), "{mark:?}");
+        }
+        for mode in [DeckPress::Play, DeckPress::Details] {
+            assert!(!build_deck(&item(1, PosterMark::InProgress), true, mode).offers(ItemRow::Shuffle), "{mode:?}");
+        }
+        let mut collection = item(1, PosterMark::None);
+        collection.kind = plx_data::pms::KIND_COLLECTION;
+        assert!(!has_actions(&collection), "a collection opens no menu, so no Shuffle");
+        let show = built(super::build(&item(1, PosterMark::None), false));
+        let i = show.0.index_of(&ItemRow::Shuffle).expect("offered");
+        assert_eq!(show.0.table.sections[0].rows[i].licon, Some(Icon::Shuffle));
+        assert!(!show.is_destructive(ItemRow::Shuffle));
+    }
+
     /// **A menu never opens with its focus on a destructive action.** *Mark as Unwatched* throws the
     /// watch record away (and propagates to the other copies), so a watched episode's menu opens on
     /// *Play from Start*; a watched season, whose one row it is, still opens on it. *Remove from
@@ -1859,7 +1914,7 @@ pub(crate) mod tests {
         assert!(matches!(opening(build_episode("77", PosterMark::Watched)),
             Action::PlayFromStart(_)), "a watched episode opened on Mark as Unwatched");
         assert!(matches!(opening(build_season("78", PosterMark::Watched)),
-            Action::MarkUnwatched(_)), "the only row is the one on offer");
+            Action::Shuffle(_)), "a watched season opens on Shuffle, past Mark as Unwatched");
         assert!(matches!(opening(build_episode("79", PosterMark::None)),
             Action::MarkWatched(_)));
         let menu = build(&item(3, PosterMark::None), true);
@@ -1969,17 +2024,17 @@ pub(crate) mod tests {
             |extra: &str| format!(r#"{{"ratingKey":"14","type":"show","leafCount":10{extra}}}"#);
         assert_eq!(
             set(&show("")),
-            ["Go to Show", "—", "Mark as Watched"],
+            ["Go to Show", "—", "Mark as Watched", "Shuffle"],
             "no leaf viewed"
         );
         assert_eq!(
             set(&show(r#","viewedLeafCount":3"#)),
-            ["Go to Show", "—", "Mark as Watched", "Mark as Unwatched"],
+            ["Go to Show", "—", "Mark as Watched", "Mark as Unwatched", "Shuffle"],
             "3 of 10: neither watched nor unwatched, so BOTH verbs — the case `viewCount > 0` misses"
         );
         assert_eq!(
             set(&show(r#","viewedLeafCount":10"#)),
-            ["Go to Show", "—", "Mark as Unwatched"],
+            ["Go to Show", "—", "Mark as Unwatched", "Shuffle"],
             "all 10"
         );
 

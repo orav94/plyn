@@ -54,6 +54,8 @@ pub const ELEM_GO_TO_SHOW: u32 = 8;
 pub const ELEM_MORE: u32 = 9;
 /// The Audio & Subtitles disc: opens the picker for the tracks the page's Play starts with (#1532).
 pub const ELEM_AUDIO_SUBTITLES: u32 = 10;
+/// Shuffle, a row of the … menu only (a show's page): never a round disc, like Play Trailer.
+pub const ELEM_SHUFFLE: u32 = 11;
 
 /// The hero's one focus group. Local to this screen — nothing outside `screens::detail` ever names
 /// it — so, like `screens::profiles`'s `ROSTER_GROUP`/`FOOTER_GROUP`, any small integer would do;
@@ -89,6 +91,7 @@ fn play_from_start_label() -> &'static CStr { plx_os::i18n::msg::browse_detail_p
 fn trailer_label() -> &'static CStr { plx_os::i18n::msg::browse_detail_trailer_c() }
 fn select_version_label() -> &'static CStr { plx_os::i18n::msg::browse_detail_select_version_c() }
 fn go_to_show_label() -> &'static CStr { plx_os::i18n::msg::browse_menu_go_show_c() }
+fn shuffle_label() -> &'static CStr { plx_os::i18n::msg::browse_menu_shuffle_c() }
 pub fn audio_subtitles_label() -> &'static CStr { plx_os::i18n::msg::settings_audio_title_c() }
 
 /// The Select Version disc's mark: a portrait card with another behind it — several copies of one
@@ -115,6 +118,8 @@ pub fn face(ctl: HeroCtl) -> Option<(plx_ui::icons::Icon, &'static CStr)> {
         HeroCtl::Version => Some((VERSION_ICON, select_version_label())),
         HeroCtl::GoToShow => Some((GO_TO_SHOW_ICON, go_to_show_label())),
         HeroCtl::AudioSubtitles => Some((Icon::Audio, audio_subtitles_label())),
+        // The item menu's own Shuffle row, the same mark and verb (`item_menu::state_rows`).
+        HeroCtl::Shuffle => Some((Icon::Shuffle, shuffle_label())),
         HeroCtl::Play | HeroCtl::Alt | HeroCtl::More | HeroCtl::Watchlist | HeroCtl::MarkWatched | HeroCtl::MarkUnwatched => None,
     }
 }
@@ -151,6 +156,9 @@ pub enum HeroCtl {
     AudioSubtitles,
     /// The remaining item actions, through the shared item menu.
     More,
+    /// Shuffle the show — a row of the … menu only, present on a show's page with seasons
+    /// ([`HeroSet::shuffle`]); never a round disc. It plays, so it is disabled with no driver.
+    Shuffle,
 }
 
 impl HeroCtl {
@@ -168,6 +176,7 @@ impl HeroCtl {
             HeroCtl::Version => ELEM_VERSION,
             HeroCtl::AudioSubtitles => ELEM_AUDIO_SUBTITLES,
             HeroCtl::More => ELEM_MORE,
+            HeroCtl::Shuffle => ELEM_SHUFFLE,
         }
     }
     /// The inverse of [`elem`](Self::elem) — `None` for any `u32` outside the ten identities
@@ -186,6 +195,7 @@ impl HeroCtl {
             ELEM_VERSION => Some(HeroCtl::Version),
             ELEM_AUDIO_SUBTITLES => Some(HeroCtl::AudioSubtitles),
             ELEM_MORE => Some(HeroCtl::More),
+            ELEM_SHUFFLE => Some(HeroCtl::Shuffle),
             _ => None,
         }
     }
@@ -194,11 +204,11 @@ impl HeroCtl {
         matches!(self, HeroCtl::MarkWatched | HeroCtl::MarkUnwatched)
     }
     /// Does pressing this control start a playback? Play and Restart play the item, Trailer plays
-    /// its extra. A platform that composed no playback driver ([`Stops::no_playback`]) can start
+    /// its extra, Shuffle the show's episodes. A platform that composed no playback driver ([`Stops::no_playback`]) can start
     /// none of them, so none owns a focus stop there. The Play Version disc is not one: it only
     /// opens the list, whose own rows are disabled in that state (`versions_panel`).
     pub const fn starts_playback(self) -> bool {
-        matches!(self, HeroCtl::Play | HeroCtl::Restart | HeroCtl::Trailer)
+        matches!(self, HeroCtl::Play | HeroCtl::Restart | HeroCtl::Trailer | HeroCtl::Shuffle)
     }
     /// Does pressing this control WRITE to the household's account? The bookmark disc adds or
     /// removes the title on the plex.tv Watchlist, and the watched toggle in either face marks it
@@ -228,12 +238,13 @@ impl HeroCtl {
             HeroCtl::Version => "version",
             HeroCtl::AudioSubtitles => "audio_subtitles",
             HeroCtl::More => "more",
+            HeroCtl::Shuffle => "shuffle",
         }
     }
     /// The inverse of [`a11y_name`](Self::a11y_name): the control a word names, whether the row
     /// shows it or not (the caller checks that).
     pub fn of_a11y_name(word: &str) -> Option<Self> {
-        const ALL: [HeroCtl; 11] = [
+        const ALL: [HeroCtl; 12] = [
             HeroCtl::Play,
             HeroCtl::Restart,
             HeroCtl::Trailer,
@@ -245,6 +256,7 @@ impl HeroCtl {
             HeroCtl::Version,
             HeroCtl::AudioSubtitles,
             HeroCtl::More,
+            HeroCtl::Shuffle,
         ];
         ALL.into_iter().find(|ctl| ctl.a11y_name() == word)
     }
@@ -264,6 +276,9 @@ pub struct HeroSet {
     /// the item carries a playable trailer extra: Play Trailer is a row of the … menu only, never
     /// a round button, so the … exists whenever it is present ([`split_set`])
     pub play_trailer: bool,
+    /// the page is a SHOW's with seasons: Shuffle is a row of the … menu only, never a round button,
+    /// so the … exists whenever it is present ([`split_set`]), as for [`HeroSet::play_trailer`]
+    pub shuffle: bool,
     /// the item carries a `plex://movie|show` guid the Watchlist takes — the bookmark disc exists only then
     pub watchlist: bool,
     /// this is an EPISODE's own page and it names its show — the Go to Show disc exists only then
@@ -276,6 +291,14 @@ pub struct HeroSet {
     pub trailer: bool,
     pub alt: bool,
     pub mark: PosterMark,
+}
+
+impl HeroSet {
+    /// A row the … menu holds that is never a round button (Delete, Play Trailer, Shuffle): with
+    /// any of them the … exists whatever the action count.
+    pub const fn menu_only(self) -> bool {
+        self.delete || self.play_trailer || self.shuffle
+    }
 }
 
 /// How many round buttons follow Play/Resume. A page with more actions than this shows
@@ -322,12 +345,12 @@ pub fn split_actions<T>(all: &[T]) -> (&[T], &[T]) {
     (round, moved)
 }
 
-/// [`split_actions`] for one set. With Delete or Play Trailer offered ([`HeroSet::delete`],
-/// [`HeroSet::play_trailer`]) the … exists whatever the count, so it takes the last round slot at
+/// [`split_actions`] for one set. With Delete, Play Trailer or Shuffle offered ([`HeroSet::delete`],
+/// [`HeroSet::play_trailer`], [`HeroSet::shuffle`]: [`HeroSet::menu_only`]) the … exists whatever the count, so it takes the last round slot at
 /// once: up to `ROUND_SLOTS - 1` actions stay round and the rest move under it. Without them, the
 /// plain overflow rule.
 pub fn split_set(set: HeroSet, all: &[HeroCtl]) -> (&[HeroCtl], &[HeroCtl]) {
-    if set.delete || set.play_trailer {
+    if set.menu_only() {
         all.split_at(all.len().min(ROUND_SLOTS - 1))
     } else {
         split_actions(all)
@@ -363,7 +386,7 @@ pub fn hero_ctls(set: HeroSet) -> ([HeroCtl; MAX_CTLS], usize) {
         v[n] = HeroCtl::Trailer;
         n += 1;
     }
-    if !moved.is_empty() || set.delete || set.play_trailer {
+    if !moved.is_empty() || set.menu_only() {
         v[n] = HeroCtl::More;
         n += 1;
     }
@@ -595,7 +618,8 @@ pub const fn disc_slot(ctl: HeroCtl) -> Option<usize> {
         HeroCtl::Version => Some(3),
         HeroCtl::GoToShow => Some(4),
         HeroCtl::AudioSubtitles => Some(5),
-        HeroCtl::Play | HeroCtl::Alt | HeroCtl::Watchlist | HeroCtl::More => None,
+        // Shuffle is a … row, never a disc, so it has no width slot.
+        HeroCtl::Play | HeroCtl::Alt | HeroCtl::Watchlist | HeroCtl::More | HeroCtl::Shuffle => None,
     }
 }
 
@@ -1220,6 +1244,7 @@ mod tests {
         HeroSet {
             delete: false,
             play_trailer: false,
+            shuffle: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -1707,6 +1732,7 @@ mod tests {
         let set = HeroSet {
             delete: false,
             play_trailer: false,
+            shuffle: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -1728,6 +1754,7 @@ mod tests {
         let without = HeroSet {
             delete: false,
             play_trailer: false,
+            shuffle: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -1756,6 +1783,7 @@ mod tests {
                 let set = HeroSet {
                     delete: false,
                     play_trailer: false,
+                    shuffle: false,
                     watchlist: true,
                     go_show: false,
                     version: false,
@@ -1894,6 +1922,7 @@ mod tests {
         let compact = HeroSet {
             delete: false,
             play_trailer: false,
+            shuffle: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -1906,6 +1935,7 @@ mod tests {
         let wide = HeroSet {
             delete: false,
             play_trailer: false,
+            shuffle: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -1928,6 +1958,7 @@ mod tests {
         let set = HeroSet {
             delete: false,
             play_trailer: false,
+            shuffle: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -2016,6 +2047,7 @@ mod tests {
         let wide = HeroSet {
             delete: false,
             play_trailer: false,
+            shuffle: false,
             watchlist: true,
             go_show: true,
             version: true,
@@ -2051,6 +2083,7 @@ mod tests {
         let wide = HeroSet {
             delete: false,
             play_trailer: false,
+            shuffle: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -2080,6 +2113,7 @@ mod tests {
         let roomy = HeroSet {
             delete: false,
             play_trailer: false,
+            shuffle: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -2112,6 +2146,7 @@ mod tests {
         let set = HeroSet {
             delete: false,
             play_trailer: false,
+            shuffle: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -2157,6 +2192,7 @@ mod tests {
         let set = HeroSet {
             delete: false,
             play_trailer: false,
+            shuffle: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -2464,7 +2500,7 @@ mod tests {
             for version in [false, true] {
               for tracks in [false, true] {
                 for mark in [PosterMark::None, PosterMark::InProgress, PosterMark::Watched] {
-                    let set = HeroSet { delete: false, play_trailer: false, watchlist: false, version, tracks, restart, trailer: false, alt: false, mark, go_show: true };
+                    let set = HeroSet { delete: false, play_trailer: false, shuffle: false, watchlist: false, version, tracks, restart, trailer: false, alt: false, mark, go_show: true };
                     for language in SHIPPED {
                         let _guard = language_on_this_thread_for_test(language);
                         let mut unfurl = [0.0; DISCS];
@@ -2493,7 +2529,7 @@ mod tests {
                 if restart && version {
                     continue;
                 }
-                let set = HeroSet { delete: false, play_trailer: false, watchlist: false, version, tracks: true, restart, trailer: false, alt: false, mark: PosterMark::None, go_show: false };
+                let set = HeroSet { delete: false, play_trailer: false, shuffle: false, watchlist: false, version, tracks: true, restart, trailer: false, alt: false, mark: PosterMark::None, go_show: false };
                 for language in SHIPPED {
                     let _guard = language_on_this_thread_for_test(language);
                     let mut unfurl = [0.0; DISCS];

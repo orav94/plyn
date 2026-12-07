@@ -311,6 +311,10 @@
     "value": "Go to Season",
     "description": "browse menu go_season"
   },
+  "browse.menu.shuffle": {
+    "value": "Shuffle",
+    "description": "Item menu row (show card, season tab, show page …): play every episode of the show or season in an order the server shuffles"
+  },
   "browse.menu.go_movie": {
     "value": "Go to Movie",
     "description": "browse menu go_movie"

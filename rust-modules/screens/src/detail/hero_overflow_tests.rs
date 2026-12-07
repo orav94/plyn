@@ -111,6 +111,7 @@ fn more_is_never_a_single_item_and_always_ends_the_round_buttons() {
             let s = HeroSet {
                 delete: false,
                 play_trailer: false,
+                shuffle: false,
                 watchlist: bits & 1 != 0, go_show: bits & 2 != 0, version: bits & 4 != 0, restart: bits & 8 != 0,
                 trailer: bits & 16 != 0, alt: bits & 32 != 0, tracks: bits & 64 != 0, mark,
             };
@@ -194,6 +195,7 @@ fn delete_brings_the_more_button_and_keeps_at_most_two_round_actions() {
         let s = HeroSet {
             delete: true,
             play_trailer: false,
+            shuffle: false,
             watchlist: bits & 1 != 0, go_show: bits & 2 != 0, version: bits & 4 != 0, restart: bits & 8 != 0,
             trailer: bits & 16 != 0, alt: bits & 32 != 0, tracks: bits & 64 != 0, mark: PosterMark::None,
         };

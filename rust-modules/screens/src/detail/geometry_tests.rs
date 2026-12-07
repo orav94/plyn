@@ -245,7 +245,7 @@ fn populated_detail_geometry_uses_recorded_metrics() {
         }
         assert!(s.tracks_available(meta));
         let mut elems = vec![about::CARD_ELEM, about::LANGUAGES_ELEM];
-        let (controls, n) = hero::hero_ctls(s.hero_set(meta));
+        let (controls, n) = hero::hero_ctls(s.hero_set(meta, super::tests::test_can_play()));
         elems.extend(controls[..n].iter().map(|ctl| ctl.elem()));
         elems.extend(s.keys.iter().map(|key| key.elem));
         for elem in elems {
