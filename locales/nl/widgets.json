@@ -160,6 +160,7 @@
   "widgets.tracks.sub_burn_audio": "Door je server getekend terwijl die de audio converteert.",
   "widgets.tracks.sub_burn_quality": "Door je server getekend bij deze kwaliteit.",
   "widgets.tracks.sub_remembered_note": "De ondertitels die je voor deze serie hebt gekozen, kunnen niet bij deze video worden getoond.",
+  "widgets.tracks.sub_remembered_note_movie": "De ondertitels die je voor deze film hebt gekozen, kunnen niet bij deze video worden getoond.",
   "widgets.tracks.style": "Stijl",
   "widgets.tracks.style_size": "Grootte",
   "widgets.tracks.style_position": "Positie",

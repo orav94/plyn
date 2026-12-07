@@ -160,6 +160,7 @@
   "widgets.tracks.sub_burn_audio": "Vizatuar nga serveri yt ndërsa konverton audion.",
   "widgets.tracks.sub_burn_quality": "Vizatuar nga serveri yt në këtë cilësi.",
   "widgets.tracks.sub_remembered_note": "Titrat që zgjodhe për këtë serial nuk mund të shfaqen me këtë video.",
+  "widgets.tracks.sub_remembered_note_movie": "Titrat që zgjodhe për këtë film nuk mund të shfaqen me këtë video.",
   "widgets.tracks.style": "Stili",
   "widgets.tracks.style_size": "Madhësia",
   "widgets.tracks.style_position": "Pozicioni",

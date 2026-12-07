@@ -168,6 +168,7 @@
   "widgets.tracks.sub_burn_audio": "Субтитры наложены сервером на видео при преобразовании аудио.",
   "widgets.tracks.sub_burn_quality": "Субтитры наложены сервером на видео при выбранном качестве.",
   "widgets.tracks.sub_remembered_note": "Выбранные для этого сериала субтитры нельзя показать с этим видео.",
+  "widgets.tracks.sub_remembered_note_movie": "Выбранные для этого фильма субтитры нельзя показать с этим видео.",
   "widgets.tracks.style": "Оформление",
   "widgets.tracks.style_size": "Размер",
   "widgets.tracks.style_position": "Положение",

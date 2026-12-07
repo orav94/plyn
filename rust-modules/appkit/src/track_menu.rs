@@ -454,9 +454,9 @@ struct SubSig {
     presenter: plx_media::route::SubtitlePresenter,
     enhancement: Option<plx_media::route::EnhancementRoute>,
     effect: plx_media::route::SubtitleEffect,
-    /// the show's remembered subtitle was chosen for this play and the route shows none of it
-    /// ([`plx_media::route::cur_memory_note`]): the root says why
-    memory_note: bool,
+    /// the show's (or the movie's) remembered subtitle was chosen for this play and the route shows
+    /// none of it ([`plx_media::route::cur_memory_note_for`]): the root says why, and whose it was
+    memory_note: Option<plx_media::route::RememberedFor>,
     /// Forced only is the mode, with the language its row reads out
     /// ([`sub_layout::forced_only_readout`]); `None` off the mode. The row's check, the single
     /// checkmark and the read-out all follow it, and the language moves with the playing audio.
@@ -939,7 +939,7 @@ impl TrackCore {
             presenter: plx_media::route::subtitle_presenter(ps),
             enhancement,
             effect,
-            memory_note: plx_media::route::cur_memory_note(ps),
+            memory_note: plx_media::route::cur_memory_note_for(ps),
             forced_only,
         }
     }
@@ -1430,7 +1430,7 @@ impl TrackCore {
         let show_timing = !plx_media::route::is_transcoding(ps)
             || presenter != plx_media::route::SubtitlePresenter::None;
         let model = self.sub_model(ps, meta, show_timing);
-        let route = SubtitleRoute { offset_ms: self.offset_ms, burn, memory_note: plx_media::route::cur_memory_note(ps) };
+        let route = SubtitleRoute { offset_ms: self.offset_ms, burn, memory_note: plx_media::route::cur_memory_note_for(ps) };
         let mut page = track_rows::subtitles_page(&self.cx(forced), &model, Some(&route));
         if self.search.is_some() {
             // offered on direct play AND during a transcode: a downloaded sidecar is drawn by the
@@ -2404,7 +2404,7 @@ mod tests {
             audio: None,
             sub: if active_sub < 0 { SubState::Off } else { SubState::Track(active_sub as usize) },
         };
-        let route = SubtitleRoute { offset_ms, burn: None, memory_note: false };
+        let route = SubtitleRoute { offset_ms, burn: None, memory_note: None };
         built.set(track_rows::subtitles_page(&cx, &model, Some(&route)).form, None);
         let ids = (0..built.table.n_rows() as usize).map(|i| built.id_at(i).copied()).collect();
         (std::mem::take(&mut built.table.sections), ids)
@@ -4503,6 +4503,21 @@ mod enhancement_menu_tests {
         flat_rows(menu).into_iter().filter(|r| r.is_note()).map(|r| r.label.clone()).collect()
     }
 
+    /// **A movie's note names the movie** (WP6): the same note, when the remembered subtitle the route
+    /// cannot show is the one the viewer chose for this movie, says "this movie", not "this show".
+    #[test]
+    fn a_movies_remembered_subtitle_note_names_the_movie() {
+        let _g = plx_base::testlock::serial();
+        let (menu, ps) =
+            subtitles_tab(EnhTestFixture { remux: Some(true), memory_note: true, kind: "movie", ..Default::default() });
+        assert_eq!(notes(&menu), vec![plx_os::i18n::msg::widgets_tracks_sub_remembered_note_movie()]);
+        teardown(&ps);
+        let (menu, ps) =
+            subtitles_tab(EnhTestFixture { remux: Some(true), memory_note: true, kind: "episode", ..Default::default() });
+        assert_eq!(notes(&menu), vec![plx_os::i18n::msg::widgets_tracks_sub_remembered_note()], "control: an episode's names the show");
+        teardown(&ps);
+    }
+
     /// **Track memory (C4): a remembered subtitle the route cannot show says so.** On a copy remux
     /// the app cannot draw, the show's remembered subtitle is not on screen and Off reads checked;
     /// without a reason the viewer would take the choice for forgotten. The reason is one inert
@@ -4654,6 +4669,38 @@ mod enhancement_menu_tests {
         for language in SHIPPED {
             let _guard = language_on_this_thread_for_test(language);
             let note = plx_os::i18n::msg::widgets_tracks_sub_remembered_note().to_lowercase();
+            for word in ["remux", "transcode", "burn", "re-encode", "reencode", "sidecar"] {
+                assert!(!note.contains(word), "{language:?}: {note:?} uses the banned engineering term {word:?}");
+            }
+        }
+    }
+
+    /// The movie's note fits the Subtitles panel in every shipped language, as the show's does.
+    #[test]
+    fn the_movies_remembered_note_fits_the_subtitles_panel_in_every_shipped_language() {
+        use plx_os::i18n::{language_on_this_thread_for_test, SHIPPED};
+        let mut out = Vec::new();
+        for language in SHIPPED {
+            let _g = plx_base::testlock::serial();
+            let _guard = language_on_this_thread_for_test(language);
+            let (menu, ps) =
+                subtitles_tab(EnhTestFixture { remux: Some(true), memory_note: true, kind: "movie", ..Default::default() });
+            assert_eq!(notes(&menu), vec![plx_os::i18n::msg::widgets_tracks_sub_remembered_note_movie()], "{language:?}");
+            out.extend(menu.menu.form().table.menu_cap_failure(&plx_base::fontcov::advances::ShippedMeasure, language.tag()));
+            out.extend(menu.menu.form().table.app_fit_failures(plx_ui::table::MENU_MAX_W, language.tag()));
+            out.extend(menu.menu.form().table.app_fit_failures_hugged(language.tag()));
+            teardown(&ps);
+        }
+        plx_ui::table::assert_no_fit_failures(&out);
+    }
+
+    /// The movie's note is as free of engineering terms as the show's, in every shipped language.
+    #[test]
+    fn the_movies_remembered_note_never_uses_jargon() {
+        use plx_os::i18n::{language_on_this_thread_for_test, SHIPPED};
+        for language in SHIPPED {
+            let _guard = language_on_this_thread_for_test(language);
+            let note = plx_os::i18n::msg::widgets_tracks_sub_remembered_note_movie().to_lowercase();
             for word in ["remux", "transcode", "burn", "re-encode", "reencode", "sidecar"] {
                 assert!(!note.contains(word), "{language:?}: {note:?} uses the banned engineering term {word:?}");
             }

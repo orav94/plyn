@@ -69,6 +69,22 @@ pub(super) fn memory_movie<'a>(kind: &str, rk: &'a str) -> Option<&'a str> {
     (kind == "movie" && !rk.is_empty()).then_some(rk)
 }
 
+/// **Whose remembered pick a playing item's note is about**: the Subtitles menu's "the subtitles you
+/// chose for this show / movie can't be shown" names the one the landing read ([`memory_movie`] for
+/// a movie, the show otherwise, as the note always said).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RememberedFor {
+    Show,
+    Movie,
+}
+
+impl RememberedFor {
+    /// What an item of Plex type `kind` remembers its picks for.
+    pub fn of_kind(kind: &str) -> Self {
+        if kind == "movie" { RememberedFor::Movie } else { RememberedFor::Show }
+    }
+}
+
 /// **Did a subtitle pick change what is shown?** The one rule of the menu's memo gate and the
 /// route's memory write: a pick is a change when it names another track than the one shown, and
 /// ALSO when the mode being left is Forced only, whatever it lands on (the forced track's own row,

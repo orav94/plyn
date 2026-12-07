@@ -164,6 +164,7 @@
   "widgets.tracks.sub_burn_audio": "El teu servidor ho incrusta mentre converteix l'àudio.",
   "widgets.tracks.sub_burn_quality": "El teu servidor ho incrusta amb aquesta qualitat.",
   "widgets.tracks.sub_remembered_note": "Els subtítols que vas triar per a aquesta sèrie no es poden mostrar amb aquest vídeo.",
+  "widgets.tracks.sub_remembered_note_movie": "Els subtítols que vas triar per a aquesta pel·lícula no es poden mostrar amb aquest vídeo.",
   "widgets.tracks.style": "Estil",
   "widgets.tracks.style_size": "Mida",
   "widgets.tracks.style_position": "Posició",

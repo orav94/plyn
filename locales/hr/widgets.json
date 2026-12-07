@@ -164,6 +164,7 @@
   "widgets.tracks.sub_burn_audio": "Prikazuje ih poslužitelj tijekom konverzije zvuka.",
   "widgets.tracks.sub_burn_quality": "Prikazuje ih poslužitelj pri ovoj kvaliteti.",
   "widgets.tracks.sub_remembered_note": "Titlovi koje ste odabrali za ovu seriju ne mogu se prikazati uz ovaj videozapis.",
+  "widgets.tracks.sub_remembered_note_movie": "Titlovi koje ste odabrali za ovaj film ne mogu se prikazati uz ovaj videozapis.",
   "widgets.tracks.style": "Stil",
   "widgets.tracks.style_size": "Veličina",
   "widgets.tracks.style_position": "Položaj",

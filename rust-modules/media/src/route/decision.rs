@@ -7865,6 +7865,11 @@ pub fn cur_kind(ps: &PlaybackSession) -> &str {
 pub fn cur_memory_note(ps: &PlaybackSession) -> bool {
     ps.cur_memory_note
 }
+/// [`cur_memory_note`], saying whose remembered pick it is: the movie's for a movie, else the
+/// show's. `None` when there is no note.
+pub fn cur_memory_note_for(ps: &PlaybackSession) -> Option<super::track_memory::RememberedFor> {
+    ps.cur_memory_note.then(|| super::track_memory::RememberedFor::of_kind(&ps.cur_kind))
+}
 /// ratingKey of the currently-playing item (for /:/timeline progress reports).
 pub fn cur_rk(ps: &PlaybackSession) -> String {
     ps.cur_rk.clone()
@@ -15392,6 +15397,8 @@ pub struct EnhTestFixture {
     /// A remembered subtitle was chosen for this play but the route shows none of it
     /// ([`cur_memory_note`]): the Subtitles tab says why.
     pub memory_note: bool,
+    /// The playing item's Plex type ([`cur_kind`]); empty, as a server that sent none, by default.
+    pub kind: &'static str,
     /// The quality the HUD's Quality row reads (the picker). Defaults to Original: the shape
     /// whose "only at Original quality" note contradicted the row.
     pub quality: Quality,
@@ -15419,6 +15426,7 @@ impl Default for EnhTestFixture {
             in_flight: false,
             side_reader: false,
             memory_note: false,
+            kind: "",
             quality: Quality::Original,
             declined: None,
             rung: None,
@@ -15464,6 +15472,7 @@ pub fn enhancement_test_session(route: EnhTestFixture) -> (PlaybackSession, Serv
     ps.cur_sub_sidecar = route.subtitle_effect == SubtitleEffect::Sidecar;
     ps.cur_sub_client_drawable = ps.cur_sub_sidecar;
     ps.cur_memory_note = route.memory_note;
+    ps.cur_kind = route.kind.into();
     ps.cur_enhancement = if route.refused {
         EnhancementOutcome::Refused
     } else if route.unverified {

@@ -168,6 +168,7 @@
   "widgets.tracks.sub_burn_audio": "Serwer nanosi napisy na obraz podczas konwersji dźwięku.",
   "widgets.tracks.sub_burn_quality": "Przy tej jakości serwer nanosi napisy na obraz.",
   "widgets.tracks.sub_remembered_note": "Napisów wybranych dla tego serialu nie można wyświetlić w tym materiale.",
+  "widgets.tracks.sub_remembered_note_movie": "Napisów wybranych dla tego filmu nie można wyświetlić w tym materiale.",
   "widgets.tracks.style": "Styl",
   "widgets.tracks.style_size": "Rozmiar",
   "widgets.tracks.style_position": "Położenie",
