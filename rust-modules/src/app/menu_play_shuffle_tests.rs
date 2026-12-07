@@ -54,6 +54,8 @@ struct Rig {
     pages: plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
     bridge: crate::app::runtime_owners::Harness,
     wait: Option<MenuPlayAwait>,
+    /// The press's ticket, kept past the wait so the rig outlives the worker that settles it.
+    ticket: crate::app::shuffle::Ticket,
     sid: ServerId,
     _guard: plx_base::testlock::Serial,
 }
@@ -74,7 +76,8 @@ impl Rig {
             pa: plx_media::player::adapter::PlayerAdapter::new(mt),
             pages: plx_ui::dispatch::Dispatcher::<super::bridge::AppHost>::new(),
             bridge: owner,
-            wait: Some(MenuPlayAwait::for_shuffle(sid, SHOW.into(), ticket, 1000, 0)),
+            wait: Some(MenuPlayAwait::for_shuffle(sid, SHOW.into(), ticket.clone(), 1000, 0)),
+            ticket,
             sid,
             _guard: guard,
         }
@@ -102,6 +105,13 @@ impl Rig {
 
 impl Drop for Rig {
     fn drop(&mut self) {
+        // The queue worker reads the server registry: it settles before the registry is reset.
+        for _ in 0..2500 {
+            if self.ticket.poll() != crate::app::shuffle::Poll::Asking {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
         // The rig in `menu_play_season_tests.rs`, for the same reason: a landing that played began a
         // resolve, withdrawn and joined before the registry it reads is reset.
         plx_media::route::cancel_play(&mut self.ps);
