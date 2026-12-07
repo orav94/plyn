@@ -481,6 +481,34 @@ mod tests {
         assert!(body(9001, container).shuffled_start().is_none(), "the show's own row plays nothing");
     }
 
+    /// **A shuffled queue's rows carry their watch state** (integration: Shuffle x Hide spoilers).
+    /// The player's Up Next tile veils an episode still from `QueueRow::watched`
+    /// (`plx_media::route::UpNext::watched`, `plx_appkit::up_next`), and a shuffled queue's next
+    /// pick is usually an episode nobody has seen. Its rows come through the same reading as every
+    /// other queue's, so an unseen pick reads unwatched and a seen one keeps its still.
+    #[test]
+    fn a_shuffled_answer_says_which_of_its_episodes_were_watched() {
+        let ep = |id: i64, rk: &str, seen: &str| {
+            format!(
+                r#"{{"playQueueItemID":{id},"ratingKey":"{rk}","type":"episode"{seen},
+                "Media":[{{"videoCodec":"h264","audioCodec":"aac","Part":[{{"key":"/library/parts/{rk}/f.mkv"}}]}}]}}"#
+            )
+        };
+        let rows = [ep(9003, "103", ""), ep(9001, "101", ""), ep(9002, "102", r#","viewCount":2"#)].join(",");
+        let q = result(
+            &format!(
+                r#"{{"MediaContainer":{{"playQueueID":91,"playQueueShuffled":1,"playQueueSelectedItemID":9003,
+                "playQueueSelectedItemOffset":0,"playQueueTotalCount":3,"Metadata":[{rows}]}}}}"#
+            ),
+            "",
+        );
+        assert_eq!(q.shuffled_start().map(|r| r.rk.as_str()), Some("103"));
+        let next = q.next.as_ref().expect("the shuffled queue's next pick");
+        assert_eq!((next.rk.as_str(), next.watched), ("101", false), "an unseen next pick is veiled under Hide spoilers");
+        let seen: Vec<(&str, bool)> = q.items.iter().map(|r| (r.rk.as_str(), r.watched)).collect();
+        assert_eq!(seen, [("103", false), ("101", false), ("102", true)], "each row's own `viewCount`");
+    }
+
     /// A queue body whose selected row (`playQueueSelectedItemID`) is `selected` of rows
     /// `101..=104` (item ids 7001..=7004), `offset` rows before it in the whole queue, the window
     /// starting at row `from`.
