@@ -680,7 +680,7 @@ pub(super) fn projected_document(
 /// projected document is measured with the os layer's own counting rule (`state::logical_size`;
 /// the loaded envelope, ledger and any pending refresh are in hand, and future preference keys
 /// preserved above count), and if it would not fit, regenerable Frame-0 hints and per-profile
-/// memory are shed from the payload — `server_catalog`, `track_memory`, `movie_track_memory`, `subtitle_offsets`,
+/// memory are shed from the payload — `server_catalog`, `movie_track_memory`, `track_memory`, `subtitle_offsets`,
 /// `version_choices`, then `library_sorts` (`prefs::shed_memory`) — only as far as the document
 /// needs.
 ///
@@ -706,13 +706,14 @@ pub(super) fn fit_document(
 }
 
 /// The one line that reports what a write is about to put in DB8: the whole projected document
-/// and the share `track_memory` holds of it, both in the os layer's logical bytes, against the
-/// cap. It is what the device check reads to see how close memory sits to the budget; the write's
+/// and the shares `track_memory` and `movie_track_memory` hold of it (each list has a budget of its
+/// own, so each is reported), all in the os layer's logical bytes, against the cap. It is what the device check reads to see how close memory sits to the budget; the write's
 /// own latency is the line `session.rs` logs after the helper answers.
 pub(super) fn document_size_line(total: usize, preferences: &serde_json::Value) -> String {
-    let track_memory = preferences.get("track_memory").map_or(0, state::logical_size);
+    let share = |key: &str| preferences.get(key).map_or(0, state::logical_size);
+    let (track_memory, movie_track_memory) = (share("track_memory"), share("movie_track_memory"));
     format!(
-        "session: db8 document bytes={total} track_memory={track_memory} cap={}",
+        "session: db8 document bytes={total} track_memory={track_memory} movie_track_memory={movie_track_memory} cap={}",
         state::MAX_LOGICAL_BYTES
     )
 }
@@ -1875,23 +1876,25 @@ mod document_size_line_tests {
     #[test]
     fn the_line_names_the_document_the_track_memory_share_and_the_cap() {
         let memory = serde_json::json!([{"show": "x", "audio": "eng"}]);
-        let preferences = serde_json::json!({ "track_memory": memory, "quality": "original" });
+        let movies = serde_json::json!([{"rating_key": "m", "audio": "jpn", "subtitle": "off"}]);
+        let preferences = serde_json::json!({ "track_memory": memory, "movie_track_memory": movies, "quality": "original" });
         let line = document_size_line(12_345, &preferences);
         assert_eq!(
             line,
             format!(
-                "session: db8 document bytes=12345 track_memory={} cap={}",
+                "session: db8 document bytes=12345 track_memory={} movie_track_memory={} cap={}",
                 state::logical_size(&memory),
+                state::logical_size(&movies),
                 state::MAX_LOGICAL_BYTES
             )
         );
-        assert!(!line.contains("eng") && !line.contains("original"), "sizes only, never content");
+        assert!(!line.contains("eng") && !line.contains("jpn") && !line.contains("original"), "sizes only, never content");
     }
 
     #[test]
     fn a_document_without_memory_reports_zero_rather_than_omitting_the_field() {
         let line = document_size_line(900, &serde_json::json!({}));
-        assert!(line.contains("track_memory=0"), "{line}");
+        assert!(line.contains(" track_memory=0 ") && line.contains(" movie_track_memory=0 "), "{line}");
     }
 }
 

@@ -476,7 +476,7 @@ fn forget_all<T: plx_media::route::MemoryTenant>(user: &str) -> usize {
 /// per-profile cap, 64) remembered shows with every string at its bound, harness-only.
 ///
 /// This is what makes the DB8 write cost of a document carrying `track_memory` at its budget
-/// readable from the log (`session: db8 document bytes=… track_memory=…`, then `session: canonical
+/// readable from the log (`session: db8 document bytes=… track_memory=… movie_track_memory=…`, then `session: canonical
 /// write took … ms`): one profile's 64 worst-case entries are the household budget's size
 /// (`one_profile_keeps_64_worst_case_entries`), which no sequence of menu picks reaches on a mock with
 /// a handful of shows. The entries are keyed on a machine id no server has, so they never match a

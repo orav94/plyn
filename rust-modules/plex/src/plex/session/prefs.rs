@@ -1364,7 +1364,8 @@ pub(super) fn evict_by_rule<R: EvictionRecord>(
 /// `still_over(freed)` is asked before every step with the logical bytes this call has taken out of
 /// `preferences` so far, and the call stops as soon as it says no. Returns the lists that lost
 /// entries and how many each lost. The lists it sheds are `server_catalog` (inside `profile_prefs`,
-/// a regenerable Frame-0 hint cache), `track_memory`, `movie_track_memory`, `subtitle_offsets`,
+/// a regenerable Frame-0 hint cache), `movie_track_memory`, `track_memory` (a movie's pick before a
+/// show's: a movie is mostly watched once, a show's pick is read at every episode), `subtitle_offsets`,
 /// `version_choices` and `library_sorts`, in that order; `recent_channels` is NOT shed (its own cap, [`MAX_RECENT`] per
 /// profile, bounds it). A list that empties leaves the payload (each skips itself while empty), and
 /// a payload that does not hold a list as its typed form leaves it alone: shedding is for data this
@@ -1383,11 +1384,13 @@ pub(super) fn shed_memory(
         }
     };
     note("server_catalog", shed_server_catalog(object, freed_total.get(), &mut still_over));
-    note("track_memory", shed_list::<ProfileList<TrackMemoryEntry>>(object, "track_memory", freed_total.get(), &mut still_over));
+    // A movie's memory before a show's: a movie is mostly watched once, so its pick is spent by the
+    // next play, while a show's is read again at every episode the profile is still watching.
     note(
         "movie_track_memory",
         shed_list::<ProfileList<MovieTrackMemoryEntry>>(object, "movie_track_memory", freed_total.get(), &mut still_over),
     );
+    note("track_memory", shed_list::<ProfileList<TrackMemoryEntry>>(object, "track_memory", freed_total.get(), &mut still_over));
     note(
         "subtitle_offsets",
         shed_list::<ProfileList<SubtitleOffsetEntry>>(object, "subtitle_offsets", freed_total.get(), &mut still_over),

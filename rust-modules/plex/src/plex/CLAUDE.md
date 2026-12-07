@@ -684,7 +684,8 @@ a dead source is **absent** from Home and states itself in its own library secti
   helper starts from; the sealed credentials are sized as the helper will seal them, `Seal`: ACL-only,
   keymanager, or whichever of the two is larger when a fallback is permitted) and, if it
   would not fit, sheds from the payload `server_catalog` (a regenerable Frame-0 hint cache inside
-  `profile_prefs`), then `track_memory`, then `movie_track_memory`, then `subtitle_offsets`, then `version_choices`, then
+  `profile_prefs`), then `movie_track_memory`, then `track_memory` (a movie is mostly watched once, a show's
+  pick is read at every episode), then `subtitle_offsets`, then `version_choices`, then
   `library_sorts` (`prefs::shed_memory`; the same oldest-from-the-largest-record rule as the
   household budget for the five memory lists), only as far as it needs, and logs `prefs: evicted <n> <list> entries to fit
   the 256 KiB document`. The live session keeps what the payload lost until the next load. It never

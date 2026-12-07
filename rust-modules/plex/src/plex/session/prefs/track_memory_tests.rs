@@ -631,11 +631,12 @@ fn eviction_matches_a_naive_reference_over_a_random_walk() {
 }
 
 
-/// **The document guard sheds the movie list after the show list**, by the same eviction rule
-/// (`shed_memory`): with nothing else to shed and the guard never satisfied, the shows go first,
-/// then the movies, and the guard reports both.
+/// **The document guard sheds the movie list before the show list**, by the same eviction rule
+/// (`shed_memory`): a movie is mostly watched once, while a show's pick is read at every episode, so
+/// with nothing else to shed and the guard never satisfied the movies go first, then the shows, and
+/// the guard reports both; satisfied after one entry, it takes only the oldest movie.
 #[test]
-fn the_document_guard_sheds_movies_after_shows() {
+fn the_document_guard_sheds_movies_before_shows() {
     let mut p = Preferences::default();
     let mut shows = Vec::new();
     assert!(put(&mut shows, "", typical(1)));
@@ -645,7 +646,15 @@ fn the_document_guard_sheds_movies_after_shows() {
     assert!(put_movie(&mut movies, "", MovieTrackMemoryEntry::new(MACHINE, "78", Some(audio_pick()), None)));
     p.movie_track_memory = movies;
     let mut value = serde_json::to_value(&p).unwrap();
+    let mut once = value.clone();
     let shed = super::shed_memory(&mut value, |_| true);
-    assert_eq!(shed, vec![("track_memory", 1), ("movie_track_memory", 2)]);
+    assert_eq!(shed, vec![("movie_track_memory", 2), ("track_memory", 1)]);
     assert!(value.get("movie_track_memory").is_none(), "an emptied list leaves the payload: {value}");
+
+    let shed = super::shed_memory(&mut once, |freed| freed == 0);
+    assert_eq!(shed, vec![("movie_track_memory", 1)], "one step was enough, and it was a movie's");
+    let kept: Preferences = serde_json::from_value(once).unwrap();
+    assert_eq!(kept.track_memory.iter().map(|l| l.items.len()).sum::<usize>(), 1, "the show is kept");
+    assert_eq!(kept.movie_track_memory[0].items.len(), 1, "the newer movie is kept");
+    assert_eq!(kept.movie_track_memory[0].items[0].rating_key, "78", "the oldest movie went first");
 }
