@@ -45,8 +45,10 @@ the play falls back to the episode-only request.
 
 **Shuffle** plays every episode of a show, or of one season, in an order the server picks. It is a
 row of the hold menu of a show card (not a Continue Watching deck card) and of a season tab on the
-show's page, and of the show page's `…` menu (a menu-only row, like Play Trailer, so it brings the
-`…` up on a show page; it is absent on a platform with no playback driver). Movies, episodes,
+show's page, and a round disc of its own on the show page's hero row, right after the round
+actions (beside Audio & Subtitles). The disc takes none of the row's round slots and is never a
+row of the `…`, so the rest of the row stands where it stands without it (`hero::hero_ctls`); with
+no playback driver it is drawn disabled and owns no focus stop, like Play. Movies, episodes,
 season cards and collections have no Shuffle.
 
 The press creates ONE PlayQueue of the container, the only request in the app that sends

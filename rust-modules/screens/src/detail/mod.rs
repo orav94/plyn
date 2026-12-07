@@ -395,10 +395,6 @@ pub struct SpotFacts {
     detail: bool,
     tracks: bool,
     hero: hero::HeroSet,
-    /// Whether the platform could play when these facts were last read with the screen inputs in
-    /// hand (a draw or a tick): the hero row's Shuffle follows it ([`DetailScreen::hero_set`]), and a
-    /// refresh that has no inputs ([`DetailScreen::sync_keys`]) reads the row as that frame did.
-    can_play: bool,
     season: Option<i64>,
     /// The Related row's head length and the tail position of each card after it: a card of the
     /// window is named by where it lies in its listing, which survives the window being gone.
@@ -410,17 +406,16 @@ impl SpotFacts {
     #[cfg(test)]
     fn of(screen: &DetailScreen, meta: plx_data::metadata::MetadataView<'_>) -> SpotFacts {
         let mut facts = SpotFacts::default();
-        facts.refresh(screen, meta, true);
+        facts.refresh(screen, meta);
         facts
     }
 
     /// In place, so the per-frame refresh allocates nothing once the position list has its room.
-    fn refresh(&mut self, screen: &DetailScreen, meta: plx_data::metadata::MetadataView<'_>, can_play: bool) {
+    fn refresh(&mut self, screen: &DetailScreen, meta: plx_data::metadata::MetadataView<'_>) {
         let d = screen.detail(meta);
         self.detail = d.is_some();
         self.tracks = screen.tracks_available(meta);
-        self.can_play = can_play;
-        self.hero = screen.hero_set(meta, can_play);
+        self.hero = screen.hero_set(meta);
         self.season = d.and_then(|d| d.seasons.get(d.cur_season)).map(|s| s.index);
         self.related_head = d.map_or(0, |d| d.related_tail.head);
         self.related_positions.clear();
@@ -637,9 +632,9 @@ impl DetailScreen {
         }
     }
 
-    fn refresh_spot_facts(&mut self, meta: plx_data::metadata::MetadataView<'_>, can_play: bool) {
+    fn refresh_spot_facts(&mut self, meta: plx_data::metadata::MetadataView<'_>) {
         let mut facts = std::mem::take(&mut self.spot_facts);
-        facts.refresh(self, meta, can_play);
+        facts.refresh(self, meta);
         self.spot_facts = facts;
     }
 
@@ -766,7 +761,7 @@ impl DetailScreen {
             self.pending_season = self.local_by_key.get(&key).and_then(|local| season::locate(*local));
         }
         self.prev_by_key = before;
-        self.refresh_spot_facts(meta, self.spot_facts.can_play);
+        self.refresh_spot_facts(meta);
     }
 
     /// Bound the key table, modelled on Home's `prune_keys`. A key is needed while its card is on
@@ -889,7 +884,7 @@ impl DetailScreen {
             return None;
         }
         let d = self.detail(meta)?;
-        let set = self.hero_set(meta, true);
+        let set = self.hero_set(meta);
         let (moved, n) = hero::overflow_ctls(set);
         let mut rows: Vec<_> = moved[..n]
             .iter()
@@ -903,10 +898,6 @@ impl DetailScreen {
             })
             .copied()
             .collect();
-        // The menu-only rows, after the moved ones: the show's Shuffle, then Play Trailer.
-        if set.shuffle {
-            rows.push(hero::HeroCtl::Shuffle);
-        }
         if set.play_trailer {
             rows.push(hero::HeroCtl::Trailer);
         }
@@ -1492,7 +1483,7 @@ impl DetailScreen {
         let clamp = |col: i32, len: usize| (col.max(0) as usize).min(len.saturating_sub(1));
         let local = match intent.spot.section {
             0 => {
-                let set = self.hero_set(meta, H::screen_inputs(cx).can_play());
+                let set = self.hero_set(meta);
                 let (_, n) = hero::hero_ctls(set);
                 let stops = hero::Stops { full_trailer: false, no_playback: self.stops(cx).no_playback };
                 match hero::stop_at(set, stops, clamp(intent.spot.col, n)) {
@@ -1558,7 +1549,7 @@ impl DetailScreen {
             return failed::RETRY_ELEM;
         }
         let stops = self.stops(cx);
-        let set = self.hero_set(<H as crate::registry::MetadataLike>::metadata(cx), H::screen_inputs(cx).can_play());
+        let set = self.hero_set(<H as crate::registry::MetadataLike>::metadata(cx));
         if let Some(ctl) = hero::default_stop(set, stops) {
             return ctl.elem();
         }
@@ -1592,7 +1583,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
             });
             return;
         }
-        let set = self.hero_set(meta, H::screen_inputs(cx).can_play());
+        let set = self.hero_set(meta);
         let widths = hero::hero_widths(
             cx.measure,
             set,
@@ -1780,7 +1771,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
         };
         let moved = match located {
             Located::Hero(ctl) => {
-                let set = self.hero_set(meta, H::screen_inputs(cx).can_play());
+                let set = self.hero_set(meta);
                 let Some(i) = hero::index_of(set, ctl) else {
                     return Step::Edge;
                 };
@@ -1860,7 +1851,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
                 (rect, rect, Some(0))
             }
             Located::Hero(ctl) => {
-                let set = self.hero_set(meta, H::screen_inputs(cx).can_play());
+                let set = self.hero_set(meta);
                 let i = hero::index_of(set, ctl)?;
                 let widths = hero::hero_widths(
                     cx.measure,
@@ -2049,7 +2040,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
         // predicate `visible_ctls` and `valid` gate on, so this cannot silently drift from either.
         if let Some(Located::Hero(ctl)) = self.locate(want.elem, meta) {
             if hero::focusable(ctl, stops) {
-                let set = self.hero_set(meta, H::screen_inputs(cx).can_play());
+                let set = self.hero_set(meta);
                 if hero::index_of(set, ctl).is_some() {
                     return want;
                 }
@@ -2088,7 +2079,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
         let meta = H::metadata(cx);
         let d = self.detail(meta);
         let from_i = from.index.unwrap_or(0) as usize;
-        let (set, stops) = (self.hero_set(meta, H::screen_inputs(cx).can_play()), self.stops(cx));
+        let (set, stops) = (self.hero_set(meta), self.stops(cx));
         // The row's stop a press UP into it seats on, and where a section's key that cannot be
         // resolved falls back to: the default stop, else (a row of writes only) its first stop.
         let first_stop = hero::default_stop(set, stops).unwrap_or_else(|| hero::first_stop(set, stops)).elem();
@@ -2231,7 +2222,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
             return;
         }
         if g == hero::HERO_GROUP {
-            let (ctls, n) = hero::visible_ctls(self.hero_set(meta, H::screen_inputs(cx).can_play()), self.stops(cx));
+            let (ctls, n) = hero::visible_ctls(self.hero_set(meta), self.stops(cx));
             out.extend(ctls[..n].iter().map(|ctl| ctl.elem()));
             return;
         }
@@ -2318,7 +2309,7 @@ impl DetailScreen {
             // composed — `hero::focusable` is the same predicate `reconcile` and
             // `hero::visible_ctls` gate on.
             Located::Hero(c) => {
-                hero::focusable(c, stops) && hero::index_of(self.hero_set(meta, !stops.no_playback), c).is_some()
+                hero::focusable(c, stops) && hero::index_of(self.hero_set(meta), c).is_some()
             }
             Located::Season(i) => d.is_some_and(|d| i < d.seasons.len()),
             Located::Episode(i, _) => d.is_some_and(|d| d.episodes.get(i).is_some()),
@@ -2757,10 +2748,9 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Machine<H> for
                 // shrank, a resume point that finished) may have taken the control away, and a row of a
                 // menu that outlived it acts on nothing. The ONE check, at the one door the overflow
                 // uses, against the same list the row's buttons and … menu are built from.
-                let set = self.hero_set(H::metadata(cx), H::screen_inputs(cx).can_play());
+                let set = self.hero_set(H::metadata(cx));
                 let (actions, n) = hero::actions(set);
-                if actions[..n].contains(ctl) || (*ctl == hero::HeroCtl::Trailer && set.play_trailer)
-                    || (*ctl == hero::HeroCtl::Shuffle && set.shuffle) {
+                if actions[..n].contains(ctl) || (*ctl == hero::HeroCtl::Trailer && set.play_trailer) {
                     self.activate_hero(*ctl, Some(*anchor), cx, fx, H::metadata(cx));
                 }
                 Handled::Yes
@@ -2916,7 +2906,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Screen<H> for 
 
     fn draw(&mut self, f: &mut DrawFrame<'_, '_, H>) {
         let meta = H::metadata(f.cx);
-        self.refresh_spot_facts(meta, H::screen_inputs(f.cx).can_play());
+        self.refresh_spot_facts(meta);
         let measure = f.cx.measure;
         let _layout = self.pin_layout(meta, measure);
         let preview = plx_media::player::preview::view();
@@ -3439,7 +3429,7 @@ impl DetailScreen {
 
     fn draw_buttons<H: ContentLike + crate::registry::MetadataLike>(&self, p: Painter, cx: &Cx<'_, H>, y: f32, nav_page_alpha: f32, pass: ButtonPass) {
         let meta = H::metadata(cx);
-        let set = self.hero_set(meta, H::screen_inputs(cx).can_play());
+        let set = self.hero_set(meta);
         let widths = hero::hero_widths(
             cx.measure,
             set,
@@ -3515,7 +3505,7 @@ impl DetailScreen {
                 ctl => {
                     let icon = match ctl {
                         hero::HeroCtl::Restart | hero::HeroCtl::Trailer | hero::HeroCtl::GoToShow | hero::HeroCtl::Version
-                        | hero::HeroCtl::AudioSubtitles => hero::face(ctl).map(|f| f.0).unwrap_or_else(|| unreachable!()),
+                        | hero::HeroCtl::AudioSubtitles | hero::HeroCtl::Shuffle => hero::face(ctl).map(|f| f.0).unwrap_or_else(|| unreachable!()),
                         hero::HeroCtl::More => plx_ui::icons::Icon::More,
                         hero::HeroCtl::MarkWatched => plx_ui::icons::Icon::Check,
                         hero::HeroCtl::MarkUnwatched => plx_ui::icons::Icon::Minus,
@@ -3601,7 +3591,7 @@ impl DetailScreen {
             // page below them does not exist.
             elems.push((failed::RETRY_ELEM, Activate::Press));
         }
-        let set = self.hero_set(meta, H::screen_inputs(f.cx).can_play());
+        let set = self.hero_set(meta);
         // Full-trailer mode draws none of the row, Play included (`draw_buttons` fades it to
         // alpha 0 with the rest of the chrome) — Play only stays `valid()` so the engine has a
         // legitimate keyboard anchor to stand on. That legitimacy must not reach the pointer: a
@@ -4244,7 +4234,7 @@ impl DetailScreen {
 
     fn tick<H: ContentLike + crate::registry::MetadataLike + PlayerLike>(&mut self, t: Tick, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
         let meta = H::metadata(cx);
-        self.refresh_spot_facts(meta, H::screen_inputs(cx).can_play());
+        self.refresh_spot_facts(meta);
         self.layout.set(None);
         let dt = t.dt();
         self.pump_restore(meta, fx);
@@ -4261,7 +4251,7 @@ impl DetailScreen {
             .current
             .filter(|k| k.entry == self.entry)
             .and_then(|k| self.locate(k.elem, meta));
-        let hero_set = self.hero_set(meta, H::screen_inputs(cx).can_play());
+        let hero_set = self.hero_set(meta);
         let hero_index = match focused {
             Some(Located::Hero(c)) => hero::index_of(hero_set, c),
             _ => None,
@@ -4780,10 +4770,7 @@ impl DetailScreen {
         true
     }
 
-    /// `can_play`: the platform composed a playback driver (`ScreenInputs::can_play`). Shuffle is
-    /// offered only then: it is a … row only, so offering it without a driver would bring up a …
-    /// whose one row is disabled, and seat a page that cannot play on it.
-    fn hero_set(&self, meta: plx_data::metadata::MetadataView<'_>, can_play: bool) -> hero::HeroSet {
+    fn hero_set(&self, meta: plx_data::metadata::MetadataView<'_>) -> hero::HeroSet {
         let (restart, mark) = self
             .detail(meta)
             .map(|d| {
@@ -4801,8 +4788,9 @@ impl DetailScreen {
         hero::HeroSet {
             delete: self.delete_allowed && self.detail(meta).and_then(hero_delete_subject).is_some(),
             play_trailer: self.detail(meta).and_then(hero::trailer_play).is_some(),
-            // A show's page with seasons to shuffle (never a movie, an episode or a collection).
-            shuffle: can_play && self.detail(meta).is_some_and(|d| d.kind == "show" && !d.seasons.is_empty()),
+            // A show's page with seasons to shuffle (never a movie, an episode or a collection). Its
+            // disc plays, so with no driver composed it is drawn disabled and owns no stop, as Play.
+            shuffle: self.detail(meta).is_some_and(|d| d.kind == "show" && !d.seasons.is_empty()),
             version: self.detail(meta).is_some_and(|d| hero_versions(d).len() >= 2),
             tracks: self.detail(meta).is_some_and(|d| meta.has_preplay_tracks(d.sid, d.play_rk(), taken_version(d))),
             go_show: self.detail(meta).is_some_and(|d| hero::go_to_show_target(d).is_some()),
@@ -5025,7 +5013,7 @@ impl DetailScreen {
                 })));
             }
             // The item menu's own Shuffle (`Action::Shuffle`), on the page's show: one app door for
-            // the card's, the season tab's and this row's press, as Go to Show shares the menu's.
+            // the card's, the season tab's and this disc's press, as Go to Show shares the menu's.
             hero::HeroCtl::Shuffle => {
                 let Some(d) = self.detail(meta).filter(|d| d.kind == "show") else { return };
                 fx.push(Fx::App(AppFx::ItemMenu(crate::registry::ItemMenuReq {
@@ -5038,7 +5026,7 @@ impl DetailScreen {
                 })));
             }
             hero::HeroCtl::Alt | hero::HeroCtl::Version | hero::HeroCtl::AudioSubtitles => {
-                let set = self.hero_set(meta, H::screen_inputs(cx).can_play());
+                let set = self.hero_set(meta);
                 // A control moved into the … menu has no disc: the menu's own rect is its anchor.
                 let drawn = hero::index_of(set, ctl).map(|i| {
                     let widths = hero::hero_widths(
@@ -5082,7 +5070,7 @@ impl DetailScreen {
             }
             hero::HeroCtl::More => {
                 // only while the row has a … to press (the permission behind Delete can be withdrawn)
-                if hero::index_of(self.hero_set(meta, H::screen_inputs(cx).can_play()), hero::HeroCtl::More).is_some() {
+                if hero::index_of(self.hero_set(meta), hero::HeroCtl::More).is_some() {
                     self.content(fx, ContentReq::ItemMenu);
                 }
             }

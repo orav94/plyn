@@ -43,12 +43,6 @@ thread_local! {
     static NO_DRIVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// What [`TestHost`] publishes as `ScreenInputs::can_play` right now: the `can_play` a direct
-/// `hero_set` read takes, so it reads the row the screen draws.
-pub(super) fn test_can_play() -> bool {
-    !NO_DRIVER.with(|flag| flag.get())
-}
-
 impl crate::registry::PlayerLike for TestHost {
     fn session<'a>(_cx: &Cx<'a, Self>) -> &'a plx_media::route::PlaybackSession {
         plx_media::route::idle_session_for_test()
@@ -1615,7 +1609,7 @@ fn a_pointer_lands_on_the_capsule_the_unfurl_drew() {
     let index = hero::watch_index(set).unwrap();
     assert_eq!(hero::ctl_at(set, index - 1), Some(hero::HeroCtl::Watchlist));
     for unfurl in [0.2, 0.6, 1.0] {
-        let disc = hero::disc_caps_at(set, 230.0, 0.0, [0.0, 0.0, unfurl, 0.0, 0.0, 0.0], [201.0, 0.0, 267.0, 0.0, 0.0, 0.0]);
+        let disc = hero::disc_caps_at(set, 230.0, 0.0, [0.0, 0.0, unfurl, 0.0, 0.0, 0.0, 0.0], [201.0, 0.0, 267.0, 0.0, 0.0, 0.0, 0.0]);
         let widths = hero::HeroWidths {
             pill: 230.0,
             alt: 0.0,
@@ -1677,7 +1671,7 @@ fn hero_action_row_hit_matches_the_drawn_controls_at_every_set_size() {
                         },
                     }, &plx_data::pms::registry_keys_for_test());
                     let mut screen = bare(&_guard, sid, "hero-hit");
-                    let set = screen.hero_set(test_store().view(), test_can_play());
+                    let set = screen.hero_set(test_store().view());
                     assert_eq!(
                         (set.restart, set.alt, set.trailer, set.play_trailer),
                         (restart, alt, false, trailer),
@@ -1694,12 +1688,12 @@ fn hero_action_row_hit_matches_the_drawn_controls_at_every_set_size() {
                     );
                     sizes.insert(n);
                     for unfurl in [
-                        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-                        [0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
-                        [0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
-                        [0.3, 0.0, 0.7, 0.0, 0.0, 0.0],
-                        [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-                        [0.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+                        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                        [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+                        [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                        [0.3, 0.0, 0.7, 0.0, 0.0, 0.0, 0.0],
+                        [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                        [0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
                     ] {
                         screen.disc_unfurl = unfurl.map(Spring::at);
                         for scroll in [0.0, 48.0] {
@@ -1771,7 +1765,7 @@ fn full_trailer_mode_registers_no_hero_stops_at_all() {
     let mut draw = DrawFrame::new(&context, plx_ui::Painter::root());
     screen.record_stops(&mut draw);
     let stops = draw.into_stops();
-    let set = screen.hero_set(test_store().view(), test_can_play());
+    let set = screen.hero_set(test_store().view());
     let (all, n) = hero::hero_ctls(set);
     for ctl in &all[..n] {
         assert!(
@@ -2880,7 +2874,7 @@ fn a_movie_trailer_disc_plays_the_extra_from_the_start() {
         },
     )));
     let mut screen = bare(&_guard, ServerId::UNSET, "movie");
-    assert!(!screen.hero_set(test_store().view(), test_can_play()).trailer, "the preview path replaced the Trailer disc");
+    assert!(!screen.hero_set(test_store().view()).trailer, "the preview path replaced the Trailer disc");
     let (_, effects) = step(
         &mut screen,
         &ScreenEvent::Activate(hero::ELEM_TRAILER),
@@ -2973,8 +2967,8 @@ fn a_movie_without_extras_does_not_offer_a_trailer_disc() {
         ..Default::default()
     });
     let screen = bare(&_guard, ServerId::UNSET, "movie");
-    assert!(!screen.hero_set(test_store().view(), test_can_play()).trailer);
-    assert!(hero::index_of(screen.hero_set(test_store().view(), test_can_play()), hero::HeroCtl::Trailer).is_none());
+    assert!(!screen.hero_set(test_store().view()).trailer);
+    assert!(hero::index_of(screen.hero_set(test_store().view()), hero::HeroCtl::Trailer).is_none());
     clear();
 }
 
@@ -3020,10 +3014,10 @@ fn a_trailer_disc_requires_both_rk_and_part() {
         }));
         let screen = bare(&_guard, ServerId::UNSET, "movie");
         assert!(
-            !screen.hero_set(test_store().view(), test_can_play()).trailer,
+            !screen.hero_set(test_store().view()).trailer,
             "visibility must match Extra::playable, not a nonempty part alone"
         );
-        assert!(hero::index_of(screen.hero_set(test_store().view(), test_can_play()), hero::HeroCtl::Trailer).is_none());
+        assert!(hero::index_of(screen.hero_set(test_store().view()), hero::HeroCtl::Trailer).is_none());
         let mut screen = screen;
         let (_, effects) = step(
             &mut screen,
@@ -3053,7 +3047,7 @@ fn extras_landing_does_not_grow_a_trailer_disc_or_move_play_identity() {
         ..Default::default()
     });
     let screen = bare(&_guard, sid, "movie");
-    let before = screen.hero_set(test_store().view(), test_can_play());
+    let before = screen.hero_set(test_store().view());
     assert!(!before.trailer);
     assert_eq!(hero::index_of(before, hero::HeroCtl::Play), Some(0));
     let play_elem = hero::HeroCtl::Play.elem();
@@ -3064,7 +3058,7 @@ fn extras_landing_does_not_grow_a_trailer_disc_or_move_play_identity() {
         extras: vec![trailer_extra()],
         ..Default::default()
     }));
-    let after = screen.hero_set(test_store().view(), test_can_play());
+    let after = screen.hero_set(test_store().view());
     assert!(!after.trailer, "the preview path replaced the Trailer disc");
     assert!(after.play_trailer, "playable trailers open under …");
     assert_eq!(hero::index_of(after, hero::HeroCtl::Play), Some(0));
@@ -3113,36 +3107,48 @@ fn hero_overflow_offers_play_trailer_and_launches_trailer_context() {
     clear();
 }
 
-/// **A show's page offers Shuffle under its …, and only a show's.** Shuffle is a … row only (never a
-/// round disc), so it brings the … up even on a row with room for every action, and its press asks
-/// the item menu's own Shuffle on the page's SHOW (never the on-deck episode the menu's other rows
-/// address). A movie's and an episode's page have none; neither does a show's page on a platform that
-/// cannot play (the … would hold one disabled row).
+/// **A show's page has its own Shuffle disc, beside the round actions, and only a show's page.** The
+/// disc takes no round slot and never brings the … up, so every other control stands where it stands
+/// without it (owner decision: nothing on the show page moves). OK on it asks the item menu's own
+/// Shuffle on the page's SHOW (never the on-deck episode the menu's other rows address). It is never
+/// a row of the …. With no driver composed it is drawn but owns no stop, and a press that reaches it
+/// anyway does nothing, as for Play. A movie's and an episode's page have no Shuffle.
 #[test]
-fn a_shows_overflow_offers_shuffle_and_its_press_asks_the_item_menus_shuffle_on_the_show() {
+fn a_shows_page_has_a_shuffle_disc_beside_its_actions_that_asks_the_item_menus_shuffle_on_the_show() {
     let sid = ServerId::UNSET;
-    let anchor = [600.0f32, 760.0, 64.0, 64.0].map(f32::to_bits);
     {
         let _guard = install(detail(sid, "show"));
         let mut screen = bare(&_guard, sid, "show");
-        let set = screen.hero_set(test_store().view(), true);
-        assert!(set.shuffle && set.menu_only());
+        let set = screen.hero_set(test_store().view());
+        assert!(set.shuffle, "a show with seasons offers Shuffle");
         let (ctls, n) = hero::hero_ctls(set);
-        assert!(ctls[..n].contains(&hero::HeroCtl::More), "the … is up for Shuffle: {:?}", &ctls[..n]);
-        assert!(!ctls[..n].contains(&hero::HeroCtl::Shuffle), "never a round disc");
+        let (plain, m) = hero::hero_ctls(hero::HeroSet { shuffle: false, ..set });
+        let without: Vec<_> = ctls[..n].iter().copied().filter(|c| *c != hero::HeroCtl::Shuffle).collect();
+        assert_eq!(without, plain[..m], "Shuffle moves no other control");
+        assert!(!ctls[..n].contains(&hero::HeroCtl::More), "no … for Shuffle: {:?}", &ctls[..n]);
+        let (_, round) = hero::actions(set);
+        assert_eq!(hero::index_of(set, hero::HeroCtl::Shuffle), Some(1 + round), "right after the round actions");
         let more_focus = Some(FocusKey { entry: screen.entry, elem: hero::ELEM_MORE });
-        let (_, kind) = screen
-            .hero_overflow(more_focus, test_store().view(), plx_machine::machine::InstanceId(1))
-            .expect("the … opens a menu");
-        let crate::registry::ItemMenuKind::HeroOverflow { rows, .. } = kind else { panic!("expected HeroOverflow") };
-        assert_eq!(rows.last(), Some(&hero::HeroCtl::Shuffle), "{rows:?}");
-        let (_, effects) = step(
-            &mut screen,
-            &ScreenEvent::App(crate::registry::AppMsg::HeroCtl { ctl: hero::HeroCtl::Shuffle, anchor }),
-            Some(hero::ELEM_MORE),
+        assert!(
+            screen.hero_overflow(more_focus, test_store().view(), plx_machine::machine::InstanceId(1)).is_none(),
+            "this show page has no … at all"
         );
+        let (_, effects) = step(&mut screen, &ScreenEvent::Activate(hero::ELEM_SHUFFLE), Some(hero::ELEM_SHUFFLE));
         assert_eq!(item_menu_acts(&effects), [crate::registry::ItemMenuAction::Shuffle("show".into())]);
-        assert!(!screen.hero_set(test_store().view(), false).shuffle, "no driver, no Shuffle");
+        clear();
+    }
+    {
+        let _guard = install(detail(sid, "show"));
+        NO_DRIVER.with(|flag| flag.set(true));
+        let mut screen = bare(&_guard, sid, "show");
+        let set = screen.hero_set(test_store().view());
+        assert!(hero::index_of(set, hero::HeroCtl::Shuffle).is_some(), "drawn, disabled, with no driver");
+        let stops = hero::Stops { full_trailer: false, no_playback: true };
+        let (stop_ctls, k) = hero::visible_ctls(set, stops);
+        assert!(!stop_ctls[..k].contains(&hero::HeroCtl::Shuffle), "no stop with no driver");
+        let (_, effects) = step(&mut screen, &ScreenEvent::Activate(hero::ELEM_SHUFFLE), Some(hero::ELEM_SHUFFLE));
+        NO_DRIVER.with(|flag| flag.set(false));
+        assert!(item_menu_acts(&effects).is_empty(), "a press with no driver shuffles nothing");
         clear();
     }
 
@@ -3150,13 +3156,10 @@ fn a_shows_overflow_offers_shuffle_and_its_press_asks_the_item_menus_shuffle_on_
         let _guard = install(Detail { sid, rk: kind.into(), kind: kind.into(), part: "/library/parts/1".into(),
             seasons: vec![season(1)], ..Default::default() });
         let mut screen = bare(&_guard, sid, kind);
-        assert!(!screen.hero_set(test_store().view(), true).shuffle, "{kind}");
-        let (_, effects) = step(
-            &mut screen,
-            &ScreenEvent::App(crate::registry::AppMsg::HeroCtl { ctl: hero::HeroCtl::Shuffle, anchor }),
-            Some(hero::ELEM_MORE),
-        );
-        assert!(item_menu_acts(&effects).is_empty(), "a stale Shuffle row on a {kind}'s page shuffles nothing");
+        let set = screen.hero_set(test_store().view());
+        assert!(!set.shuffle && hero::index_of(set, hero::HeroCtl::Shuffle).is_none(), "{kind}");
+        let (_, effects) = step(&mut screen, &ScreenEvent::Activate(hero::ELEM_SHUFFLE), Some(hero::ELEM_SHUFFLE));
+        assert!(item_menu_acts(&effects).is_empty(), "a stale Shuffle press on a {kind}'s page shuffles nothing");
         clear();
     }
 }
@@ -5302,7 +5305,7 @@ fn item_menu_acts(effects: &[plx_machine::machine::Stamped<TestHost>]) -> Vec<cr
 fn a_non_plex_guid_has_no_bookmark_disc() {
     let _guard = install(movie_with_guid("local://1"));
     let mut screen = bare(&_guard, ServerId::UNSET, "movie");
-    let set = screen.hero_set(test_store().view(), test_can_play());
+    let set = screen.hero_set(test_store().view());
     assert!(!set.watchlist);
     assert!(!hero::hero_ctls(set).0[..hero::hero_ctls(set).1].contains(&hero::HeroCtl::Watchlist));
     assert!(!hero::visible_ctls(set, hero::Stops::trailer(false)).0[..hero::visible_ctls(set, hero::Stops::trailer(false)).1].contains(&hero::HeroCtl::Watchlist));
@@ -5317,7 +5320,7 @@ fn a_non_plex_guid_has_no_bookmark_disc() {
 fn the_bookmark_disc_press_emits_the_item_menu_write() {
     let _guard = install(movie_with_guid(WL_GUID));
     let mut screen = bare(&_guard, ServerId::UNSET, "movie");
-    let set = screen.hero_set(test_store().view(), test_can_play());
+    let set = screen.hero_set(test_store().view());
     assert!(set.watchlist);
     assert_eq!(hero::index_of(set, hero::HeroCtl::Watchlist), Some(1));
     tick_page(&mut screen, None, 16);
@@ -5879,7 +5882,7 @@ fn a_show_page_offers_and_selects_its_hero_episodes_versions() {
     d.on_deck = Some(on_deck);
     let _guard = install(d);
     let mut screen = bare(&_guard, ServerId::UNSET, "show");
-    assert!(screen.hero_set(test_store().view(), test_can_play()).version, "the on-deck episode has two versions");
+    assert!(screen.hero_set(test_store().view()).version, "the on-deck episode has two versions");
     let pick = plx_appkit::version_list::sample()[1].id;
     let (_, effects) = step(&mut screen, &ScreenEvent::App(AppMsg::SelectVersion(pick)), None);
     assert!(play_item(&effects).is_none(), "a pick plays nothing");
@@ -5891,7 +5894,7 @@ fn a_show_page_offers_and_selects_its_hero_episodes_versions() {
     // The first episode has one version and no episode is on deck: nothing to choose.
     let _guard = install(detail(ServerId::UNSET, "show"));
     let screen = bare(&_guard, ServerId::UNSET, "show");
-    assert!(!screen.hero_set(test_store().view(), test_can_play()).version);
+    assert!(!screen.hero_set(test_store().view()).version);
     clear();
 }
 
@@ -5907,7 +5910,7 @@ fn the_audio_and_subtitles_disc_follows_the_pages_tracks_and_opens_the_picker() 
     let with_tracks = || Detail { audio: vec![stream(1, true), stream(2, false)], subs: vec![stream(3, false)], ..versioned("movie", 1) };
     let _guard = install(with_tracks());
     let mut screen = bare(&_guard, ServerId::UNSET, "leaf");
-    let set = screen.hero_set(test_store().view(), test_can_play());
+    let set = screen.hero_set(test_store().view());
     assert!(set.tracks);
     let (row, n) = hero::hero_ctls(set);
     assert!(row[..n].contains(&hero::HeroCtl::AudioSubtitles), "three actions are all round buttons");
@@ -5921,7 +5924,7 @@ fn the_audio_and_subtitles_disc_follows_the_pages_tracks_and_opens_the_picker() 
 
     let _guard = install(Detail { audio: Vec::new(), ..with_tracks() });
     let screen = bare(&_guard, ServerId::UNSET, "leaf");
-    assert!(!screen.hero_set(test_store().view(), test_can_play()).tracks, "no streams, no disc");
+    assert!(!screen.hero_set(test_store().view()).tracks, "no streams, no disc");
     clear();
     drop(_guard);
 
@@ -5934,7 +5937,7 @@ fn the_audio_and_subtitles_disc_follows_the_pages_tracks_and_opens_the_picker() 
     d.episode_streams = plx_data::metadata::EpisodeStreams::Loaded("e2".into());
     let _guard = install(d);
     let screen = bare(&_guard, ServerId::UNSET, "show");
-    assert!(screen.hero_set(test_store().view(), test_can_play()).tracks, "a started show offers its on-deck episode's tracks");
+    assert!(screen.hero_set(test_store().view()).tracks, "a started show offers its on-deck episode's tracks");
     clear();
 }
 
@@ -5971,7 +5974,7 @@ fn the_picker_follows_the_file_play_starts_when_no_version_was_chosen() {
     assert_eq!(taken_version(&d), Some(plx_plex::plex::MediaId(2)), "control: Play starts the second file");
     let _guard = install(d);
     let screen = bare(&_guard, ServerId::UNSET, "leaf");
-    assert!(screen.hero_set(test_store().view(), test_can_play()).tracks);
+    assert!(screen.hero_set(test_store().view()).tracks);
     let arg = crate::registry::PreplayArg {
         host: plx_machine::machine::InstanceId(1),
         sid: ServerId::UNSET,
@@ -6048,7 +6051,7 @@ fn named<'a>(row: &'a [(String, Option<String>)], id: &str) -> Option<&'a str> {
 /// **Every hero control that plays a title or writes to one names the title it acts on**, so the harness
 /// can make a press say which title it means. On a show that has been STARTED that is the on-deck
 /// episode, not the page's key: Play and Restart play it, the watched toggle writes it, and only the
-/// bookmark acts on the page's own item. The controls that open a menu or a panel carry none. With two
+/// bookmark and the Shuffle disc act on the page's own item. The controls that open a menu or a panel carry none. With two
 /// versions the show has four actions, so Restart and Version are rows of …, not hero controls.
 #[test]
 fn a_started_shows_hero_controls_name_the_on_deck_episode_they_act_on() {
@@ -6068,6 +6071,8 @@ fn a_started_shows_hero_controls_name_the_on_deck_episode_they_act_on() {
             owned("hero.play", Some("e2")),
             owned("hero.watchlist", Some("show")),
             owned("hero.mark_watched", Some("e2")),
+            // The show's own Shuffle disc stands after the round actions and plays the page's show.
+            owned("hero.shuffle", Some("show")),
             // Play from Start and Play Version are four actions in, so they live under … (VER-8)
             owned("hero.more", None),
         ]
@@ -6216,7 +6221,7 @@ fn episode_naming_its_show() -> Detail {
 fn an_episode_gets_a_go_to_show_disc_that_presses_the_item_menus_navigation() {
     let _guard = install(episode_naming_its_show());
     let mut screen = bare(&_guard, ServerId::UNSET, "ep");
-    let set = screen.hero_set(test_store().view(), test_can_play());
+    let set = screen.hero_set(test_store().view());
     assert!(set.go_show);
     assert_eq!(hero::overflow_ctls(set).1, 0, "an episode page with this few actions has no …");
     assert!(!set.delete, "this profile has no deletion permission");
@@ -6247,7 +6252,7 @@ fn only_an_episode_page_gets_a_go_to_show_disc() {
         assert_eq!(hero::go_to_show_target(&d).is_some(), want, "{:?}", d.kind);
         let _guard = install(d);
         let screen = bare(&_guard, ServerId::UNSET, "x");
-        assert_eq!(screen.hero_set(test_store().view(), test_can_play()).go_show, want);
+        assert_eq!(screen.hero_set(test_store().view()).go_show, want);
         clear();
     }
 }
@@ -6361,7 +6366,7 @@ fn the_detail_more_disc_is_absent_without_delete_permission() {
     let _guard = install(Detail { sid: ServerId::UNSET, rk: "movie".into(),
         title: "Disposable movie".into(), kind: "movie".into(), ..Default::default() });
     let screen = bare(&_guard, ServerId::UNSET, "movie");
-    let set = screen.hero_set(test_store().view(), test_can_play());
+    let set = screen.hero_set(test_store().view());
     assert!(!set.delete);
     assert_eq!(hero::index_of(set, hero::HeroCtl::More), None, "a movie this bare has nothing to move under …");
     clear();
@@ -6382,10 +6387,10 @@ fn the_detail_more_disc_tracks_the_captured_server_delete_permission() {
         let mut inputs = crate::registry::ScreenInputs::default();
         inputs.deletable = std::sync::Arc::new(vec![(ServerId::from_raw(3), key)]);
         step_with_inputs(&mut screen, &ScreenEvent::Tick(Default::default()), None, &inputs);
-        assert!(!screen.hero_set(test_store().view(), test_can_play()).delete, "another server's permission is insufficient");
+        assert!(!screen.hero_set(test_store().view()).delete, "another server's permission is insufficient");
         inputs.deletable = std::sync::Arc::new(vec![(ServerId::UNSET, key)]);
         step_with_inputs(&mut screen, &ScreenEvent::Tick(Default::default()), None, &inputs);
-        let set = screen.hero_set(test_store().view(), test_can_play());
+        let set = screen.hero_set(test_store().view());
         assert!(set.delete, "{kind}");
         assert!(hero::index_of(set, hero::HeroCtl::More).is_some(), "{kind}: Delete brings the …");
         let focus = Some(FocusKey { entry: EntryId(7), elem: hero::ELEM_MORE });
@@ -6397,7 +6402,7 @@ fn the_detail_more_disc_tracks_the_captured_server_delete_permission() {
         inputs.deletable = Default::default();
         let (_, fx) = step_with_inputs(&mut screen, &ScreenEvent::Activate(hero::ELEM_MORE),
             Some(hero::ELEM_MORE), &inputs);
-        assert!(!screen.hero_set(test_store().view(), test_can_play()).delete);
+        assert!(!screen.hero_set(test_store().view()).delete);
         assert!(screen.hero_overflow(focus, test_store().view(), opener).is_none());
         assert!(!fx.iter().any(|effect| matches!(&effect.fx, Fx::App(AppFx::Content(ContentReq::ItemMenu)))));
         clear();

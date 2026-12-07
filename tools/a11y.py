@@ -125,10 +125,9 @@ def valid_subject(text):
 #   detail.hero.mark_watched    the ON-DECK episode of a started show (`hero::hero_episode`, so a chain `press
 #   detail.hero.mark_unwatched  detail.episodes.text.0 --rk E`, `press detail.hero.go_to_show`, `press
 #   detail.hero.watchlist       detail.hero.mark_watched` cannot mark an episode nobody named), Watchlist and Trailer
-#   detail.hero.shuffle         the page's own title, and Shuffle (a show page's … row only, pressed as
-#                               `itemmenu.hero.shuffle`, so this id is never drawn) the page's show. Explicit ids, not
-#                               a glob: `go_to_show`, `alt`, `version` and `more` only navigate or open a menu and stay
-#                               pressable bare
+#   detail.hero.shuffle         the page's own title, and Shuffle (a show page's own disc) the page's show. Explicit
+#                               ids, not a glob: `go_to_show`, `alt`, `version` and `more` only navigate or open a
+#                               menu and stay pressable bare
 #   versions.row.*       screens/src/versions_panel.rs: the Play Version panel's `row.<n>` (OK plays the hero's title
 #                        in that version): the Play pill's own key (`registry::versions_subject`)
 #   itemmenu.*           screens/src/item_menu.rs: `<row>` and `version.<n>`, the menu's item's ratingKey

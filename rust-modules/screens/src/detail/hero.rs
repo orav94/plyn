@@ -54,8 +54,9 @@ pub const ELEM_GO_TO_SHOW: u32 = 8;
 pub const ELEM_MORE: u32 = 9;
 /// The Audio & Subtitles disc: opens the picker for the tracks the page's Play starts with (#1532).
 pub const ELEM_AUDIO_SUBTITLES: u32 = 10;
-/// Shuffle, a row of the … menu only (a show's page): never a round disc, like Play Trailer.
-pub const ELEM_SHUFFLE: u32 = 11;
+/// The Shuffle disc, a show page's own disc beside the round actions (never under the …). Not 11:
+/// that is the failed read-out's Try again ([`super::failed::RETRY_ELEM`]).
+pub const ELEM_SHUFFLE: u32 = super::failed::RETRY_ELEM + 1;
 
 /// The hero's one focus group. Local to this screen — nothing outside `screens::detail` ever names
 /// it — so, like `screens::profiles`'s `ROSTER_GROUP`/`FOOTER_GROUP`, any small integer would do;
@@ -118,7 +119,7 @@ pub fn face(ctl: HeroCtl) -> Option<(plx_ui::icons::Icon, &'static CStr)> {
         HeroCtl::Version => Some((VERSION_ICON, select_version_label())),
         HeroCtl::GoToShow => Some((GO_TO_SHOW_ICON, go_to_show_label())),
         HeroCtl::AudioSubtitles => Some((Icon::Audio, audio_subtitles_label())),
-        // The item menu's own Shuffle row, the same mark and verb (`item_menu::state_rows`).
+        // The item menu's own Shuffle row's mark and verb (`item_menu::state_rows`), on the show page's disc.
         HeroCtl::Shuffle => Some((Icon::Shuffle, shuffle_label())),
         HeroCtl::Play | HeroCtl::Alt | HeroCtl::More | HeroCtl::Watchlist | HeroCtl::MarkWatched | HeroCtl::MarkUnwatched => None,
     }
@@ -156,8 +157,10 @@ pub enum HeroCtl {
     AudioSubtitles,
     /// The remaining item actions, through the shared item menu.
     More,
-    /// Shuffle the show — a row of the … menu only, present on a show's page with seasons
-    /// ([`HeroSet::shuffle`]); never a round disc. It plays, so it is disabled with no driver.
+    /// the Shuffle disc, present only on a show's page with seasons ([`HeroSet::shuffle`]): it
+    /// stands right after the round actions, takes no [`ROUND_SLOTS`] slot and never moves under
+    /// the …, so the rest of the row is placed as it would be without it. It plays, so it is drawn
+    /// disabled and owns no stop with no driver; it unfurls to "Shuffle" on focus like every verb disc
     Shuffle,
 }
 
@@ -276,8 +279,8 @@ pub struct HeroSet {
     /// the item carries a playable trailer extra: Play Trailer is a row of the … menu only, never
     /// a round button, so the … exists whenever it is present ([`split_set`])
     pub play_trailer: bool,
-    /// the page is a SHOW's with seasons: Shuffle is a row of the … menu only, never a round button,
-    /// so the … exists whenever it is present ([`split_set`]), as for [`HeroSet::play_trailer`]
+    /// the page is a SHOW's with seasons — the Shuffle disc exists only then. It is not an action
+    /// ([`actions`]): it counts toward no [`ROUND_SLOTS`] slot and never brings up the …
     pub shuffle: bool,
     /// the item carries a `plex://movie|show` guid the Watchlist takes — the bookmark disc exists only then
     pub watchlist: bool,
@@ -291,14 +294,6 @@ pub struct HeroSet {
     pub trailer: bool,
     pub alt: bool,
     pub mark: PosterMark,
-}
-
-impl HeroSet {
-    /// A row the … menu holds that is never a round button (Delete, Play Trailer, Shuffle): with
-    /// any of them the … exists whatever the action count.
-    pub const fn menu_only(self) -> bool {
-        self.delete || self.play_trailer || self.shuffle
-    }
 }
 
 /// How many round buttons follow Play/Resume. A page with more actions than this shows
@@ -345,12 +340,12 @@ pub fn split_actions<T>(all: &[T]) -> (&[T], &[T]) {
     (round, moved)
 }
 
-/// [`split_actions`] for one set. With Delete, Play Trailer or Shuffle offered ([`HeroSet::delete`],
-/// [`HeroSet::play_trailer`], [`HeroSet::shuffle`]: [`HeroSet::menu_only`]) the … exists whatever the count, so it takes the last round slot at
+/// [`split_actions`] for one set. With Delete or Play Trailer offered ([`HeroSet::delete`],
+/// [`HeroSet::play_trailer`]) the … exists whatever the count, so it takes the last round slot at
 /// once: up to `ROUND_SLOTS - 1` actions stay round and the rest move under it. Without them, the
 /// plain overflow rule.
 pub fn split_set(set: HeroSet, all: &[HeroCtl]) -> (&[HeroCtl], &[HeroCtl]) {
-    if set.menu_only() {
+    if set.delete || set.play_trailer {
         all.split_at(all.len().min(ROUND_SLOTS - 1))
     } else {
         split_actions(all)
@@ -371,8 +366,8 @@ pub fn overflow_ctls(set: HeroSet) -> ([HeroCtl; MAX_ACTIONS], usize) {
 /// live count, so no per-frame allocation. After Play/Resume come the page's round buttons per the
 /// overflow rule ([`split_actions`]) — Watchlist, the watch toggle, then the movable actions, or the
 /// first two and then More (…) — and Also available is the trailing pill when present, so it leaves
-/// the disc positions intact as its result lands. The hidden Trailer (never set by the page today)
-/// sits after the round buttons and does not count.
+/// the disc positions intact as its result lands. A show's Shuffle disc follows the round buttons
+/// and the hidden Trailer (never set by the page today) follows it; neither counts.
 pub fn hero_ctls(set: HeroSet) -> ([HeroCtl; MAX_CTLS], usize) {
     let mut v = [HeroCtl::Play; MAX_CTLS];
     let mut n = 1;
@@ -382,11 +377,16 @@ pub fn hero_ctls(set: HeroSet) -> ([HeroCtl; MAX_CTLS], usize) {
         v[n] = c;
         n += 1;
     }
+    // Shuffle stands beside the last round action and outside the count, so it moves nothing.
+    if set.shuffle {
+        v[n] = HeroCtl::Shuffle;
+        n += 1;
+    }
     if set.trailer {
         v[n] = HeroCtl::Trailer;
         n += 1;
     }
-    if !moved.is_empty() || set.menu_only() {
+    if !moved.is_empty() || set.delete || set.play_trailer {
         v[n] = HeroCtl::More;
         n += 1;
     }
@@ -590,7 +590,7 @@ pub fn go_to_show_target(d: &Detail) -> Option<(&str, i64)> {
     (d.kind == "episode" && !d.show_rk.is_empty()).then_some((d.show_rk.as_str(), d.season))
 }
 
-/// A disc's slot (`[restart, trailer, watch, version, go_show]`) and the verb it unfurls to —
+/// A disc's slot (`[restart, trailer, watch, version, go_show, audio_subtitles, shuffle]`) and the verb it unfurls to —
 /// `None` for the two PILLS and for the bookmark disc, which has no verb to unfurl and wears no
 /// name: it is its glyph and its focus fill.
 pub fn disc_verb(ctl: HeroCtl, name_episode: bool) -> Option<(usize, &'static CStr)> {
@@ -603,6 +603,7 @@ pub fn disc_verb(ctl: HeroCtl, name_episode: bool) -> Option<(usize, &'static CS
         (HeroCtl::Version, _) => face(ctl).map(|f| (3, f.1)),
         (HeroCtl::GoToShow, _) => face(ctl).map(|f| (4, f.1)),
         (HeroCtl::AudioSubtitles, _) => face(ctl).map(|f| (5, f.1)),
+        (HeroCtl::Shuffle, _) => face(ctl).map(|f| (6, f.1)),
         _ => None,
     }
 }
@@ -618,8 +619,8 @@ pub const fn disc_slot(ctl: HeroCtl) -> Option<usize> {
         HeroCtl::Version => Some(3),
         HeroCtl::GoToShow => Some(4),
         HeroCtl::AudioSubtitles => Some(5),
-        // Shuffle is a … row, never a disc, so it has no width slot.
-        HeroCtl::Play | HeroCtl::Alt | HeroCtl::Watchlist | HeroCtl::More | HeroCtl::Shuffle => None,
+        HeroCtl::Shuffle => Some(6),
+        HeroCtl::Play | HeroCtl::Alt | HeroCtl::Watchlist | HeroCtl::More => None,
     }
 }
 
@@ -1191,7 +1192,7 @@ mod tests {
     /// the face's own label (the watched toggle and the pills have none).
     #[test]
     fn a_discs_verb_is_its_faces_label() {
-        for ctl in [HeroCtl::Restart, HeroCtl::Trailer, HeroCtl::Version, HeroCtl::GoToShow, HeroCtl::AudioSubtitles] {
+        for ctl in [HeroCtl::Restart, HeroCtl::Trailer, HeroCtl::Version, HeroCtl::GoToShow, HeroCtl::AudioSubtitles, HeroCtl::Shuffle] {
             assert_eq!(disc_verb(ctl, false).map(|v| v.1), face(ctl).map(|f| f.1), "{ctl:?}");
         }
         assert!(face(HeroCtl::Play).is_none() && face(HeroCtl::MarkWatched).is_none());
@@ -1458,7 +1459,7 @@ mod tests {
     /// the unfurl budget. A set's logical order and its measured width order must agree.
     #[test]
     fn the_row_geometry_uses_shared_spacing_for_every_control_set() {
-        let cw = HeroWidths { pill: 211.0, alt: 263.0, disc: [57.0, 61.0, 67.0, 71.0, 73.0, 79.0] };
+        let cw = HeroWidths { pill: 211.0, alt: 263.0, disc: [57.0, 61.0, 67.0, 71.0, 73.0, 79.0, 83.0] };
         for restart in [false, true] {
             for alt in [false, true] {
                 for trailer in [false, true] {
@@ -1776,6 +1777,106 @@ mod tests {
         assert!(index_of(with, HeroCtl::Alt).is_some());
     }
 
+    /// Every hero control has its own local id, and none is the failed read-out's Try again, which
+    /// is drawn on the same page (`failed::RETRY_ELEM`): two controls on one id answer for each other.
+    #[test]
+    fn every_hero_control_has_its_own_id_apart_from_try_again() {
+        let ctls = ["play", "restart", "trailer", "alt", "mark_watched", "mark_unwatched", "watchlist", "go_to_show",
+            "version", "audio_subtitles", "more", "shuffle"].map(|w| HeroCtl::of_a11y_name(w).expect(w));
+        let mut ids: Vec<u32> = ctls.iter().map(|c| c.elem()).collect();
+        for c in ctls {
+            assert_eq!(HeroCtl::of_elem(c.elem()), Some(c));
+            assert_ne!(c.elem(), super::super::failed::RETRY_ELEM, "{c:?}");
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), ctls.len());
+    }
+
+    /// **The Shuffle disc moves nothing.** Over every set the row can be in, the row with Shuffle is
+    /// the row without it plus one disc, right after the round actions: no action moves under the …,
+    /// no … appears, and the round controls keep their drawn indices. Shuffle is never an overflow row.
+    #[test]
+    fn the_shuffle_disc_moves_no_other_control_in_any_set() {
+        let flags = |bits: u32, i: u32| bits & (1 << i) != 0;
+        for bits in 0..(1u32 << 10) {
+            for mark in [PosterMark::None, PosterMark::InProgress, PosterMark::Watched] {
+                let without = HeroSet {
+                    delete: flags(bits, 0),
+                    play_trailer: flags(bits, 1),
+                    shuffle: false,
+                    watchlist: flags(bits, 2),
+                    go_show: flags(bits, 3),
+                    version: flags(bits, 4),
+                    tracks: flags(bits, 5),
+                    restart: flags(bits, 6),
+                    trailer: flags(bits, 7),
+                    alt: flags(bits, 8) || flags(bits, 9),
+                    mark,
+                };
+                let with = HeroSet { shuffle: true, ..without };
+                let (a, n) = hero_ctls(without);
+                let (b, m) = hero_ctls(with);
+                assert_eq!(m, n + 1, "{with:?}");
+                let at = b[..m].iter().position(|c| *c == HeroCtl::Shuffle).expect("drawn");
+                let (all, count) = actions(without);
+                let round = split_set(without, &all[..count]).0.len();
+                assert_eq!(at, 1 + round, "right after the round actions: {:?}", &b[..m]);
+                assert_eq!(b[..at], a[..at]);
+                assert_eq!(b[at + 1..m], a[at..n]);
+                assert_eq!(overflow_ctls(with), overflow_ctls(without));
+            }
+        }
+    }
+
+    /// **The show page's row with Shuffle** (the bookmark, the watch toggle, Play from Start and Audio &
+    /// Subtitles under the …, Shuffle, Also available: the widest a show's page can be): every real verb,
+    /// measured, either unfurls inside the People column or the row stays circles, in every language.
+    /// And the common show row (bookmark, toggle, Audio & Subtitles, Shuffle) unfurls Shuffle's verb in
+    /// English, so the disc names itself on the set's first language.
+    #[test]
+    fn a_show_row_with_shuffle_never_crosses_the_people_column_in_any_language() {
+        use plx_os::i18n::{language_on_this_thread_for_test, Preference, SHIPPED};
+        let measure = plx_base::fontcov::advances::ShippedMeasure;
+        let common = HeroSet {
+            delete: false,
+            play_trailer: false,
+            shuffle: true,
+            watchlist: true,
+            go_show: false,
+            version: false,
+            tracks: true,
+            restart: false,
+            trailer: false,
+            alt: false,
+            mark: PosterMark::InProgress,
+        };
+        let wide = HeroSet { restart: true, alt: true, delete: true, ..common };
+        for set in [common, wide] {
+            for language in SHIPPED {
+                let _guard = language_on_this_thread_for_test(language);
+                for focus in 0..DISCS {
+                    let mut unfurl = [0.0; DISCS];
+                    unfurl[focus] = 1.0;
+                    let caps = disc_caps(&measure, set, unfurl, false);
+                    let (_, n) = hero_ctls(set);
+                    let last = hero_btn_rect_at(
+                        set,
+                        n - 1,
+                        0.0,
+                        HeroWidths { pill: hero_pill_w(&measure, set.restart), alt: alt_pill_w(&measure), disc: caps },
+                    );
+                    assert!(last.x + last.w <= FACTS_R + 0.01, "{} slot {focus} {set:?}", language.tag());
+                }
+            }
+        }
+        let _guard = language_on_this_thread_for_test(Preference::En);
+        let slot = disc_slot(HeroCtl::Shuffle).expect("a disc");
+        let mut unfurl = [0.0; DISCS];
+        unfurl[slot] = 1.0;
+        assert!(disc_caps(&measure, common, unfurl, false)[slot] > CD, "Shuffle unfurls on the common show row");
+    }
+
     #[test]
     fn the_hero_row_carries_no_track_information_disc() {
         for alt in [false, true] {
@@ -1971,7 +2072,7 @@ mod tests {
         let widths = HeroWidths {
             pill: 210.0,
             alt: 300.0,
-            disc: [90.0, 120.0, 120.0, 150.0, 160.0, 170.0],
+            disc: [90.0, 120.0, 120.0, 150.0, 160.0, 170.0, 130.0],
         };
         let (controls, n) = hero_ctls(set);
         for i in 1..n {
@@ -1997,24 +2098,24 @@ mod tests {
                             let set = HeroSet { version, go_show, ..set_full(restart, alt, mark, trailer) };
                             let (_, n) = hero_ctls(set);
                             for labels in [
-                                [10.0, 12.0, 12.0, 11.0, 10.0, 0.0],
-                                [201.0, 80.0, 316.0, 150.0, 132.0, 0.0],
-                                [400.0, 400.0, 400.0, 400.0, 400.0, 0.0],
-                                [900.0, 40.0, 40.0, 40.0, 40.0, 0.0],
-                                [40.0, 40.0, 40.0, 900.0, 40.0, 0.0],
-                                [40.0, 40.0, 40.0, 40.0, 900.0, 0.0],
+                                [10.0, 12.0, 12.0, 11.0, 10.0, 0.0, 0.0],
+                                [201.0, 80.0, 316.0, 150.0, 132.0, 0.0, 0.0],
+                                [400.0, 400.0, 400.0, 400.0, 400.0, 0.0, 0.0],
+                                [900.0, 40.0, 40.0, 40.0, 40.0, 0.0, 0.0],
+                                [40.0, 40.0, 40.0, 900.0, 40.0, 0.0, 0.0],
+                                [40.0, 40.0, 40.0, 40.0, 900.0, 0.0, 0.0],
                             ] {
                                 for e in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
                                     for unfurl in [
-                                        [e, 0.0, 1.0 - e, 0.0, 0.0, 0.0],
-                                        [1.0 - e, 0.0, e, 0.0, 0.0, 0.0],
-                                        [e, e, 0.0, 0.0, 0.0, 0.0],
-                                        [0.0, e, e, 0.0, 0.0, 0.0],
-                                        [0.0, 0.0, 1.0 - e, e, 0.0, 0.0],
-                                        [1.0 - e, 0.0, 0.0, e, 0.0, 0.0],
-                                        [e, e, e, e, e, 0.0],
-                                        [0.0, 0.0, 0.0, 0.0, e, 0.0],
-                                        [0.0, 0.0, 0.0, 0.0, 1.0 - e, 0.0],
+                                        [e, 0.0, 1.0 - e, 0.0, 0.0, 0.0, 0.0],
+                                        [1.0 - e, 0.0, e, 0.0, 0.0, 0.0, 0.0],
+                                        [e, e, 0.0, 0.0, 0.0, 0.0, 0.0],
+                                        [0.0, e, e, 0.0, 0.0, 0.0, 0.0],
+                                        [0.0, 0.0, 1.0 - e, e, 0.0, 0.0, 0.0],
+                                        [1.0 - e, 0.0, 0.0, e, 0.0, 0.0, 0.0],
+                                        [e, e, e, e, e, 0.0, 0.0],
+                                        [0.0, 0.0, 0.0, 0.0, e, 0.0, 0.0],
+                                        [0.0, 0.0, 0.0, 0.0, 1.0 - e, 0.0, 0.0],
                                     ] {
                                         let disc = disc_caps_at(set, PW + 62.0, 340.0, unfurl, labels);
                                         let last = hero_btn_rect_at(

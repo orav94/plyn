@@ -1383,7 +1383,7 @@ pub(super) unsafe fn apply_item_action<R: super::playback::PlaybackResources>(
                 }
             }
         }
-        // A show card's, a season tab's or the show page's … Shuffle: ask the server for the shuffled
+        // A show card's, a season tab's or the show page's Shuffle disc: ask the server for the shuffled
         // queue off the frame and arm the menu-play wait on it, the wait a show card's Play uses for its
         // page ([`MenuPlayAwait::for_shuffle`], `app::shuffle`). The page a press with no queue lands
         // on is the show: a season tab's show, else the row's own key (a show card, the show page).
