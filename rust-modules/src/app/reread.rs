@@ -20,8 +20,9 @@
 //! turns into its own re-read when it owns the Metadata slot again. The read-backs of a covered
 //! list page are quiet (they publish facts, they owe no Detail page: `enqueue_reread`).
 //!
-//! Time is counted in frames (the wall gate forbids clocks here): [`Reread::step`] is called once
-//! per loop iteration. What is owed is committed as spent only when `allowed`, so a blocked frame
+//! The cover rule counts time in frames (the wall gate forbids clocks here): [`Reread::step`] is
+//! called once per loop iteration. The rule below reads the frame's `Tick`, a value the loop passes
+//! in, not a clock. What is owed is committed as spent only when `allowed`, so a blocked frame
 //! retries on the next one.
 //!
 //! **A Home left on screen** (decision 5, a TV left on with nobody pressing anything) is not

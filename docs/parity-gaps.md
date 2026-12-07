@@ -584,14 +584,17 @@ player, transport and tracks auditors, and is counted once in the themes above.
   `a_visible_home_is_read_again_quietly_when_the_app_comes_back` and
   `a_home_under_a_detail_is_read_again_when_the_app_comes_back` (`app/run.rs`).
   **Fixed 2026-12-07 (decision 5), the staleness half:** this covers a Home left on screen with no
-  input, such as a TV left on. Each source the hubs store has gone `pms::HOME_STALE_S` (900 s of
-  its own tick `dt`, no clock) without a whole read of is asked one quiet refetch while Home is on
-  top in the foreground (`app/reread.rs`). Any whole read of that source restarts the count,
-  whoever asked for it: the foreground, a cover, the viewer or the notification feed. So a source
-  an owned server's feed already refreshes costs nothing extra. A source with a read out or owed
-  is not asked again. Cost: one quiet `/hubs` request per source every ~15 min while Home sits
-  idle. The tests are `a_home_left_on_screen_is_read_again_once_per_stale_time` and
-  `pms_staged_tests.rs`'s stale-list tests.
+  input, such as a TV left on. Each source that has gone `reread::HOME_STALE_MS` (15 minutes of
+  the frame's own `Tick`, counted by a `motion::Ramp`, no clock read) without a whole read is asked
+  one quiet refetch while Home is on top in the foreground (`app/reread.rs`,
+  `Reread::home_stale`). Any whole read of that source restarts the count, whoever asked for it:
+  the foreground, a cover, the viewer or the notification feed (the hubs store reports each
+  source's count of whole reads, `pms::home_sources`). So a source an owned server's feed already
+  refreshes costs nothing extra. A source with a read out or owed is not asked, and the time a
+  read is out does not count. Cost: one quiet `/hubs` request per source every ~15 min while Home
+  sits idle. The tests are `a_home_left_on_screen_is_read_again_once_per_stale_time`
+  (`app/run.rs`), `reread.rs`'s Home-left-on-screen tests and `pms_staged_tests.rs`'s
+  whole-read-count tests.
 
 - **Home shelf/item caps silently drop server content** — `minor` / `medium`
   **Fixed (issue #395):** Home's grid is a `Vec<CardRow>` sized to the published rows and the 16-shelf cap is gone, so every hub the server returns reaches Home; a shelf is published whole or not at all. The total-card ceiling was later removed: every hub keeps a descriptor and cards are held for a ring of rows, each a 24-card sliding window. The Library page's own 12-shelf cap went the same way (issue #412); see the per-section Recommended entry.
