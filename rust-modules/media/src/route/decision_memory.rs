@@ -383,28 +383,33 @@ fn remember_track_pick(ps: &PlaybackSession, pick: TrackPick) -> bool {
 /// ratingKey and show, which is all the memory's keys read. The before-playback picker has no
 /// session yet. An episode's pick goes to its show's entry, a movie's to its own.
 fn remember_item_pick(sid: ServerId, kind: &str, rk: &str, show_rk: &str, pick: TrackPick) -> bool {
-    let show = memory_show(kind, show_rk);
-    let movie = memory_movie(kind, rk);
+    let (show, movie) = (memory_show(kind, show_rk), memory_movie(kind, rk));
     if show.is_none() && movie.is_none() {
         return false;
     }
     let Some((user, machine_id)) = memory_scope(sid) else {
         return false;
     };
-    if let Some(show) = show {
-        let show = show.to_string();
-        return remember::<TrackMemoryEntry>(&user, (machine_id.clone(), show.clone()), move |current| {
-            let mut entry = current.cloned().unwrap_or_else(|| TrackMemoryEntry::new(&machine_id, &show, None, None));
-            pick.write_into(&mut entry.audio, &mut entry.subtitle);
-            Some(entry)
-        });
+    match (show, movie) {
+        (Some(show), _) => {
+            let show = show.to_string();
+            remember::<TrackMemoryEntry>(&user, (machine_id.clone(), show.clone()), move |current| {
+                let mut entry = current.cloned().unwrap_or_else(|| TrackMemoryEntry::new(&machine_id, &show, None, None));
+                pick.write_into(&mut entry.audio, &mut entry.subtitle);
+                Some(entry)
+            })
+        }
+        (None, Some(movie)) => {
+            let movie = movie.to_string();
+            remember::<MovieTrackMemoryEntry>(&user, (machine_id.clone(), movie.clone()), move |current| {
+                let mut entry =
+                    current.cloned().unwrap_or_else(|| MovieTrackMemoryEntry::new(&machine_id, &movie, None, None));
+                pick.write_into(&mut entry.audio, &mut entry.subtitle);
+                Some(entry)
+            })
+        }
+        (None, None) => false,
     }
-    let movie = movie.unwrap_or_default().to_string();
-    remember::<MovieTrackMemoryEntry>(&user, (machine_id.clone(), movie.clone()), move |current| {
-        let mut entry = current.cloned().unwrap_or_else(|| MovieTrackMemoryEntry::new(&machine_id, &movie, None, None));
-        pick.write_into(&mut entry.audio, &mut entry.subtitle);
-        Some(entry)
-    })
 }
 
 impl TrackPick {
