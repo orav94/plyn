@@ -43,7 +43,7 @@ const CARD_RADIUS: f32 = 12.0;
 /// The platter's padding around the label block on every edge.
 const PLATTER_PAD: f32 = theme::space::MD;
 /// The label block's wrap width: the column inset by [`PLATTER_PAD`], focused or not.
-const TEXT_W: f32 = W - 2.0 * PLATTER_PAD;
+pub(super) const TEXT_W: f32 = W - 2.0 * PLATTER_PAD;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Row {

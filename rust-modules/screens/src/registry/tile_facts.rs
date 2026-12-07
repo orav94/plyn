@@ -272,6 +272,10 @@ fn kind_of(kind: c_int) -> TileKind {
 }
 
 #[cfg(test)]
+#[path = "spoiler_surface_tests.rs"]
+mod spoiler_surface_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use plx_ui::widgets::{poster_mark, row_watch_state, PosterMark};

@@ -29,6 +29,8 @@ mod geometry_tests;
 mod identity_tests;
 #[cfg(test)]
 mod placeholder_tests;
+#[cfg(test)]
+mod spoiler_tests;
 
 use plx_data::metadata::{Detail, Extra, Spot};
 use crate::registry::{key_cap, unlive_excess, EvictOrder, PlayIntent};
