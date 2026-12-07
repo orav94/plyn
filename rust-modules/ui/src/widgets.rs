@@ -8309,7 +8309,8 @@ impl StripRender {
         // dim's field on every one of its frames.
         if let Some(mut pulse) = self.pulse.take() {
             plx_machine::motion::report::decorative(|| {
-                pulse.age = pulse.age + dt; // the strip's own step, as its springs take
+                // the strip's own step, on animation time as its springs take it
+                pulse.age = pulse.age + plx_machine::motion::anim_dt(dt);
                 if pulse.age < TAB_PULSE_S {
                     self.pulse = Some(pulse);
                     plx_machine::motion::report::note_motion();

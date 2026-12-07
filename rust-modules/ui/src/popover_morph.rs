@@ -545,9 +545,11 @@ impl Morph {
             self.fold.land_if_still(0.0, still);
             let mut dt_w = dt;
             if self.lag > 0.0 {
-                let waited = self.lag.min(dt);
+                // The lag is ANIMATION time, so at a faster Animation speed the width still starts
+                // its fraction of the way into the height's (faster) travel. Exactly `dt` at 1x.
+                let waited = self.lag.min(plx_machine::motion::anim_dt(dt));
                 self.lag -= waited;
-                dt_w = dt - waited;
+                dt_w = dt - plx_machine::motion::anim_secs(waited);
             }
             self.h.step_zeta(1.0, K_HEIGHT, ZETA_HEIGHT, dt);
             if dt_w > 0.0 {
@@ -568,8 +570,9 @@ impl Morph {
         if !self.closing {
             self.closing = true;
             if self.w.pos >= 0.9 && self.h.pos >= 0.9 {
-                self.w.vel += BULGE_KICK_W;
-                self.h.vel += BULGE_KICK_H;
+                // authored for 1x: a spring running `s` times faster needs `s` times the kick
+                self.w.vel += plx_machine::motion::anim_vel(BULGE_KICK_W);
+                self.h.vel += plx_machine::motion::anim_vel(BULGE_KICK_H);
             }
         }
         self.out.step(1.0, K_OUT, dt);
@@ -724,6 +727,35 @@ mod tests {
     const PANEL: Rect = Rect::new(1380.0, 40.0, 316.0, 400.0);
     /// A caller's own panel radius, deliberately not the board's 22.
     const RAD: f32 = 26.0;
+
+    /// **The whole glass choreography is time-scaled together at a faster Animation speed**: every
+    /// spring, the width's lag and the close's bulge kick. `n` frames at speed `s` and `dt` land every
+    /// spring where `n` frames at 1x and `s·dt` do, with `s` times the velocity, so the rows, the lens
+    /// and the slab keep their order and no part arrives before the glass it belongs to.
+    #[test]
+    fn the_morph_at_speed_s_is_the_1x_morph_on_s_times_the_clock() {
+        let run = |speed: f32, dt: f32| {
+            let _s = plx_machine::motion::report::speed_for_test(speed);
+            let mut m = Morph::new();
+            let mut seen = Vec::new();
+            for i in 0..40 {
+                m.step(i < 14, dt);
+                seen.push(m);
+            }
+            seen
+        };
+        for s in [1.5f32, 2.0, 3.0] {
+            let (fast, slow) = (run(s, DT), run(1.0, s * DT));
+            for (i, (f, w)) in fast.iter().zip(&slow).enumerate() {
+                for (name, a, b) in [("w", f.w, w.w), ("h", f.h, w.h), ("rows", f.rows, w.rows), ("lens", f.lens, w.lens),
+                    ("out", f.out, w.out), ("shape", f.shape, w.shape), ("fold", f.fold, w.fold)] {
+                    assert!((a.pos - b.pos).abs() < 2e-3, "s={s} frame {i} {name}: {} vs {}", a.pos, b.pos);
+                    assert!((a.vel - s * b.vel).abs() < 2e-2 * (1.0 + a.vel.abs()), "s={s} frame {i} {name} vel: {} vs {}", a.vel, s * b.vel);
+                }
+                assert!((f.lag - w.lag).abs() < 1e-6, "s={s} frame {i} lag");
+            }
+        }
+    }
 
     fn open_frames() -> Vec<(Morph, Frame)> {
         let mut m = Morph::new();

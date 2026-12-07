@@ -47,8 +47,10 @@ pub(crate) fn smooth(t: f32) -> f32 {
 /// duration ([`IN_MS`]) and curve ([`smooth`]): art that lands after its card was already on
 /// screen (`card_motion::Scope::arrival`) dissolves in over the skeleton on the clock the page's
 /// dissolve-in runs on, so a poster that is late looks like a poster that was on time, only later.
+///
+/// The age is real time; the ramp runs on ANIMATION time (`motion::anim_dt`), like [`Xfade::tick`]'s.
 pub(crate) fn arrived(age_ms: f32) -> f32 {
-    smooth(age_ms / IN_MS)
+    smooth(plx_machine::motion::anim_dt(age_ms) / IN_MS)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -159,6 +161,9 @@ impl Xfade {
     /// A `dt` of 0 on a sub-millisecond frame simply leaves `Out` unadvanced for that frame; it
     /// cannot latch, because `SDL_GetTicks` is ms-resolution and the loop is ≥ 1 ms.
     pub fn tick(&mut self, dt: f32, ready: bool) -> bool {
+        // The ramps run on ANIMATION time: at a faster Animation speed the dissolve (and the swap it
+        // schedules) keeps pace with the springs around it. Exactly `dt` at 1x.
+        let dt = plx_machine::motion::anim_dt(dt);
         // This ramp integrates MILLISECONDS, not a spring — so `plx_machine::idle`'s spring instrumentation
         // is structurally blind to it, and before this line a route dip largely did not play: the
         // present gate froze the panel on the last presented frame (the OUTGOING page at alpha≈1)
@@ -383,6 +388,30 @@ mod tests {
         assert_eq!(commits, 1, "exactly one commit per reload");
         assert_eq!(x.alpha(), 1.0);
         assert!(!x.is_swapping());
+    }
+
+    /// **At a faster Animation speed the dissolve and the swap it schedules keep pace with the
+    /// springs**: the commit frame and the frame the content is back at full both come `s` times
+    /// sooner (to the frame), and a late poster's arrival fade runs on the same faster clock.
+    #[test]
+    fn a_faster_animation_speed_runs_the_whole_dissolve_on_its_clock() {
+        let _g = plx_base::testlock::serial();
+        let frames = |speed: f32| {
+            let _s = plx_machine::motion::report::speed_for_test(speed);
+            let mut x = Xfade::new();
+            x.reload();
+            let (mut commit, mut full) = (None, None);
+            for f in 0..60 {
+                if x.tick(DT, true) { commit = Some(f); }
+                if commit.is_some() && full.is_none() && x.alpha() == 1.0 { full = Some(f); }
+            }
+            (commit.unwrap(), full.unwrap(), arrived(70.0))
+        };
+        let (one, three) = (frames(1.0), frames(3.0));
+        assert_eq!(one.0, 4, "70 ms at 60 Hz: the fifth frame commits");
+        assert_eq!(three.0, 1, "70 ms of animation is ~23 ms at 3x: the second frame commits");
+        assert!(three.1 * 2 < one.1, "back at full at 3x by frame {}, at 1x by {}", three.1, one.1);
+        assert!(three.2 > one.2 && three.2 == smooth(210.0 / IN_MS), "arrival: {} vs {}", three.2, one.2);
     }
 
     /// The "hold the tab key" / fast double tab-switch regression: restarting `t` at 1.0 on every

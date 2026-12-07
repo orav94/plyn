@@ -263,7 +263,9 @@ pub fn draw(p: Painter, r: Rect, tex: u32, tw: f32, th: f32, prev: Option<(u32, 
 // ---- motion ---------------------------------------------------------------------------------
 //
 // Everything below is PURE: a value of time in, a number out, so the choreography is tested
-// without a GL context. `HudMotion::step` feeds [`Motion::step_live`] once per frame (the
+// without a GL context. Each ramp's LENGTH is animation time (`motion::anim_ms`: Settings > System >
+// Animation speed); the waits on the viewer (`CHROME_WAIT_MS`, `NO_CARD_GRACE_MS`, `STALE_HIDE_MS`)
+// stay real time. `HudMotion::step` feeds [`Motion::step_live`] once per frame (the
 // scrub's edges, the chrome and the knob clock); the draw feeds [`Motion::observe`] (the card).
 
 /// The chrome (title block, control row, tabs) fades out over this when a scrub starts…
@@ -453,7 +455,7 @@ impl Motion {
         if live && !self.live {
             self.live = true;
             self.live_since = now;
-            self.chrome = Ramp::new(self.chrome.at(now), 0.0, now, CHROME_OUT_MS, Ease::Out);
+            self.chrome = Ramp::new(self.chrome.at(now), 0.0, now, plx_machine::motion::anim_ms(CHROME_OUT_MS), Ease::Out);
             // a new scrub opens on none of the last one's card
             self.card = Ramp::rest(0.0);
             self.pop = Ramp::rest(1.0);
@@ -470,11 +472,11 @@ impl Motion {
                 self.chrome.at(now),
                 1.0,
                 now.wrapping_add(CHROME_WAIT_MS),
-                CHROME_IN_MS,
+                plx_machine::motion::anim_ms(CHROME_IN_MS),
                 Ease::Out,
             );
             if self.card_on {
-                self.card = Ramp::new(self.card.at(now), 0.0, now, EXIT_MS, Ease::In);
+                self.card = Ramp::new(self.card.at(now), 0.0, now, plx_machine::motion::anim_ms(EXIT_MS), Ease::In);
                 self.card_on = false;
             }
         }
@@ -485,7 +487,7 @@ impl Motion {
         if up != self.clock_up {
             self.clock_up = up;
             let (to, ms) = if up { (1.0, CLOCK_UP_MS) } else { (0.0, CLOCK_DOWN_MS) };
-            self.clock = Ramp::new(self.clock.at(now), to, now, ms, Ease::Out);
+            self.clock = Ramp::new(self.clock.at(now), to, now, plx_machine::motion::anim_ms(ms), Ease::Out);
         }
         self.chrome_seen = self.chrome.at(now);
     }
@@ -514,7 +516,7 @@ impl Motion {
             || self.card.busy(now)
             || self.pop.busy(now)
             || self.clock.busy(now)
-            || self.swap.is_some_and(|(_, at)| now.wrapping_sub(at) < SWAP_MS)
+            || self.swap.is_some_and(|(_, at)| now.wrapping_sub(at) < plx_machine::motion::anim_ms(SWAP_MS))
             // the grace and hide timers
             || (self.live && !self.entered && !self.no_index && now.wrapping_sub(self.live_since) < NO_CARD_GRACE_MS + 16)
             || self.stale_since.is_some_and(|t| now.wrapping_sub(t) < STALE_HIDE_MS + 16)
@@ -551,15 +553,15 @@ impl Motion {
             self.card_on = true;
             if self.entered {
                 // back within the same scrub: a plain fade
-                self.card = Ramp::new(self.card.at(now), 1.0, now, RESHOW_MS, Ease::Out);
+                self.card = Ramp::new(self.card.at(now), 1.0, now, plx_machine::motion::anim_ms(RESHOW_MS), Ease::Out);
             } else {
                 self.entered = true;
-                self.card = Ramp::new(0.0, 1.0, now, ENTRANCE_MS, Ease::Out);
-                self.pop = Ramp::new(ENTRANCE_FROM, 1.0, now, ENTRANCE_MS, Ease::Out);
+                self.card = Ramp::new(0.0, 1.0, now, plx_machine::motion::anim_ms(ENTRANCE_MS), Ease::Out);
+                self.pop = Ramp::new(ENTRANCE_FROM, 1.0, now, plx_machine::motion::anim_ms(ENTRANCE_MS), Ease::Out);
             }
         } else if !wanted && self.card_on {
             self.card_on = false;
-            self.card = Ramp::new(self.card.at(now), 0.0, now, RESHOW_MS, Ease::Out);
+            self.card = Ramp::new(self.card.at(now), 0.0, now, plx_machine::motion::anim_ms(RESHOW_MS), Ease::Out);
         }
         // one still taking over from another, in place
         if let (Some(prev), Some(cur)) = (self.last_shown, shown) {
@@ -574,9 +576,10 @@ impl Motion {
             return None;
         }
         self.last = Some((ms, knob_x));
+        let swap_ms = plx_machine::motion::anim_ms(SWAP_MS);
         let prev = self.swap.and_then(|(old, at)| {
             let dt = now.wrapping_sub(at);
-            (dt < SWAP_MS).then(|| (old, dt as f32 / SWAP_MS as f32))
+            (dt < swap_ms).then(|| (old, dt as f32 / swap_ms as f32))
         });
         Some(Show { ms, alpha, scale: self.pop.at(now), knob_x, prev })
     }

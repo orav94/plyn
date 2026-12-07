@@ -201,7 +201,9 @@ impl TimingCapsule {
             let clamped = next.clamp(self.lo, self.hi);
             if clamped == self.offset_ms {
                 // Already there: kick the shake and say why, rather than move nothing silently.
-                self.shake.vel = if dir < 0 { -SHAKE_KICK } else { SHAKE_KICK };
+                // authored for 1x; a spring `s` times faster needs `s` times the kick
+                let kick = plx_machine::motion::anim_vel(SHAKE_KICK);
+                self.shake.vel = if dir < 0 { -kick } else { kick };
                 return Some(CapsuleOut::Bump);
             }
             next = clamped;

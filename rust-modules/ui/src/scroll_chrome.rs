@@ -139,8 +139,9 @@ impl Handoff {
                 return;
             }
         }
-        let out = dt * 1000.0 / OUT_MS;
-        let into = dt * 1000.0 / IN_MS;
+        // `xfade`'s ramps, on animation time like the scroll spring this hands over with.
+        let out = plx_machine::motion::anim_dt(dt) * 1000.0 / OUT_MS;
+        let into = plx_machine::motion::anim_dt(dt) * 1000.0 / IN_MS;
         if self.tucked {
             self.chrome = (self.chrome - out).max(0.0);
             if !capsule_worn {

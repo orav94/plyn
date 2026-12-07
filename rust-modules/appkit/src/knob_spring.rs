@@ -45,7 +45,7 @@ impl KnobSpring {
         } else if self.live_ns >= 0 {
             self.from_ns = self.live_ns;
             self.live_ns = -1;
-            self.ramp = Ramp::new(0.0, 1.0, now, SPRING_MS, Ease::Out);
+            self.ramp = Ramp::new(0.0, 1.0, now, plx_machine::motion::anim_ms(SPRING_MS), Ease::Out);
         }
     }
 

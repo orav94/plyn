@@ -141,6 +141,20 @@ pub fn note_jump(changed: bool) {
     if DEPTH.get() == 0 { PAGE_JUMPED.set(true); }
 }
 
+/// Runs at animation speed `speed` on this thread until the guard drops, then back to 1.0 — a
+/// test's way to step the shared machinery as the runner would at that setting.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn speed_for_test(speed: f32) -> SpeedForTest {
+    set_speed(speed);
+    SpeedForTest(())
+}
+#[cfg(any(test, feature = "test-support"))]
+pub struct SpeedForTest(());
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for SpeedForTest {
+    fn drop(&mut self) { set_speed(1.0); }
+}
 #[cfg(any(test, feature = "test-support"))]
 pub fn take_local_motion() -> u32 { LOCAL_MOTION.replace(0) }
 #[cfg(any(test, feature = "test-support"))]
