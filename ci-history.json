@@ -1,4 +1,4 @@
-{"updated":"2026-12-07T14:40:37Z",
+{"updated":"2026-12-07T14:47:47Z",
 "ci":[
 {"id":34360420851,"at":"2026-09-09T13:57:20Z","sha":"d1f68d901","title":"license: elect GPL-3.0-or-later and replace the NDK getauxval polyfill with an own shim","pr":null,"conclusion":"failure","attempt":1,"jobs":{"cross-build (armv7) + artifact assertions":185},"failed":["host checks (NOT a device gate)"]},
 {"id":34362094702,"at":"2026-09-09T14:12:34Z","sha":"ec91b3e5c","title":"fix(tv-capture-bench): declare the POSIX/GNU surface instead of relying on default dialect","pr":null,"conclusion":"failure","attempt":1,"jobs":{"cross-build (armv7) + artifact assertions":165},"failed":["host checks (NOT a device gate)"]},
@@ -6575,7 +6575,8 @@
 {"id":47804107728,"at":"2026-12-07T10:55:45Z","sha":"c7f7d2811","title":"Update vs_ambient.vert","pr":1633,"event":"pull_request","conclusion":"failure","attempt":2,"jobs":{"Windows launcher syntax":24,"Linux simulator build + launch":434},"wall":1224,"failed":["macOS simulator build + launch"]},
 {"id":47806050834,"at":"2026-12-07T11:02:22Z","sha":"a8a847c67","title":"companion: wire owned-PMS proxy poll/reply and Cloud PubSub (PR 5)","pr":null,"conclusion":"success","attempt":1,"jobs":{"Linux simulator build + launch":349,"Windows launcher syntax":23,"macOS simulator build + launch":286,"macOS tests against bundled FFmpeg and ASS":231}},
 {"id":47817800314,"at":"2026-12-07T12:13:16Z","sha":"df9c67372","title":"Merge upstream/main into feat/owp-plex","pr":1696,"event":"pull_request","conclusion":"success","attempt":1,"jobs":{"Windows launcher syntax":23,"macOS tests against bundled FFmpeg and ASS":213,"Linux simulator build + launch":439,"macOS simulator build + launch":368}},
-{"id":47823632670,"at":"2026-12-07T12:47:02Z","sha":"1952c226a","title":"Watch Party: time speed reloads apart from seeks","pr":1696,"event":"pull_request","conclusion":"success","attempt":1,"jobs":{"macOS tests against bundled FFmpeg and ASS":165,"macOS simulator build + launch":317,"Windows launcher syntax":19,"Linux simulator build + launch":387}}
+{"id":47823632670,"at":"2026-12-07T12:47:02Z","sha":"1952c226a","title":"Watch Party: time speed reloads apart from seeks","pr":1696,"event":"pull_request","conclusion":"success","attempt":1,"jobs":{"macOS tests against bundled FFmpeg and ASS":165,"macOS simulator build + launch":317,"Windows launcher syntax":19,"Linux simulator build + launch":387}},
+{"id":47843387327,"at":"2026-12-07T14:33:50Z","sha":"47b82578a","title":"companion: address review findings on timeline commandID, unregister retry, shutdown flush, and docs","pr":1703,"event":"pull_request","conclusion":"success","attempt":1,"jobs":{"Windows launcher syntax":20,"macOS simulator build + launch":222,"macOS tests against bundled FFmpeg and ASS":262,"Linux simulator build + launch":350}}
 ],
 "nightly":[
 {"id":35412511191,"at":"2026-09-19T01:23:39Z","sha":"6d0599e36","title":"ci: nightly runs as a dry run on the pull requests that change it","pr":140,"event":"pull_request","conclusion":"failure","attempt":1,"jobs":{"plan today's nightly":10},"failed":["ARM build + gates / build + verify"]},
