@@ -43,7 +43,8 @@ use plx_plex::plex::session::{
     UnderPostersPref,
 };
 use plx_plex::plex::session::prefs::{
-    MemoryEntry, ProfileKeyed, ProfileList, ProfileMemory, ProfileRecords, RecentChannelEntry, SettingsWrite, TrackMemoryEntry,
+    MemoryEntry, MovieTrackMemoryEntry, ProfileKeyed, ProfileList, ProfileMemory, ProfileRecords, RecentChannelEntry, SettingsWrite,
+    TrackMemoryEntry,
 };
 use plx_plex::plex::session::{self, Seat, Session, SubtitleOffsetEntry, VersionChoiceEntry};
 use plx_plex::plex::AudioEnhancements;
@@ -657,12 +658,14 @@ pub const MEMORY_ROWS: &[MemoryRow] =
     &[
         MemoryRow::of::<SubtitleOffsetEntry>(),
         MemoryRow::of::<TrackMemoryEntry>(),
+        MemoryRow::of::<MovieTrackMemoryEntry>(),
         MemoryRow::of::<VersionChoiceEntry>(),
         MemoryRow::of::<RecentChannelEntry>(),
     ];
 
 static SUBTITLE_OFFSETS: MemoryMirror<SubtitleOffsetEntry> = MemoryMirror::new();
 static TRACK_MEMORY: MemoryMirror<TrackMemoryEntry> = MemoryMirror::new();
+static MOVIE_TRACK_MEMORY: MemoryMirror<MovieTrackMemoryEntry> = MemoryMirror::new();
 static VERSION_CHOICES: MemoryMirror<VersionChoiceEntry> = MemoryMirror::new();
 static RECENT_CHANNELS: MemoryMirror<RecentChannelEntry> = MemoryMirror::new();
 
@@ -710,9 +713,11 @@ impl MemoryTenant for SubtitleOffsetEntry {
 /// and [`recall`] reads under it. A queued write whose seed is neither the file's stamp nor its
 /// token fingerprint is dropped. `track_memory`
 /// is read through [`recall`] and [`recall_all`] and written here, by `commit_audio_pick` and
-/// `commit_subtitle_pick` (the track menu's pick) and by nothing else but the harness's
+/// `commit_subtitle_pick` (the track menu's pick) and `commit_preplay_pick` (the Audio & Subtitles
+/// panel's), and by nothing else but the harness's
 /// `plxnative-trackmemory=clear` and `=fill` (`dev::scenarios::arm_track_memory`), which remove and
-/// write entries through this same door; `recent_channels` is read through [`recall_all`] and written
+/// write entries through this same door; `movie_track_memory`, its per-movie twin, is read and
+/// written by the same three picks and by nothing else; `recent_channels` is read through [`recall_all`] and written
 /// here, by the app when a live channel's tune is admitted (`Bridge::note_live_tune`), where it is the ONE list: the Live TV store holds none of its own.
 pub fn remember<E: MemoryTenant>(
     user: &str,
@@ -758,6 +763,15 @@ impl MemoryTenant for TrackMemoryEntry {
     }
     fn log_label() -> &'static str {
         "track memory"
+    }
+}
+
+impl MemoryTenant for MovieTrackMemoryEntry {
+    fn mirror() -> &'static MemoryMirror<Self> {
+        &MOVIE_TRACK_MEMORY
+    }
+    fn log_label() -> &'static str {
+        "movie track memory"
     }
 }
 
@@ -809,7 +823,7 @@ pub fn recall<E: MemoryTenant>(user: &str, key: &E::Key) -> Option<E> {
 /// without a stamp. It is the record
 /// stamped as the mirror is: a tenant that [adopts](MemoryEntry::ADOPTS_UNSTAMPED) unstamped
 /// records does not show the ones not yet adopted here (only [`recall`] falls back to them), and
-/// only `track_memory` and `recent_channels` are read this way.
+/// only `track_memory`, `movie_track_memory` and `recent_channels` are read this way.
 pub fn recall_all<E: MemoryTenant>(user: &str) -> Vec<E> {
     if !session::is_seated_as(user) {
         return Vec::new();

@@ -45,7 +45,7 @@ use memory::settle_version;
 #[cfg(any(test, feature = "test-support"))]
 pub use memory::{park_write_back_for_test, write_back_parked};
 pub(super) use memory::ParkedWriteBack;
-use memory::{follow_audio_with_forced_only, parked_write_back, recalled_track_memory, remembered_subtitle_offset, settle_landing_selection};
+use memory::{follow_audio_with_forced_only, parked_write_back, recalled_movie_track_memory, recalled_track_memory, remembered_subtitle_offset, settle_landing_selection};
 
 // ---- ONE playback session, as ONE value -----------------------------------------------------
 
@@ -7856,7 +7856,7 @@ pub fn cur_show_rk(ps: &PlaybackSession) -> &str {
     &ps.cur_show_rk
 }
 /// The playing item's Plex type (`episode`, `movie`, ...), empty when the server sent none. Track
-/// memory is written for `episode` only.
+/// memory is written for an `episode` (under its show) and a `movie` (under its own ratingKey) only.
 pub fn cur_kind(ps: &PlaybackSession) -> &str {
     &ps.cur_kind
 }
@@ -11446,6 +11446,7 @@ impl ResolveEnv {
             audio_enhancements: crate::player::audio_enhancements(),
             pass: plx_plex::plex::serverinfo::subscription_of(sid),
             memory: recalled_track_memory(sid),
+            movie_memory: recalled_movie_track_memory(sid),
             // Set in exactly one place, `request_env`: nothing else may default it on.
             fresh_play: false,
             selection_before_retry: None,
@@ -12778,14 +12779,15 @@ fn apply_retry(env: &mut ResolveEnv, retry: RetryContext) {
             subtitle_override: env.subtitle_override,
             sub_mode: env.sub_mode,
             memory: env.memory.clone(),
+            movie_memory: env.movie_memory.clone(),
         });
         env.audio_sid = held.audio_sid;
         env.sub_sid = held.sub_sid;
         env.subtitle_override = Some(held.sub_sid);
         env.sub_mode = retry.sub_mode;
         // That selection is the viewer's own pick of THIS playback and outranks anything the
-        // profile remembered for the show.
-        env.memory.clear();
+        // profile remembered for the show or the movie.
+        env.forget_memory();
     }
 }
 

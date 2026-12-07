@@ -1897,7 +1897,7 @@ fn a_refused_plan_keeps_the_pick_and_the_started_one_spends_it() {
     assert!(rig.store.run(MetadataCmd::PatchTracks { sid: rig.sid, rk: "m1".into(), pick: off }));
     let mut under_retry = ResolveEnv::snapshot(&rig.ps, rig.store.view(), rig.sid, "m1");
     under_retry.selection_before_retry = Some(SelectionBeforeRetry {
-        retry_part_id: 9001, audio_sid: 0, sub_sid: 0, subtitle_override: None, sub_mode: SubMode::Track, memory: Vec::new(),
+        retry_part_id: 9001, audio_sid: 0, sub_sid: 0, subtitle_override: None, sub_mode: SubMode::Track, memory: Vec::new(), movie_memory: Vec::new(),
     });
     assert!(under_retry.picks_in_force().is_empty(), "setup: the retry is planned under no pick");
     let attempt = rig.land(retry).expect("the retry's plan is playable");

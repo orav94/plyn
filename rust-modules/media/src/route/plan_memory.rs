@@ -2,15 +2,24 @@
 //! remembered record once the ladder ([`super::pick_subtitle`]) has decided, with no clock, no
 //! session and no I/O (the `wall` gate scans this file as it scans `plan.rs`).
 //!
-//! * the show's entry in the captured list ([`show_memory`]) and the remembered subtitle the ladder
-//!   actually consulted ([`consulted_memory`]), with the mode a landing is in ([`landed_sub_mode`]);
+//! * the show's or the movie's entry in the captured lists ([`show_memory`], [`movie_memory`],
+//!   [`item_memory`]) and the remembered subtitle the ladder actually consulted
+//!   ([`consulted_memory`]), with the mode a landing is in ([`landed_sub_mode`]);
 //! * what a direct play would write back to the server ([`write_back_of`], and
 //!   [`external_on_part`], W5's test, which the parked write and the re-match read too);
 //! * the resolve's one `track-memory:` log line ([`memory_log`]) and the stream id of a remembered
 //!   subtitle the ladder chose to draw ([`memory_subtitle_id`]).
 
 use super::*;
-use super::super::track_memory::memory_show;
+use super::super::track_memory::{memory_movie, memory_show};
+use plx_plex::plex::session::prefs::AudioMemo;
+
+/// The two remembered halves a resolve reads, wherever they were kept: either may be absent.
+#[derive(Clone, Copy, Default)]
+pub(super) struct RememberedPicks<'a> {
+    pub audio: Option<&'a AudioMemo>,
+    pub subtitle: Option<&'a SubtitleMemo>,
+}
 
 /// The profile's remembered picks for the show being played, for an episode of a known show only.
 /// `memory` is the env's capture, already filtered to this server and empty for a known retry.
@@ -18,6 +27,27 @@ pub(super) fn show_memory<'a>(
     memory: &'a [TrackMemoryEntry], playing: &plx_data::metadata::PlayingItem,
 ) -> Option<&'a TrackMemoryEntry> {
     memory_show(&playing.kind, &playing.show_rk).and_then(|show| memory.iter().find(|e| e.show_rk == show))
+}
+
+/// The profile's remembered picks for the movie being played, for a movie only ([`memory_movie`]),
+/// by its own ratingKey. `memory` is the env's capture, under [`show_memory`]'s rules.
+pub(super) fn movie_memory<'a>(
+    memory: &'a [MovieTrackMemoryEntry], playing: &plx_data::metadata::PlayingItem,
+) -> Option<&'a MovieTrackMemoryEntry> {
+    memory_movie(&playing.kind, &playing.rk).and_then(|movie| memory.iter().find(|e| e.rating_key == movie))
+}
+
+/// **The profile's remembered picks for the item being played**: its show's for an episode of a
+/// known show ([`show_memory`]), its own for a movie ([`movie_memory`]), and nothing for anything
+/// else. The two keys never meet: an episode reads only the show list and a movie only the movie
+/// list, so a movie's pick never reaches a show or the other way round.
+pub(super) fn item_memory<'a>(env: &'a ResolveEnv, playing: &plx_data::metadata::PlayingItem) -> RememberedPicks<'a> {
+    if let Some(e) = show_memory(&env.memory, playing) {
+        return RememberedPicks { audio: e.audio.as_ref(), subtitle: e.subtitle.as_ref() };
+    }
+    movie_memory(&env.movie_memory, playing)
+        .map(|e| RememberedPicks { audio: e.audio.as_ref(), subtitle: e.subtitle.as_ref() })
+        .unwrap_or_default()
 }
 
 /// The remembered subtitle [`pick_subtitle`] actually consulted: none for this playback's own pick
@@ -99,7 +129,7 @@ pub(in super::super) fn external_on_part(subs: &[plx_data::metadata::Stream]) ->
 }
 
 /// The one `track-memory:` line of a resolve: what each remembered half came to. `None` when the
-/// profile remembered nothing for this show.
+/// profile remembered nothing for this show or movie.
 ///
 /// The grammar is fixed, the VERB first and the half after
 /// it, because the Device step, FO's check and the Q-TOP (b) tests search for those substrings:
