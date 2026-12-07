@@ -2922,11 +2922,11 @@ struct Src {
     /// back-off after a failed one.
     quiet_after: f32,
     quiet_fails: u32,
-    /// Seconds of the store's tick (which runs while Home is the page on screen) since a whole
-    /// read of this source last went out, prompted or quiet, not counting the time one is in
-    /// flight. Restarted by every such read, whoever asked for it: the foreground's, a cover's, the
-    /// notification feed's. [`stale_source_ids`] lists a source past [`HOME_STALE_S`].
-    unread_s: f32,
+    /// Whole reads of this source launched so far (wrapping), prompted or quiet, whoever asked for
+    /// one: the foreground's, a cover's, the notification feed's, a Home left on screen. A row's
+    /// page read is not one. [`home_sources`] reports it, so the app can restart its count of the
+    /// time this source has gone unread when it moves (`app/reread.rs`, a Home left on screen).
+    whole_reads: u32,
 }
 
 /// What the process knows of one source's Continue Watching deck.
@@ -2943,20 +2943,27 @@ enum DeckRead {
 /// The least spacing between two quiet reads of one source; asks inside it coalesce into one.
 pub(crate) const QUIET_SPACING_S: f32 = 5.0;
 
-/// Seconds a Home left on screen goes without a read of a source before that source is listed
-/// stale ([`stale_source_ids`]): about fifteen minutes. A TV left on Home reads each source quietly
-/// once per this, and not at all while something else reads it sooner.
-pub const HOME_STALE_S: f32 = 900.0;
+/// One source as a Home left on screen sees it ([`home_sources`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HomeSource {
+    pub sid: ServerId,
+    /// [`Src::whole_reads`]: moves each time a whole read of this source is launched.
+    pub whole_reads: u32,
+    /// Ready, with no read in flight, deferred, paged or owed: one asked now has nothing to wait
+    /// behind on this source.
+    pub idle: bool,
+}
 
-/// The sources a Home left on screen should read again: Ready, with nothing in flight or owed, and
-/// unread for `older_than_s` seconds of the store's tick ([`Src::unread_s`]). Asking one
-/// (`HubsCmd::RefetchSourceQuiet`) restarts its count once the read goes out; a source whose ask
-/// was deferred is `quiet_owed` and is not listed again, so asks never stack.
-pub fn stale_source_ids(state: &PmsState, older_than_s: f32) -> Vec<ServerId> {
+/// Every source, with its count of whole reads and whether it is idle. What `app/reread.rs` counts
+/// a Home left on screen's staleness against; the count itself is the app's (on the frame's own
+/// `Tick`), not this store's.
+pub fn home_sources(state: &PmsState) -> Vec<HomeSource> {
     state.srcs.iter()
-        .filter(|s| s.state == HubState::Ready && !s.fetching && !s.deferred && s.page.is_none()
-            && !s.quiet_owed && s.unread_s >= older_than_s)
-        .map(|s| s.sid)
+        .map(|s| HomeSource {
+            sid: s.sid,
+            whole_reads: s.whole_reads,
+            idle: s.state == HubState::Ready && !s.fetching && !s.deferred && s.page.is_none() && !s.quiet_owed,
+        })
         .collect()
 }
 
@@ -3003,7 +3010,7 @@ impl Src {
         self.key = Some(key);
         self.fetching = true;
         self.stamp = self.ledger.stamp(); // this read already carries every edit published so far
-        if self.page.is_none() { self.unread_s = 0.0; } // a whole read, not one row's window
+        if self.page.is_none() { self.whole_reads = self.whole_reads.wrapping_add(1); } // a whole read, not one row's window
         if self.page.is_none() && !self.quiet { self.state = HubState::Loading; }
         self.retry_s = 0.0;
         self.seq = request.seq;
@@ -3052,7 +3059,7 @@ impl Src {
             quiet_owed: false,
             quiet_after: 0.0,
             quiet_fails: 0,
-            unread_s: 0.0,
+            whole_reads: 0,
         }
     }
 }
@@ -4274,10 +4281,7 @@ fn step_landings_with_scope(state: &mut PmsState, adapter: &PmsAdapter, dt: Opti
     // backoff owed) or a Loading whose worker landed stale and was dropped — the latter owes
     // nothing, so it re-kicks on the spot rather than wedging that source on a spinner forever.
     if let Some(dt) = dt {
-        for s in srcs.iter_mut() {
-            s.quiet_after = (s.quiet_after - dt).max(0.0);
-            if !s.fetching { s.unread_s += dt; } // a read in flight is not time unread
-        }
+        for s in srcs.iter_mut() { s.quiet_after = (s.quiet_after - dt).max(0.0); }
         let mut turn = fanout_turn(&mut state.fanout, &srcs, |s| source_waiting(s) && s.retry_s - dt <= 0.0);
         for s in srcs.iter_mut() {
             if source_waiting(s) && retry_due(s, dt) {

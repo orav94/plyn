@@ -3887,6 +3887,9 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         }
         // …and the covered pages' own re-read, once each cover episode (`app/reread.rs`).
         super::reread::run(&mut app.reread, &mut app.pages, &mut app.runtime.bridge(&mut app.bridge));
+        // …and a Home left on screen, once per stale time of each source.
+        let tick = plx_machine::machine::Tick { ms: fr.now, dt_us: (fr.dt * 1_000_000.0) as u32 };
+        super::reread::run_home_idle(&mut app.reread, tick, &app.pages, &mut app.runtime.bridge(&mut app.bridge));
         // A foreground Load the DID edge's withdrawn grants refused is claimed again once they
         // return (`retry_refused_foreground`).
         retry_refused_foreground(app);
@@ -12357,7 +12360,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
 
     /// **A Home left on screen is read again, quietly, once per stale time** (decision 5: a TV left
     /// on with nobody pressing anything). Fourteen minutes of an idle Home read nothing; the
-    /// fifteenth asks one quiet read of the source (`HOME_STALE_S` of the hubs store's own `dt`).
+    /// fifteenth asks one quiet read of the source (`reread::HOME_STALE_MS` of the frame's `Tick`).
     /// While that read is out, an hour more asks no second one. Once it is in, the count starts
     /// again from zero. The prompted refetch generation never moves.
     #[test]

@@ -773,42 +773,30 @@ fn a_trial_merge_that_waits_leaves_nothing_behind() {
     assert_eq!(held(&r), [vec!["a-e".to_string()], vec!["b-e".to_string()]], "the trial left no feed behind");
 }
 
-// ---- a Home left on screen (decision 5): the stale list ------------------------------------------
+// ---- a Home left on screen (decision 5): what the app counts staleness against ----------------
 
-fn stale(r: &Rig) -> Vec<ServerId> { stale_source_ids(&r.o.state, HOME_STALE_S) }
-
-/// Ticks of `seconds` each, `n` of them, as the store's tick runs while Home is on screen.
-fn tick_for(r: &mut Rig, n: usize, seconds: f32) {
-    for _ in 0..n { let _ = r.run(None, seconds); }
+/// `(whole reads, idle)` per source, in source order.
+fn home(r: &Rig) -> Vec<(u32, bool)> {
+    home_sources(&r.o.state).iter().map(|h| (h.whole_reads, h.idle)).collect()
 }
 
-/// Each source is listed once it has gone [`HOME_STALE_S`] of ticks without a read, and not before.
+/// Every whole read of a source moves its count, whoever asked: a quiet one (the foreground's, a
+/// cover's, the notification feed's, a Home left on screen's) moves only its own source's, a
+/// prompted one every source it reads. Time alone moves nothing: the store counts reads, not time.
 #[test]
-fn a_source_unread_for_the_stale_time_is_listed() {
+fn every_whole_read_of_a_source_moves_its_count_and_time_does_not() {
     let _g = plx_base::testlock::serial();
     let mut r = rig(2);
-    assert!(stale(&r).is_empty(), "premise: both sources were just read");
-    tick_for(&mut r, 14, 60.0);
-    assert!(stale(&r).is_empty(), "fourteen minutes is not stale");
-    tick_for(&mut r, 1, 60.0);
-    assert_eq!(stale(&r), [r.sid(0), r.sid(1)], "fifteen minutes is, for each source");
-}
+    let start = home(&r);
+    assert_eq!(start.iter().map(|h| h.1).collect::<Vec<_>>(), [true, true], "premise: both sources read and idle");
+    for _ in 0..60 { let _ = r.run(None, 60.0); }
+    assert_eq!(home(&r), start, "an hour of ticks moves no count");
 
-/// Any whole read of a source restarts its count, whoever asked: a quiet one (the foreground's, a
-/// cover's, the notification feed's, this rule's own) or a prompted one. The other source keeps
-/// its count.
-#[test]
-fn any_whole_read_of_a_source_restarts_its_count() {
-    let _g = plx_base::testlock::serial();
-    let mut r = rig(2);
-    tick_for(&mut r, 15, 60.0);
     let mut asked = r.quiet(0);
     assert_eq!(asked.len(), 1, "premise: the quiet read went out");
-    assert_eq!(stale(&r), [r.sid(1)], "source 0 is being read");
+    assert_eq!(home(&r), [(start[0].0 + 1, false), start[1]], "source 0's count moved as its read went out");
     let _ = r.apply(&asked.remove(0).complete_for_test(Some(first_build(r.slots[0]))));
-    assert_eq!(stale(&r), [r.sid(1)], "and once its answer is in, its count starts from zero");
-    tick_for(&mut r, 14, 60.0);
-    assert_eq!(stale(&r), [r.sid(1)], "fourteen minutes after its read source 0 is not stale");
+    assert_eq!(home(&r), [(start[0].0 + 1, true), start[1]], "and it is idle again once the answer is in");
 
     let (_, prompted) = r.run(Some(HubsCmd::RefetchHubs), 0.0);
     assert!(!prompted.is_empty(), "premise: a prompted read of every source went out");
@@ -817,23 +805,22 @@ fn any_whole_read_of_a_source_restarts_its_count() {
         let build = if slot == r.slots[0] { first_build(slot) } else { other_build(slot) };
         let _ = r.apply(&request.complete_for_test(Some(build)));
     }
-    tick_for(&mut r, 1, 0.0);
-    assert!(stale(&r).is_empty(), "a prompted read restarts every source it read");
+    let _ = r.run(None, 0.0);
+    assert_eq!(home(&r), [(start[0].0 + 2, true), (start[1].0 + 1, true)], "a prompted read moves every source it read");
 }
 
-/// A read in flight, however long it takes, is not time unread, and a source with one out is never
-/// listed: the rule never stacks a second request on the first.
+/// A source with a read out is not idle however long the read takes, and a second ask starts no
+/// second read: the app never asks a source that is not idle, and the store would not stack one.
 #[test]
-fn a_read_in_flight_is_never_listed_and_does_not_count() {
+fn a_source_with_a_read_out_is_not_idle() {
     let _g = plx_base::testlock::serial();
     let mut r = rig(1);
-    tick_for(&mut r, 15, 60.0);
     let mut asked = r.quiet(0);
     assert_eq!(asked.len(), 1);
-    tick_for(&mut r, 60, 60.0);
-    assert!(stale(&r).is_empty(), "an hour with the read out: not listed");
+    for _ in 0..60 { let _ = r.run(None, 60.0); }
+    assert!(!home(&r)[0].1, "an hour with the read out: not idle");
     assert!(r.quiet(0).is_empty(), "and a second ask starts no second read");
     let _ = r.apply(&asked.remove(0).complete_for_test(Some(first_build(r.slots[0]))));
-    tick_for(&mut r, 1, 0.0);
-    assert!(stale(&r).is_empty(), "the hour in flight did not count toward the next");
+    let _ = r.run(None, 0.0);
+    assert!(home(&r)[0].1, "idle once the answer is in");
 }
