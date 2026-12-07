@@ -252,6 +252,12 @@ pub enum Icon {
     Sort,
     /// Permanent deletion, distinct from the reversible Remove actions' X.
     Trash,
+    /// Two crossing arrows: a play in an order the server picks (the item menu's and the show
+    /// hero's … *Shuffle* row). Our own drawing in the stroked inline family (`sort.svg`'s 2.2
+    /// stroke and round caps): ONE `<path>`, four open subpaths, the two curves crossing at the
+    /// centre and each ending under its own arrowhead; strokes of one path union, so the crossing
+    /// wears no seam.
+    Shuffle,
 }
 
 /// **Where a mark's INK sits inside its 24-unit viewBox**, as `(left, right)` fractions — and
@@ -282,6 +288,8 @@ pub const fn ink_x(id: Icon) -> (f32, f32) {
         Icon::Clock | Icon::ServerSlash | Icon::CircleSlash => (1.9 / 24.0, 22.1 / 24.0),
         // The sort bars: path x 4..20 plus the 2.2-unit stroke's 1.1 each side.
         Icon::Sort => (2.9 / 24.0, 21.1 / 24.0),
+        // The shuffle curves: path x 3..20 plus the 2.2-unit stroke's 1.1 each side.
+        Icon::Shuffle => (1.9 / 24.0, 21.1 / 24.0),
         Icon::Trash => (3.0 / 24.0, 21.0 / 24.0),
         _ => (0.0, 1.0),
     }
@@ -375,6 +383,7 @@ fn src(id: Icon) -> &'static str {
         Icon::ServerSlash => include_str!("../../../assets/icons/server-slash.svg"),
         Icon::CircleSlash => include_str!("../../../assets/icons/circle-slash.svg"),
         Icon::Sort => include_str!("../../../assets/icons/sort.svg"),
+        Icon::Shuffle => include_str!("../../../assets/icons/shuffle.svg"),
     }
 }
 
@@ -679,6 +688,34 @@ mod ink_tests {
             // is wider for the top bar than the middle, and for the middle than the bottom.
             let ink_in_row = |unit: f32| (0..px).filter(|&x| alpha(x, (unit / 24.0 * px as f32) as i32) > 127).count();
             assert!(ink_in_row(7.0) > ink_in_row(12.0) && ink_in_row(12.0) > ink_in_row(17.0));
+        }
+    }
+
+    /// The shuffle mark's `ink_x` is its asset's own bounds (path x 3..20, stroke 2.2), and it
+    /// rasterizes clean at the menu row's size and at 4x: full opacity, no ink on the border, and
+    /// the two curves really cross (ink at the centre, none in the gaps above and below it).
+    #[test]
+    fn the_shuffle_mark_matches_its_asset_and_rasterizes_clean() {
+        let svg = src(Icon::Shuffle);
+        assert!(svg.contains(r#"d="M3 7h3c4.5 0 6.5 10 11 10h3M3 17h3c4.5 0 6.5-10 11-10h3M17 4l3 3-3 3M17 14l3 3-3 3""#));
+        assert!(svg.contains(r#"stroke-width="2.2""#) && svg.contains(r#"stroke-linecap="round""#));
+        assert_eq!(svg.matches("<path").count(), 1, "one path: its strokes union without a seam");
+        let (l, r) = ink_x(Icon::Shuffle);
+        assert!((l - (3.0 - 1.1) / 24.0).abs() < 1e-6 && (r - (20.0 + 1.1) / 24.0).abs() < 1e-6);
+        for px in [26, 104] {
+            let px = icon_raster_px(px);
+            let rgba = plx_gfx::svg::rasterize(svg, px, px).expect("the shuffle mark rasterizes");
+            let alpha = |x: i32, y: i32| rgba[((y * px + x) * 4 + 3) as usize];
+            assert_eq!((0..px).flat_map(|y| (0..px).map(move |x| alpha(x, y))).max(), Some(255), "never full at {px}px");
+            for i in 0..px {
+                for (x, y) in [(i, 0), (i, px - 1), (0, i), (px - 1, i)] {
+                    assert_eq!(alpha(x, y), 0, "ink on the border at {px}px ({x},{y})");
+                }
+            }
+            let at = |ux: f32, uy: f32| alpha((ux / 24.0 * px as f32) as i32, (uy / 24.0 * px as f32) as i32);
+            assert!(at(11.5, 12.0) > 127, "the curves cross at the centre ({px}px)");
+            assert_eq!(at(11.5, 3.0), 0, "nothing above the crossing ({px}px)");
+            assert_eq!(at(11.5, 21.0), 0, "nothing below it ({px}px)");
         }
     }
 
