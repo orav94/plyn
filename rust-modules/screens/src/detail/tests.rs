@@ -157,6 +157,7 @@ fn bare(_guard: &plx_base::testlock::Serial, sid: ServerId, rk: &str) -> DetailS
 pub(super) fn bare_held(sid: ServerId, rk: &str) -> DetailScreen {
     let mut screen = DetailScreen {
         caption_policy: crate::registry::captions::policy(),
+        spoilers: plx_ui::spoiler::Guard::Off,
         delete_allowed: false,
         entry: EntryId(7),
         sid,
@@ -919,8 +920,8 @@ fn apply_metadata_effects(effects: &[plx_machine::machine::Stamped<TestHost>]) {
 fn the_episode_text_highlight_fits_the_block_the_flow_already_reserves() {
     let d = detail(ServerId::UNSET, "show");
     for (i, ep) in d.episodes.iter_loaded() {
-        let r = episodes::meta_rect(ep, i, 0.0, 0.0, &plx_ui::fixture::FixtureMeasure);
-        assert!(r.y + r.h <= episodes::block_h(&d, &plx_ui::fixture::FixtureMeasure) + theme::space::SM);
+        let r = episodes::meta_rect(ep, i, 0.0, 0.0, Default::default(), &plx_ui::fixture::FixtureMeasure);
+        assert!(r.y + r.h <= episodes::block_h(&d, Default::default(), &plx_ui::fixture::FixtureMeasure) + theme::space::SM);
     }
 }
 
@@ -4767,7 +4768,7 @@ fn a_hole_in_view_draws_a_skeleton_and_fills_on_landing_without_moving_the_focus
         let (_, frame) = plx_ui::placeholder::capture_declared(|| {
             let meta = test_store().view();
             let d = screen.detail(meta).unwrap();
-            episodes::draw(plx_ui::Painter::root(), d, 0.0, screen.episode_scroll.pos, None, |_| 1.0, |_| 1.0, |_| false, |_| Default::default(), &measure, meta);
+            episodes::draw(plx_ui::Painter::root(), d, 0.0, screen.episode_scroll.pos, None, |_| 1.0, |_| 1.0, |_| false, |_| Default::default(), Default::default(), &measure, meta);
         });
         frame.of(plx_ui::placeholder::Reason::CardSkeleton)
     };

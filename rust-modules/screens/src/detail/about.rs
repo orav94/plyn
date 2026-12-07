@@ -189,8 +189,8 @@ impl Rows {
         self.dirty = true;
     }
 
-    pub fn card_rect(&self, d: &Detail, top: f32, measure: &dyn Measure) -> Rect {
-        let h = synopsis(&d.summary, measure).measure_h(SYNOPSIS_W).max(30.0);
+    pub fn card_rect(&self, d: &Detail, guard: plx_ui::spoiler::Guard, top: f32, measure: &dyn Measure) -> Rect {
+        let h = synopsis(super::page_summary(d, guard), measure).measure_h(SYNOPSIS_W).max(30.0);
         Rect::new(
             plx_ui::consts::MARGIN_X,
             top + CARD_Y,
@@ -244,6 +244,7 @@ impl Rows {
         &self,
         p: Painter,
         d: &Detail,
+        guard: plx_ui::spoiler::Guard,
         top: f32,
         tracks: bool,
         card_lift: &TextLift,
@@ -260,7 +261,7 @@ impl Rows {
             0,
             1,
         );
-        let card = self.card_rect(d, top, measure);
+        let card = self.card_rect(d, guard, top, measure);
         // The card's content grows with its plate inside `draw_focused`'s closure only; the
         // columns drawn after it use the caller's own `p` and cannot inherit the lift.
         draw_focused(p, card, LIFT_RADIUS, card_lift, CENTRE, |p| {
@@ -289,7 +290,7 @@ impl Rows {
                     }),
                 );
             }
-            let syn = synopsis(&d.summary, measure);
+            let syn = synopsis(super::page_summary(d, guard), measure);
             syn.draw(p, Rect::new(ix, card.y + CARD_PAD + 100.0, SYNOPSIS_W, 0.0));
             // The MORE the synopsis dissolves into: bottom-right, or bottom-LEFT for an Arabic or
             // Hebrew synopsis, which is drawn right-aligned and dissolves at its left end.
@@ -636,7 +637,7 @@ mod tests {
 
     fn census(rows: &Rows, d: &Detail, card: &TextLift, lang: &TextLift) -> Vec<(u64, Rect)> {
         let measure = plx_ui::fixture::FixtureMeasure;
-        plx_ui::draw_census::capture(|| rows.draw(Painter::recording(), d, 0.0, true, card, lang, &measure))
+        plx_ui::draw_census::capture(|| rows.draw(Painter::recording(), d, Default::default(), 0.0, true, card, lang, &measure))
     }
 
     /// A focused About card grows its own content and nothing else: the Information column, drawn
@@ -722,7 +723,7 @@ mod tests {
         let d = Detail::default();
         let draw = |rows: &Rows| {
             plx_ui::draw_census::capture_runs(|| {
-                rows.draw(Painter::recording(), &d, 0.0, false, &TextLift::new(), &TextLift::new(), &measure)
+                rows.draw(Painter::recording(), &d, Default::default(), 0.0, false, &TextLift::new(), &TextLift::new(), &measure)
             })
         };
         let y_of = |runs: &[plx_ui::draw_census::Run], text: &str| {
@@ -764,7 +765,7 @@ mod tests {
         let mut rows = Rows::new();
         rows.access = vec![(plx_os::i18n::msg::widgets_badge_cc(), plx_os::i18n::msg::browse_detail_closed_captions())];
         let runs = plx_ui::draw_census::capture_runs(|| {
-            rows.draw(Painter::recording(), &d, 0.0, false, &TextLift::new(), &TextLift::new(), &measure)
+            rows.draw(Painter::recording(), &d, Default::default(), 0.0, false, &TextLift::new(), &TextLift::new(), &measure)
         });
         let y_of = |text: &str| runs.iter().find(|r| r.text == text).map(|r| r.at.y).unwrap_or_else(|| panic!("{text} not drawn"));
         let head = y_of(plx_os::i18n::msg::browse_detail_accessibility());
@@ -798,9 +799,9 @@ mod tests {
         ] {
             let mut d = Detail::default();
             d.summary = summary.into();
-            let card = rows.card_rect(&d, 0.0, &measure);
+            let card = rows.card_rect(&d, Default::default(), 0.0, &measure);
             let runs = plx_ui::draw_census::capture_runs(|| {
-                rows.draw(Painter::recording(), &d, 0.0, false, &TextLift::new(), &TextLift::new(), &measure)
+                rows.draw(Painter::recording(), &d, Default::default(), 0.0, false, &TextLift::new(), &TextLift::new(), &measure)
             });
             let mark = runs.iter().find(|r| r.text == more).expect("the card's MORE");
             let want = if rtl { (0, card.x + CARD_PAD) } else { (2, card.x + card.w - CARD_PAD) };
@@ -826,9 +827,9 @@ mod tests {
             d.title = title.into();
             d.genres = genres.iter().map(|g| g.to_string()).collect();
             d.summary = "A summary.".into();
-            let card = rows.card_rect(&d, 0.0, &measure);
+            let card = rows.card_rect(&d, Default::default(), 0.0, &measure);
             let runs = plx_ui::draw_census::capture_runs(|| {
-                rows.draw(Painter::recording(), &d, 0.0, false, &TextLift::new(), &TextLift::new(), &measure)
+                rows.draw(Painter::recording(), &d, Default::default(), 0.0, false, &TextLift::new(), &TextLift::new(), &measure)
             });
             let at = |text: &str| {
                 let r = runs.iter().find(|r| r.text == text).unwrap_or_else(|| panic!("{text:?} not drawn: {runs:?}"));

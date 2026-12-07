@@ -228,6 +228,28 @@ pub fn poster(facts: Option<TileFacts<'_>>, guard: Guard) -> Art<'_> {
     Art::Poster(facts.map(|m| TileFacts { spoilers: guard, ..m }))
 }
 
+/// **A loaded item's own synopsis under the viewer's Hide spoilers `guard`**: an EPISODE's page holds it
+/// back while the episode is unwatched (`Guard::summary`); a movie's, a show's or a season's never is.
+/// The one reading for every surface that shows a loaded item's synopsis: the Detail hero and its
+/// About card, and the About sheet opened over them.
+pub fn page_summary(d: &plx_data::metadata::Detail, guard: Guard) -> &str {
+    if d.kind == "episode" { guard.summary(TileKind::Episode, episode_page_mark(d), &d.summary) } else { &d.summary }
+}
+
+/// The watch state of an episode's own page: the Detail hero's rule for a leaf (`detail::hero::hero_mark`,
+/// whose watch discs read it; `detail`'s tests hold the two equal): in progress while it has a resume
+/// point the data layer counts (`metadata::resume_ns`), else watched, else never started.
+pub fn episode_page_mark(d: &plx_data::metadata::Detail) -> plx_ui::widgets::PosterMark {
+    use plx_ui::widgets::PosterMark;
+    if plx_data::metadata::resume_ns(d.resume_ms, d.dur_ms) > 0 {
+        PosterMark::InProgress
+    } else if d.watched {
+        PosterMark::Watched
+    } else {
+        PosterMark::None
+    }
+}
+
 /// Whether `thumb` is the server's generated composite of a collection
 /// (`/library/collections/{rk}/composite/{stamp}`), the thumb the poster store bakes into our fan
 /// and whose collection name the card then sets live. A custom poster, or no art at all, is not.

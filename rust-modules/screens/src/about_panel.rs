@@ -463,7 +463,8 @@ impl AboutPanelScreen {
         match self.source {
             AboutSource::Detail => {
                 let d = H::metadata(cx).current()?;
-                Some((d.summary.as_str(), d.tagline.as_str()))
+                let guard = crate::registry::tile_facts::spoiler_guard(H::screen_inputs(cx));
+                Some((crate::registry::tile_facts::page_summary(d, guard), d.tagline.as_str()))
             }
             AboutSource::Collection => {
                 let c = H::collection(cx).current()?;
@@ -639,7 +640,9 @@ impl<H: crate::registry::AppLike + crate::registry::MetadataLike + crate::regist
         let (summary, tagline) = match self.source {
             AboutSource::Detail => {
                 let Some(d) = meta.current() else { return };
-                (d.summary.as_str(), d.tagline.as_str())
+                // An unwatched episode's synopsis is held back here too (`tile_facts::page_summary`).
+                let guard = crate::registry::tile_facts::spoiler_guard(H::screen_inputs(f.cx));
+                (crate::registry::tile_facts::page_summary(d, guard), d.tagline.as_str())
             }
             AboutSource::Collection => {
                 let Some(c) = H::collection(f.cx).current() else { return };

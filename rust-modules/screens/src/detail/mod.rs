@@ -177,6 +177,9 @@ const EP_RETRY_MS: u32 = 1000;
 pub struct DetailScreen {
     /// Derived frame input, shared by shelf captions and live/target section geometry.
     caption_policy: plx_ui::caption_policy::CaptionPolicy,
+    /// Derived frame input: the viewer's Hide spoilers setting, which the episode strip's stills and
+    /// synopses, an episode's own page and a show's next-episode blurb are drawn under.
+    spoilers: plx_ui::spoiler::Guard,
     /// Derived frame input: the captured profile and server allow deletion.
     delete_allowed: bool,
     entry: EntryId,
@@ -479,22 +482,30 @@ struct LayoutStamp {
 }
 
 impl LayoutStamp {
-    fn of(d: &Detail) -> Self {
+    fn of(d: &Detail, guard: plx_ui::spoiler::Guard) -> Self {
         use std::hash::{Hash, Hasher};
         let hero = d.resume_episode();
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        // What the measured text IS depends on the Hide spoilers guard and, while it replaces
+        // synopses, on each episode's watch state (a mark flips its text in place). Folded in only
+        // while it can change a word, so an `Off` page's stamp is what it always was.
+        guard.hash(&mut hasher);
+        let text_held = guard == plx_ui::spoiler::Guard::BlurAndText;
         let paged = d.episodes.len() > plx_data::metadata::EPISODE_PAGE;
         if !paged {
             for (_, e) in d.episodes.iter_loaded() {
                 e.title.hash(&mut hasher);
                 e.summary.hash(&mut hasher);
                 e.aired.hash(&mut hasher);
+                if text_held { (episodes::watch_state(e) as u8).hash(&mut hasher); }
             }
         }
         d.summary.hash(&mut hasher);
+        if text_held { (d.kind.as_str(), d.watched, d.resume_ms, d.dur_ms).hash(&mut hasher); }
         if let Some(e) = hero {
             e.title.hash(&mut hasher);
             e.summary.hash(&mut hasher);
+            if text_held { (episodes::watch_state(e) as u8).hash(&mut hasher); }
         }
         let content_hash = hasher.finish();
         #[cfg(test)]
@@ -566,6 +577,7 @@ impl DetailScreen {
         }
         Self {
             caption_policy: crate::registry::caption_policy_of(plx_plex::plex::session::UnderPosters::DEFAULT),
+            spoilers: plx_ui::spoiler::Guard::Off,
             delete_allowed: false,
             entry,
             sid,
@@ -991,6 +1003,7 @@ impl DetailScreen {
                 self.episode_cells.scale(i),
                 focus.map_or(1.0, |k| f.press.dip_of(&k)),
                 &self.episode_lift(i),
+                self.spoilers,
                 f.measure,
                 meta,
             ),
@@ -1075,7 +1088,7 @@ impl DetailScreen {
         d: Option<&Detail>,
         measure: &dyn plx_machine::machine::Measure,
     ) -> plx_ui::detail_layout::HeroChain {
-        let (lead, synopsis) = hero_blurb(d, self.selected());
+        let (lead, synopsis) = hero_blurb(d, self.selected(), self.spoilers);
         let synopsis_h = plx_ui::hero_synopsis(&synopsis, &lead)
             .with_measure(measure)
             .measure_h(plx_ui::detail_layout::HERO_TEXT_W);
@@ -1105,7 +1118,7 @@ impl DetailScreen {
                 return c;
             }
         }
-        let stamp = LayoutStamp::of(d);
+        let stamp = LayoutStamp::of(d, self.spoilers);
         if let Some(c) = self.layout.get() {
             if c.stamp == stamp {
                 return c;
@@ -1124,11 +1137,12 @@ impl DetailScreen {
     fn section_block_h(
         section: i32,
         d: &Detail,
+        guard: plx_ui::spoiler::Guard,
         measure: &dyn plx_machine::machine::Measure,
     ) -> f32 {
         match section {
             1 => season::ROW_H,
-            2 => episodes::block_h(d, measure),
+            2 => episodes::block_h(d, guard, measure),
             3 => related::block_h(0.0),
             7 => collection::block_h(0.0),
             4 => cast::block_h(),
@@ -1199,7 +1213,7 @@ impl DetailScreen {
                 top[si] = y;
                 seen |= 1 << si;
             }
-            let h = Self::section_block_h(sec, d, measure);
+            let h = Self::section_block_h(sec, d, self.spoilers, measure);
             if si < section::SLOTS {
                 block[si] = h;
             }
@@ -1332,7 +1346,7 @@ impl DetailScreen {
         if (1..section::SLOTS).contains(&si) && c.seen & (1 << si) != 0 {
             return c.block[si] + self.band_open(section);
         }
-        Self::section_block_h(section, d, measure) + self.band_open(section)
+        Self::section_block_h(section, d, self.spoilers, measure) + self.band_open(section)
     }
 
     fn locate(&self, elem: u32, meta: plx_data::metadata::MetadataView<'_>) -> Option<Located> {
@@ -1885,7 +1899,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
                 let base = match row {
                     episodes::Row::Still => episodes::still_rect(i, top, self.episode_scroll.pos),
                     episodes::Row::Text => {
-                        episodes::meta_rect(d.episodes.get(i)?, i, top, self.episode_scroll.pos, measure)
+                        episodes::meta_rect(d.episodes.get(i)?, i, top, self.episode_scroll.pos, self.spoilers, measure)
                     }
                 };
                 let drawn = if row == episodes::Row::Still {
@@ -1940,7 +1954,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
                 let d = d?;
                 let top = self.section_top_at(5, d, measure, at) - vertical;
                 let base = if i == 0 {
-                    self.about_rows.card_rect(d, top, measure)
+                    self.about_rows.card_rect(d, self.spoilers, top, measure)
                 } else {
                     self.about_rows.languages_rect(top, measure)
                 };
@@ -2361,7 +2375,8 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Machine<H> for
         let captions_changed = crate::registry::moved(&mut self.caption_policy, crate::registry::captions::policy_for(inputs));
         let deletion_changed = crate::registry::moved(&mut self.delete_allowed,
             inputs.deletable.iter().any(|(sid, _)| *sid == self.sid));
-        if captions_changed || deletion_changed {
+        let spoilers_changed = crate::registry::moved(&mut self.spoilers, crate::registry::tile_facts::spoiler_guard(inputs));
+        if captions_changed || deletion_changed || spoilers_changed {
             fx.invalidate(Provenance::Nav);
         }
         let policy = Some(self.caption_policy);
@@ -2986,6 +3001,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Screen<H> for 
                                 .and_then(|local| self.engine_key(local))
                                 .is_some_and(|elem| f.leaves_out(self.entry, elem)),
                             |i| self.episode_lift(i),
+                            self.spoilers,
                             f.measure,
                             meta,
                         );
@@ -3053,6 +3069,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Screen<H> for 
                     5 => self.about_rows.draw(
                         below_hero,
                         d,
+                        self.spoilers,
                         top,
                         self.tracks_available(meta),
                         &self.about_card_lift,
@@ -3164,13 +3181,18 @@ impl DetailScreen {
 
     fn art_identity<'a>(&'a self, d: Option<&'a Detail>) -> (ServerId, &'a str) {
         if let Some(d) = d {
+            // An unwatched episode's still never stands behind the page while Hide spoilers holds it
+            // back: the show's own background does (the same rule as the strip's, `Guard::hides_art`).
+            let guard = self.spoilers;
+            let episode = plx_ui::tile::TileKind::Episode;
             let path = if d.is_show {
                 d.resume_episode()
+                    .filter(|ep| !guard.hides_art(episode, episodes::watch_state(ep)))
                     .map(|ep| ep.thumb.as_str())
                     .filter(|path| !path.is_empty())
                     .unwrap_or(&d.art)
             } else if d.kind == "episode" {
-                if d.thumb.is_empty() {
+                if d.thumb.is_empty() || guard.hides_art(episode, crate::registry::tile_facts::episode_page_mark(d)) {
                     &d.art
                 } else {
                     &d.thumb
@@ -3264,7 +3286,7 @@ impl DetailScreen {
         let compact_band = plx_ui::hero_logo::band_h(LogoRung::Compact);
         HeroLogo::new(sid.raw(), logo, title, spot.rung).draw(p.alpha(spot.alpha), spot.band, cx.measure);
 
-        let (lead, synopsis) = hero_blurb(d, self.selected());
+        let (lead, synopsis) = hero_blurb(d, self.selected(), self.spoilers);
         let synopsis_view = plx_ui::hero_synopsis(&synopsis, &lead).with_measure(measure);
         let chain = self.hero_chain(measure, meta);
         // Two gates, and the difference is the whole behaviour. `prose` recedes the moment a
@@ -3759,22 +3781,35 @@ mod may_sample_control_ground_tests {
     }
 }
 
+/// The page's own synopsis under the viewer's Hide spoilers `guard` (`tile_facts::page_summary`, the one
+/// reading the About sheet shares): the hero and the About card read it.
+pub(crate) fn page_summary(d: &Detail, guard: plx_ui::spoiler::Guard) -> &str {
+    crate::registry::tile_facts::page_summary(d, guard)
+}
+
 fn hero_blurb<'a>(
     d: Option<&'a Detail>,
     row: Option<&'a plx_data::pms::PmsMovie>,
+    guard: plx_ui::spoiler::Guard,
 ) -> (String, String) {
     if let Some(d) = d {
         if d.is_show {
             if let Some(ep) = d.resume_episode() {
+                // A started show's hero speaks of its next episode, which is unwatched more often than
+                // not: its synopsis is the episode's, held back by the same rule as the strip's.
                 let lead = plx_appkit::hero_layout::episode_lead(ep.season, ep.index, &ep.title);
-                return (lead, ep.summary.clone());
+                return (lead, episodes::summary_of(ep, guard).to_owned());
             }
         }
-        return (String::new(), d.summary.clone());
+        return (String::new(), page_summary(d, guard).to_owned());
     }
+    // Before the item lands the hero reads the row it was opened from (an episode row, from a shelf).
     (
         String::new(),
-        row.map(|m| m.summary.clone()).unwrap_or_default(),
+        row.map(|m| {
+            let facts = crate::registry::tile_facts::of(m);
+            guard.summary(facts.kind, plx_ui::widgets::poster_mark(&facts), &m.summary).to_owned()
+        }).unwrap_or_default(),
     )
 }
 
