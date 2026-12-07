@@ -6,7 +6,7 @@
   "under_posters.title_detail": "Mostra cada títol sota el seu pòster.",
   "under_posters.none": "Res",
   "under_posters.reset": "Restableix",
-  "under_posters.reset_detail": "Torna Títol, Detalls de pel·lícules, Detalls de sèries i Valor d'ordenació als valors per defecte.",
+  "under_posters.reset_detail": "Torna tots els ajustos d'aquesta pàgina als valors per defecte.",
   "under_posters.sample_title": "Pel·lícula",
   "under_posters.sample_genre": "Drama",
   "under_posters.sort_value": "Valor d'ordenació",

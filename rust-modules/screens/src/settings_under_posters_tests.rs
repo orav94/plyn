@@ -18,8 +18,8 @@ fn up(title: bool, details: &[DetailPart], show_details: &[DetailPart]) -> Under
     UnderPosters { title, details: parts(details), show_details: parts(show_details), sort_value: false, count_badge: false }
 }
 
-/// Every set of up to four of the parts a kind offers (what the picker can produce): 57 for a
-/// movie, 31 for a show.
+/// Every set of up to four of the parts a kind offers (what the picker can produce): 57 for each
+/// kind, as each offers six parts.
 fn subsets(offered: &[DetailPart]) -> Vec<DetailParts> {
     (0u32..(1 << offered.len()))
         .map(|m| parts(&offered.iter().enumerate().filter(|(i, _)| m >> i & 1 == 1).map(|(_, p)| *p).collect::<Vec<_>>()))
@@ -27,17 +27,18 @@ fn subsets(offered: &[DetailPart]) -> Vec<DetailParts> {
         .collect()
 }
 
-/// **Every value the page can show**: both title states over EVERY set of up to four parts of each
-/// kind. A row's text depends on its own kind's set alone (the root row on the movie's, each details
-/// row on its own, a picker on its kind's), so the movie and show sets are walked side by side, the
-/// shorter list wrapping, rather than as a 57 x 31 product: every set of both kinds appears in
-/// every title state, and no combination of a row's own set is skipped.
+/// **Every value the page can show**: both title states and both count badge states over EVERY set
+/// of up to four parts of each kind. A row's text depends on its own kind's set alone (the root row
+/// on the movie's, each details row on its own, a picker on its kind's), so the movie and show sets
+/// are walked side by side, the shorter list wrapping, rather than as a 57 x 57 product: every set
+/// of both kinds appears in every title and badge state, and no combination of a row's own set is
+/// skipped.
 fn every_value() -> Vec<UnderPosters> {
     let (movies, shows) = (subsets(PosterKind::Movie.offered()), subsets(PosterKind::Show.offered()));
     let mut all = Vec::new();
-    for title in [false, true] {
+    for (title, count_badge) in [(false, false), (true, false), (false, true), (true, true)] {
         for i in 0..movies.len().max(shows.len()) {
-            all.push(UnderPosters { title, details: movies[i % movies.len()], show_details: shows[i % shows.len()], sort_value: false, count_badge: false });
+            all.push(UnderPosters { title, details: movies[i % movies.len()], show_details: shows[i % shows.len()], sort_value: false, count_badge });
         }
     }
     all
@@ -161,8 +162,9 @@ fn each_page_row_states_the_designs_sentence() {
     assert_eq!(said(UpId::Title), "Shows each title under its poster.");
     assert_eq!(said(UpId::MovieDetails), "Choose what appears under movie posters.");
     assert_eq!(said(UpId::ShowDetails), "Choose what appears under TV show posters.");
+    assert_eq!(said(UpId::CountBadge), "Shows on TV show and season posters how many episodes are left to watch.");
     assert_eq!(said(UpId::SortValue), "Replaces the details line while a library is sorted.");
-    assert_eq!(said(UpId::Reset), "Puts Title, Movie details, TV show details and Sort value back to their defaults.");
+    assert_eq!(said(UpId::Reset), "Puts every setting on this page back to its default.");
 }
 
 #[test]
@@ -279,7 +281,7 @@ fn the_movie_picker_lists_six_parts_each_with_its_sample_and_checks_the_current(
 }
 
 #[test]
-fn the_show_picker_lists_five_parts_with_seasons_and_no_length_or_video_quality() {
+fn the_show_picker_lists_six_parts_with_seasons_and_unwatched_and_no_length_or_video_quality() {
     let _guard = plx_base::testlock::serial();
     let _en = language_on_this_thread_for_test(plx_os::i18n::Preference::En);
     let _live = Live::set(UnderPosters::DEFAULT);
@@ -785,9 +787,10 @@ fn every_row_states_its_own_sentence_and_the_page_its_own() {
     assert_eq!(sentence_for(Some(&UpId::MovieDetails)), msg::under_posters_movie_details_detail());
     assert_eq!(sentence_for(Some(&UpId::ShowDetails)), msg::under_posters_show_details_detail());
     assert_eq!(sentence_for(Some(&UpId::SortValue)), msg::under_posters_sort_value_detail());
+    assert_eq!(sentence_for(Some(&UpId::CountBadge)), msg::under_posters_count_badge_detail());
     assert_eq!(sentence_for(Some(&UpId::Reset)), msg::under_posters_reset_detail());
     assert_eq!(sentence_for(None), msg::under_posters_copy(), "no focused row, the page's sentence");
-    let all = [UpId::Title, UpId::MovieDetails, UpId::ShowDetails, UpId::SortValue, UpId::Reset];
+    let all = [UpId::Title, UpId::MovieDetails, UpId::ShowDetails, UpId::SortValue, UpId::CountBadge, UpId::Reset];
     let mut sentences: Vec<&str> = all.iter().map(|id| sentence_for(Some(id))).collect();
     assert!(sentences.iter().all(|s| !s.is_empty()));
     sentences.sort_unstable();
@@ -849,7 +852,7 @@ fn every_under_posters_string_fits_in_every_language() {
             out.extend(root.table.app_fit_failures(layout.sectioned_table().w, &format!("{tag} settings root {value:?}")));
         }
         // each sentence ends above the picture slot, in at most the lines the column gives it
-        let mut sentences: Vec<(String, &str, String)> = [UpId::Title, UpId::MovieDetails, UpId::ShowDetails, UpId::SortValue, UpId::Reset]
+        let mut sentences: Vec<(String, &str, String)> = [UpId::Title, UpId::MovieDetails, UpId::ShowDetails, UpId::SortValue, UpId::CountBadge, UpId::Reset]
             .iter().map(|id| (format!("{id:?}"), plx_os::i18n::msg::under_posters_title(), sentence_for(Some(id)).to_string())).collect();
         sentences.push(("page".into(), plx_os::i18n::msg::under_posters_title(), plx_os::i18n::msg::under_posters_copy().to_string()));
         let two = DetailParts::MOVIE_DEFAULT;
@@ -1374,9 +1377,9 @@ fn the_preview_draws_every_selected_example_inside_its_caption_column() {
 /// page share a name.
 #[test]
 fn the_pages_rows_name_themselves_with_distinct_ids() {
-    let mut page: Vec<&str> = [UpId::Title, UpId::MovieDetails, UpId::ShowDetails, UpId::SortValue, UpId::Reset]
+    let mut page: Vec<&str> = [UpId::Title, UpId::MovieDetails, UpId::ShowDetails, UpId::SortValue, UpId::CountBadge, UpId::Reset]
         .iter().map(|id| id.a11y().expect("a row names itself")).collect();
-    let mut picker: Vec<&str> = [P::Year, P::Length, P::Seasons, P::Genre, P::VideoQuality, P::AgeRating, P::Score]
+    let mut picker: Vec<&str> = [P::Year, P::Length, P::Seasons, P::Unwatched, P::Genre, P::VideoQuality, P::AgeRating, P::Score]
         .into_iter().map(|part| PartId(part).a11y().expect("a part names itself")).collect();
     for set in [&mut page, &mut picker] {
         assert!(set.iter().all(|n| plx_ui::a11y::is_name(n)), "a name outside the id grammar: {set:?}");

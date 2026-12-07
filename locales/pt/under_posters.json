@@ -6,7 +6,7 @@
   "under_posters.title_detail": "Mostra cada título sob o seu cartaz.",
   "under_posters.none": "Nada",
   "under_posters.reset": "Repor predefinição",
-  "under_posters.reset_detail": "Repõe Título, Detalhes dos filmes, Detalhes das séries e Valor de ordenação nos valores predefinidos.",
+  "under_posters.reset_detail": "Repõe todas as definições desta página nos valores predefinidos.",
   "under_posters.sample_title": "Filme",
   "under_posters.sample_genre": "Drama",
   "under_posters.sort_value": "Valor de ordenação",

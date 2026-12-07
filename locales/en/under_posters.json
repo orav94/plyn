@@ -28,8 +28,8 @@
     "description": "Button on the Under posters page that restores the default (no title, year and length, sort value on)."
   },
   "under_posters.reset_detail": {
-    "value": "Puts Title, Movie details, TV show details and Sort value back to their defaults.",
-    "description": "Detail line under Reset to default on the Under posters page: what the default shows (year and length, sort value on, no title)."
+    "value": "Puts every setting on this page back to its default.",
+    "description": "Detail line under Reset to default on the Under posters page: Reset restores every setting on the page (Title, Movie details, TV show details, Sort value, Unwatched count badge) to its default. One short sentence."
   },
   "under_posters.sample_title": {
     "value": "Movie",

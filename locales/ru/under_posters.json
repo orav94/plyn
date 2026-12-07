@@ -6,7 +6,7 @@
   "under_posters.title_detail": "Показывает название под каждым постером.",
   "under_posters.none": "Ничего",
   "under_posters.reset": "Сбросить настройки",
-  "under_posters.reset_detail": "Возвращает Название, Данные о фильмах, Данные о сериалах и Значение сортировки к значениям по умолчанию.",
+  "under_posters.reset_detail": "Возвращает все настройки на этой странице к значениям по умолчанию.",
   "under_posters.sample_title": "Фильм",
   "under_posters.sample_genre": "Драма",
   "under_posters.sort_value": "Значение сортировки",

@@ -6,7 +6,7 @@
   "under_posters.title_detail": "Prikazuje naslov ispod svakog postera.",
   "under_posters.none": "Ništa",
   "under_posters.reset": "Vrati zadane postavke",
-  "under_posters.reset_detail": "Vraća prikaz naslova, pojedinosti filma, pojedinosti serije i način sortiranja na zadane postavke.",
+  "under_posters.reset_detail": "Vraća sve postavke na ovoj stranici na zadane vrijednosti.",
   "under_posters.sample_title": "Film",
   "under_posters.sample_genre": "Drama",
   "under_posters.sort_value": "Način sortiranja",

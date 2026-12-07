@@ -6,7 +6,7 @@
   "under_posters.title_detail": "Muestra cada título bajo su cartel.",
   "under_posters.none": "Nada",
   "under_posters.reset": "Restablecer",
-  "under_posters.reset_detail": "Devuelve Título, Detalles de películas, Detalles de series y Valor de orden a sus valores predeterminados.",
+  "under_posters.reset_detail": "Devuelve todos los ajustes de esta página a sus valores predeterminados.",
   "under_posters.sample_title": "Película",
   "under_posters.sample_genre": "Drama",
   "under_posters.sort_value": "Valor de orden",

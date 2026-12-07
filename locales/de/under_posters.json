@@ -6,7 +6,7 @@
   "under_posters.title_detail": "Zeigt jeden Titel unter seinem Poster.",
   "under_posters.none": "Nichts",
   "under_posters.reset": "Zurücksetzen",
-  "under_posters.reset_detail": "Setzt Titel, Filmdetails, Serien-Details und Sortierwert auf ihre Standardwerte zurück.",
+  "under_posters.reset_detail": "Setzt alle Einstellungen auf dieser Seite auf ihre Standardwerte zurück.",
   "under_posters.sample_title": "Film",
   "under_posters.sample_genre": "Drama",
   "under_posters.sort_value": "Sortierwert",

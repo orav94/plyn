@@ -277,7 +277,7 @@ struct UpState {
 
 impl LogicalState for UpState {
     fn write(&self, w: &mut Canon) {
-        w.u32(self.sel.0).u32(u32::from(self.value.pack())).bool(self.busy);
+        w.u32(self.sel.0).u32(self.value.pack()).bool(self.busy);
     }
     fn probe(&self, out: &mut String) {
         out.push_str(&format!(
@@ -793,7 +793,7 @@ impl DetailsState {
 
 impl LogicalState for DetailsState {
     fn write(&self, w: &mut Canon) {
-        w.u8(self.kind as u8).u32(self.sel.0).u32(u32::from(self.value.pack())).bool(self.busy);
+        w.u8(self.kind as u8).u32(self.sel.0).u32(self.value.pack()).bool(self.busy);
     }
     fn probe(&self, out: &mut String) {
         out.push_str(&format!(
