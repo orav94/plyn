@@ -1867,7 +1867,8 @@ pub struct Detail {
     /// nothing on deck (never started, or finished), and on any server that omitted the hub.
     pub on_deck: Option<Episode>,
     /// SHOWS: the selected season's POSITION in `seasons` (`episodes` holds its episodes). The
-    /// fetch opens a show on its `on_deck` episode's season, else the first; a re-read of the page
+    /// fetch opens a show on its `on_deck` episode's season, else the first numbered season (never
+    /// Specials while a numbered one is listed); a re-read of the page
     /// already loaded keeps the season selected on it ([`initial_season`]). A tab switch moves it
     /// ([`load_season`]).
     pub cur_season: usize,
@@ -4273,10 +4274,16 @@ fn load_show_seasons(client: &'static plx_plex::plex::Client, rk: &str, d: &mut 
 
 /// Which season (a POSITION in `seasons`) a freshly read show opens on: the season whose number
 /// `prefer` names, else the season of the server's on-deck episode (where the viewer left off),
-/// else the first. Matched by `Season::index`, the season NUMBER — never by list position: the
-/// list can start at a Specials season 0 or skip a number. A number the list does not hold falls
-/// through to the next rule, so a stale preference or an on-deck from a season the server no
-/// longer lists degrades to the first season, as a show with no on-deck always did.
+/// else the first NUMBERED season (1 or higher), else the first in the list. Matched by
+/// `Season::index`, the season NUMBER — never by list position: the list can start at a Specials
+/// season 0 or skip a number. A number the list does not hold falls through to the next rule, so a
+/// stale preference or an on-deck from a season the server no longer lists degrades to the
+/// fallback, as a show with no on-deck always did.
+///
+/// The fallback skips Specials: PMS lists season 0 first, and a show nobody has started (most anime
+/// with OVAs) would otherwise open on it, and its Play ([`Detail::play_episode`], the displayed
+/// season's first episode) would start a special instead of S1E1. The Specials tab is still listed;
+/// a show of specials alone, a preference for it and an on-deck special still open it.
 ///
 /// `prefer` is the season the viewer has selected on THIS show's page when the read is a refresh
 /// of it (see [`selected_season_number`]); it outranks the on-deck so a re-read — a watched toggle,
@@ -4286,6 +4293,7 @@ fn initial_season(seasons: &[Season], on_deck: Option<&Episode>, prefer: Option<
     prefer
         .and_then(position_of)
         .or_else(|| on_deck.and_then(|e| position_of(e.season)))
+        .or_else(|| seasons.iter().position(|s| s.index >= 1))
         .unwrap_or(0)
 }
 

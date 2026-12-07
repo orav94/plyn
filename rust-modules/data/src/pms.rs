@@ -2922,6 +2922,11 @@ struct Src {
     /// back-off after a failed one.
     quiet_after: f32,
     quiet_fails: u32,
+    /// Whole reads of this source launched so far (wrapping), prompted or quiet, whoever asked for
+    /// one: the foreground's, a cover's, the notification feed's, a Home left on screen. A row's
+    /// page read is not one. [`home_sources`] reports it, so the app can restart its count of the
+    /// time this source has gone unread when it moves (`app/reread.rs`, a Home left on screen).
+    whole_reads: u32,
 }
 
 /// What the process knows of one source's Continue Watching deck.
@@ -2937,6 +2942,30 @@ enum DeckRead {
 
 /// The least spacing between two quiet reads of one source; asks inside it coalesce into one.
 pub(crate) const QUIET_SPACING_S: f32 = 5.0;
+
+/// One source as a Home left on screen sees it ([`home_sources`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HomeSource {
+    pub sid: ServerId,
+    /// [`Src::whole_reads`]: moves each time a whole read of this source is launched.
+    pub whole_reads: u32,
+    /// Ready, with no read in flight, deferred, paged or owed: one asked now has nothing to wait
+    /// behind on this source.
+    pub idle: bool,
+}
+
+/// Every source, with its count of whole reads and whether it is idle. What `app/reread.rs` counts
+/// a Home left on screen's staleness against; the count itself is the app's (on the frame's own
+/// `Tick`), not this store's.
+pub fn home_sources(state: &PmsState) -> Vec<HomeSource> {
+    state.srcs.iter()
+        .map(|s| HomeSource {
+            sid: s.sid,
+            whole_reads: s.whole_reads,
+            idle: s.state == HubState::Ready && !s.fetching && !s.deferred && s.page.is_none() && !s.quiet_owed,
+        })
+        .collect()
+}
 
 impl Src {
     /// The request-state transition, independent of thread creation and network I/O. Mint only
@@ -2981,6 +3010,7 @@ impl Src {
         self.key = Some(key);
         self.fetching = true;
         self.stamp = self.ledger.stamp(); // this read already carries every edit published so far
+        if self.page.is_none() { self.whole_reads = self.whole_reads.wrapping_add(1); } // a whole read, not one row's window
         if self.page.is_none() && !self.quiet { self.state = HubState::Loading; }
         self.retry_s = 0.0;
         self.seq = request.seq;
@@ -3029,6 +3059,7 @@ impl Src {
             quiet_owed: false,
             quiet_after: 0.0,
             quiet_fails: 0,
+            whole_reads: 0,
         }
     }
 }

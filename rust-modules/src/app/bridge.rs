@@ -2887,6 +2887,12 @@ fn start_jobs(&mut self, jobs: Vec<plx_data::stores::StoreJob>) -> usize {
         self.stores.hubs.source_ids()
     }
 
+    /// Every Home source with its count of whole reads and whether it is idle: what a Home left on
+    /// screen counts its staleness against (`app/reread.rs`, `Reread::home_stale`).
+    pub(crate) fn hub_home_sources(&self) -> Vec<plx_data::pms::HomeSource> {
+        self.stores.hubs.home_sources()
+    }
+
     /// The rows the read-back has landed since the last call (`Stores::take_landed_views`).
     pub(crate) fn take_landed_views(&mut self) -> Vec<(plx_plex::plex::ServerId, String)> {
         self.stores.take_landed_views()

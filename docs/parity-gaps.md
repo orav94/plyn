@@ -108,6 +108,12 @@ still take focus, and LEFT/RIGHT still walks between them, so the control looks 
    press Play, and you restart season 1 episode 1. The Home hero pill fires the same path, and the
    label is the constant `c"Play"` with no episode context and no resume/restart distinction.
 
+   **Update 2026-12-07:** the episode half is fixed. A show page opens on the on-deck episode's
+   season and Play resumes that episode once the show is started (`Detail::play_episode`). A show
+   nobody has started opens on its first numbered season, not on a Specials season 0 that PMS lists
+   first (`metadata::initial_season`), so its Play starts S1E1 rather than the first special. This
+   update does not cover the label.
+
 5. **Mid-playback failure used to be a silent freeze.** It now enters a cause-aware full-screen Error
    read-out even after frames, and OK opens the shared quality ladder: selecting the current rung
    retries the same item/position/tracks, while another rung retries under that policy; BACK exits.
@@ -568,8 +574,27 @@ player, transport and tracks auditors, and is counted once in the themes above.
 
 - **Home hubs are not refreshed on foreground or a staleness timer** — `minor` / `small`
   Boot/profile activation, watched toggles and post-playback refresh now queue the same off-thread
-  per-source fetch, so none blocks SDL. The remaining parity gap is scheduling: returning to Home,
-  OS foreground, and elapsed staleness do not yet request a refresh.
+  per-source fetch, so none blocks SDL.
+  **Update 2026-12-07:** the foreground half is fixed. When the app comes back to the foreground,
+  `app/reread.rs` (`Reread::resume`) owes each Home source one quiet refetch
+  (`HubsCmd::RefetchSourceQuiet`). That holds whether Home is the visible page or is covered by
+  another page, and the covered case also has the cover-time rule. The refetch's answer lands under
+  `HubsCmd::Publish`'s no-jump rule. On an owned server, the notification feed also refetches Home
+  quietly when a session stops or the library changes. The lifecycle tests are
+  `a_visible_home_is_read_again_quietly_when_the_app_comes_back` and
+  `a_home_under_a_detail_is_read_again_when_the_app_comes_back` (`app/run.rs`).
+  **Fixed 2026-12-07 (decision 5), the staleness half:** this covers a Home left on screen with no
+  input, such as a TV left on. Each source that has gone `reread::HOME_STALE_MS` (15 minutes of
+  the frame's own `Tick`, counted by a `motion::Ramp`, no clock read) without a whole read is asked
+  one quiet refetch while Home is on top in the foreground (`app/reread.rs`,
+  `Reread::home_stale`). Any whole read of that source restarts the count, whoever asked for it:
+  the foreground, a cover, the viewer or the notification feed (the hubs store reports each
+  source's count of whole reads, `pms::home_sources`). So a source an owned server's feed already
+  refreshes costs nothing extra. A source with a read out or owed is not asked, and the time a
+  read is out does not count. Cost: one quiet `/hubs` request per source every ~15 min while Home
+  sits idle. The tests are `a_home_left_on_screen_is_read_again_once_per_stale_time`
+  (`app/run.rs`), `reread.rs`'s Home-left-on-screen tests and `pms_staged_tests.rs`'s
+  whole-read-count tests.
 
 - **Home shelf/item caps silently drop server content** — `minor` / `medium`
   **Fixed (issue #395):** Home's grid is a `Vec<CardRow>` sized to the published rows and the 16-shelf cap is gone, so every hub the server returns reaches Home; a shelf is published whole or not at all. The total-card ceiling was later removed: every hub keeps a descriptor and cards are held for a ring of rows, each a 24-card sliding window. The Library page's own 12-shelf cap went the same way (issue #412); see the per-section Recommended entry.
@@ -608,6 +633,11 @@ player, transport and tracks auditors, and is counted once in the themes above.
   *Verified:* CONFIRMED. ui/detail.rs:1154-1174 is the only scrobble call site in the UI and it reads metadata::current().rk (the show on a show page); plex/library.rs:90-97 documents 'On a show/season it marks every leaf watched'. on_ok's section-2 arm (ui/detail.rs:1208) is bare `play_episode_at(col)`; sections 3/4 fall to `_ => false`. No long-press: ui::press::is_long (ui/press.rs:144) has zero callers in the whole crate (grepped — the only other hits are the doc lines in ui/press.rs:5 and ui/CLAUDE.md:62). Effort correction: the ACTION is trivial (Client::scrobble/unscrobble take any rk and Episode.rk
 
 - **Play on a show starts S1E1, not the on-deck episode, and the button never says which episode it will play** — `major` / `medium`
+  **Update 2026-12-07:** the episode half is fixed. The page opens on the on-deck episode's season
+  and Play resumes that episode once the show is started (`Detail::play_episode`). An unstarted
+  show opens on its first numbered season, never on Specials while one is listed
+  (`metadata::initial_season`), so Play starts S1E1. The label is not covered by this update. The
+  text below is the audit as first written.
   The official client's Play button resumes the next unwatched episode and is labelled accordingly ("Resume S3 E4"). Ours calls `play_episode_at(0)` — episode 0 of `cur_season`, and `fetch_full` always sets `cur_season` to `seasons[0]`. So opening a half-watched show and pressing Play restarts season 1 episode 1. The same path is what the Home hero pill fires for a show card. The pill label is the constant "Play" with no episode context and no resume/restart distinction.
   *Where:* ui/detail.rs (`on_ok` show arm + the Play button label) and metadata.rs (`Season` needs leafCount/viewedLeafCount from `fetch_seasons`, or `fetch_full` should land on the on-deck season). PMS: `/library/metadata/{rk}/children` already returns `leafCount`/`viewedLeafCount` per season (docs/pms-api.md §4).
   *Verified:* CONFIRMED, and slightly worse than described. ui/detail.rs:1179-1181 is `if is_show() { play_episode_at(0) }`; fetch_full (metadata.rs:632-651) leaves cur_season at Default 0 and fills d.episodes from d.seasons.first(). fetch_seasons (metadata.rs:549-563) filters kind=="season" and preserves server order, so seasons[0] is whatever /children returns first — on a show with a Specials season (index 0) that is a SPECIAL, not even S1E1. Zero hits for onDeck/on_deck/viewedLeafCount-per-season anywhere outside plex/models.rs:151-153 and the show-level watched test at metadata.rs:330. Label is the con
@@ -879,9 +909,19 @@ player, transport and tracks auditors, and is counted once in the themes above.
   *Where:* `browse::LibraryType`, `screens/library/menu.rs` (`type_section`), and `screens/library/layout.rs`.
 
 - **The grid's watched/progress state goes stale after playback — its per-owner retained listing publication is not refreshed** — `minor` / `small`
+  **Fixed (verified 2026-12-07):** a stop the server took is patched onto every store that shows
+  the item at once, resume point included (`Stores::stops_landed`). It is then read back through
+  `stores/viewreconcile.rs`, and so are the leaf's season and show, and the server's facts are
+  published into the Library listing, Search, Home and the Person and Collection pages. A movie
+  finished from the grid reads watched on return
+  (`an_end_of_stream_scrobbles_the_other_servers_copy_but_not_the_origin_again`). The last unwatched
+  episode played to its end ticks its show's and its season's grid tiles
+  (`playing_the_last_episode_to_its_end_ticks_the_shows_library_tile_and_its_season`). A covered
+  Library page is also read back after the cover time (`app/reread.rs`). The text below is the
+  audit as first written.
   Play a movie from the Library grid, finish it, press BACK: the poster can still show the amber unwatched angle and no resume bar because playback invalidates the Bridge-owned section-hub shelves, not that owner's retained listing publication. The official client's grid reflects watched state the moment you return.
   *Where:* add an explicit owner operation that refreshes only the current listing while retaining its sort/genre/letter/focus state, then call it from the post-playback and watched-toggle paths. Alternatively re-fetch just the touched item via the existing `plex::Client::metadata`.
-  *Verified:* Still open. `app/run.rs` calls `Bridge::browse_run(BrowseCmd::HubsInvalidateAll)` after playback, which invalidates every owned section-hub shelf; it does not replace the `ListingView` in that Bridge's retained `BrowsePublications`.
+  *Verified (as first written, since superseded):* Still open. `app/run.rs` calls `Bridge::browse_run(BrowseCmd::HubsInvalidateAll)` after playback, which invalidates every owned section-hub shelf; it does not replace the `ListingView` in that Bridge's retained `BrowsePublications`.
 
 - **No context menu on a grid poster (mark watched/unwatched, play, go to show)** — `minor` / `medium`
   On the official client, holding OK (or the options button) on a grid poster opens a context menu — Play, Mark as Played/Unplayed, Go to Show, Add to Watchlist. Ours has exactly one activation: OK opens the detail page. The long-press machinery exists and is measured, but nothing in the app ever asks for it.

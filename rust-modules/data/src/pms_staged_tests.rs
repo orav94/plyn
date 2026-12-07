@@ -772,3 +772,55 @@ fn a_trial_merge_that_waits_leaves_nothing_behind() {
     assert_eq!(r.rows(), published);
     assert_eq!(held(&r), [vec!["a-e".to_string()], vec!["b-e".to_string()]], "the trial left no feed behind");
 }
+
+// ---- a Home left on screen (decision 5): what the app counts staleness against ----------------
+
+/// `(whole reads, idle)` per source, in source order.
+fn home(r: &Rig) -> Vec<(u32, bool)> {
+    home_sources(&r.o.state).iter().map(|h| (h.whole_reads, h.idle)).collect()
+}
+
+/// Every whole read of a source moves its count, whoever asked: a quiet one (the foreground's, a
+/// cover's, the notification feed's, a Home left on screen's) moves only its own source's, a
+/// prompted one every source it reads. Time alone moves nothing: the store counts reads, not time.
+#[test]
+fn every_whole_read_of_a_source_moves_its_count_and_time_does_not() {
+    let _g = plx_base::testlock::serial();
+    let mut r = rig(2);
+    let start = home(&r);
+    assert_eq!(start.iter().map(|h| h.1).collect::<Vec<_>>(), [true, true], "premise: both sources read and idle");
+    for _ in 0..60 { let _ = r.run(None, 60.0); }
+    assert_eq!(home(&r), start, "an hour of ticks moves no count");
+
+    let mut asked = r.quiet(0);
+    assert_eq!(asked.len(), 1, "premise: the quiet read went out");
+    assert_eq!(home(&r), [(start[0].0 + 1, false), start[1]], "source 0's count moved as its read went out");
+    let _ = r.apply(&asked.remove(0).complete_for_test(Some(first_build(r.slots[0]))));
+    assert_eq!(home(&r), [(start[0].0 + 1, true), start[1]], "and it is idle again once the answer is in");
+
+    let (_, prompted) = r.run(Some(HubsCmd::RefetchHubs), 0.0);
+    assert!(!prompted.is_empty(), "premise: a prompted read of every source went out");
+    for request in prompted {
+        let slot = request.sid.raw();
+        let build = if slot == r.slots[0] { first_build(slot) } else { other_build(slot) };
+        let _ = r.apply(&request.complete_for_test(Some(build)));
+    }
+    let _ = r.run(None, 0.0);
+    assert_eq!(home(&r), [(start[0].0 + 2, true), (start[1].0 + 1, true)], "a prompted read moves every source it read");
+}
+
+/// A source with a read out is not idle however long the read takes, and a second ask starts no
+/// second read: the app never asks a source that is not idle, and the store would not stack one.
+#[test]
+fn a_source_with_a_read_out_is_not_idle() {
+    let _g = plx_base::testlock::serial();
+    let mut r = rig(1);
+    let mut asked = r.quiet(0);
+    assert_eq!(asked.len(), 1);
+    for _ in 0..60 { let _ = r.run(None, 60.0); }
+    assert!(!home(&r)[0].1, "an hour with the read out: not idle");
+    assert!(r.quiet(0).is_empty(), "and a second ask starts no second read");
+    let _ = r.apply(&asked.remove(0).complete_for_test(Some(first_build(r.slots[0]))));
+    let _ = r.run(None, 0.0);
+    assert!(home(&r)[0].1, "idle once the answer is in");
+}

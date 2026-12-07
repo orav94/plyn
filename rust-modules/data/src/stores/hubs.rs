@@ -273,6 +273,10 @@ impl HubsStore {
     /// ([`HubsCmd::RefetchSourceQuiet`]).
     pub fn source_ids(&self) -> Vec<plx_plex::plex::ServerId> { crate::pms::source_ids(&self.state) }
 
+    /// Every source with its count of whole reads and whether it is idle
+    /// ([`crate::pms::home_sources`]): what a Home left on screen counts its staleness against.
+    pub fn home_sources(&self) -> Vec<crate::pms::HomeSource> { crate::pms::home_sources(&self.state) }
+
     /// Is a quiet read's answer waiting for [`HubsCmd::Publish`]?
     pub fn has_staged(&self) -> bool { crate::pms::has_staged(&self.state) }
 

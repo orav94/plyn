@@ -20,12 +20,27 @@
 //! turns into its own re-read when it owns the Metadata slot again. The read-backs of a covered
 //! list page are quiet (they publish facts, they owe no Detail page: `enqueue_reread`).
 //!
-//! Time is counted in frames (the wall gate forbids clocks here): [`Reread::step`] is called once
-//! per loop iteration. What is owed is committed as spent only when `allowed`, so a blocked frame
+//! The cover rule counts time in frames (the wall gate forbids clocks here): [`Reread::step`] is
+//! called once per loop iteration. The rule below reads the frame's `Tick`, a value the loop passes
+//! in, not a clock. What is owed is committed as spent only when `allowed`, so a blocked frame
 //! retries on the next one.
+//!
+//! **A Home left on screen** (decision 5, a TV left on with nobody pressing anything) is not
+//! covered and not resumed, so neither rule above reaches it. [`Reread::home_stale`] counts, per
+//! Home source, the time since its last whole read on the frame's own `Tick` (a
+//! [`plx_machine::motion::Ramp`] of [`HOME_STALE_MS`], about fifteen minutes; the frame count would
+//! drift with the loop's pace). The count restarts each time the hubs store reports another whole
+//! read of that source launched, whoever asked for it, and it starts on the first frame the store
+//! reports the source idle again, so a read in flight is not time unread. While Home is the page on
+//! top, the app is in the foreground and re-reads are allowed, an idle source past the time is
+//! asked one quiet refetch (`HubsCmd::RefetchSourceQuiet`), and its count restarts with the ask, so
+//! even an ask the store drops is not repeated before another stale time. The cost is one quiet
+//! `/hubs` read per source per fifteen minutes of idle Home, and nothing on a source something
+//! else reads sooner (an owned server's notification feed). The count runs while Home is not on
+//! top, so coming back to a Home unread for longer reads it then.
 
 use super::*;
-use plx_machine::machine::{Delivery, EntryId, Fx, MachineId};
+use plx_machine::machine::{Delivery, EntryId, Fx, MachineId, Tick};
 use plx_screens::registry::{AppMsg, ContentArg, DetailRefreshPhase};
 use plx_ui::screen::ScreenEvent;
 
@@ -51,11 +66,24 @@ pub(crate) enum Owed {
     Visible(EntryId),
 }
 
+/// Milliseconds of `Tick` a Home source goes without a whole read before a Home left on screen
+/// asks it one quiet read ([`Reread::home_stale`]): fifteen minutes.
+pub(crate) const HOME_STALE_MS: u32 = 15 * 60 * 1000;
+
+/// One Home source's count of the time since its last whole read.
+struct HomeSrc {
+    sid: plx_plex::plex::ServerId,
+    /// The store's count of whole reads of this source when [`Self::since`] last started.
+    whole_reads: u32,
+    since: plx_machine::motion::Ramp,
+}
+
 #[derive(Default)]
 pub(crate) struct Reread {
     epoch: u32,
     resume_owed: bool,
     covers: Vec<Cover>,
+    home: Vec<HomeSrc>,
 }
 
 impl Reread {
@@ -98,6 +126,39 @@ impl Reread {
         if self.resume_owed && allowed {
             self.resume_owed = false;
             owed.push(Owed::Visible(top));
+        }
+        owed
+    }
+
+    /// One loop iteration of a Home left on screen: the sources owed a quiet read. `sources` is the
+    /// hubs store's every source ([`plx_data::pms::home_sources`]), `t` the frame's tick, and `ask`
+    /// says Home is the page on top, in the foreground, with re-reads allowed. The count runs either
+    /// way; only the ask waits for `ask`.
+    pub(crate) fn home_stale(&mut self, sources: &[plx_data::pms::HomeSource], t: Tick, ask: bool)
+        -> Vec<plx_plex::plex::ServerId> {
+        self.home.retain(|h| sources.iter().any(|s| s.sid == h.sid));
+        let mut owed = Vec::new();
+        for s in sources {
+            let at = match self.home.iter().position(|h| h.sid == s.sid) {
+                Some(at) => at,
+                None => {
+                    let mut since = plx_machine::motion::Ramp::default();
+                    since.start(t, HOME_STALE_MS);
+                    self.home.push(HomeSrc { sid: s.sid, whole_reads: s.whole_reads, since });
+                    self.home.len() - 1
+                }
+            };
+            let h = &mut self.home[at];
+            // A read in flight is not time unread: the count starts on the first frame the store
+            // reports this source idle after another whole read went out.
+            if h.whole_reads != s.whole_reads && s.idle {
+                h.whole_reads = s.whole_reads;
+                h.since.start(t, HOME_STALE_MS);
+            }
+            if ask && s.idle && h.since.sample(t) >= 1.0 {
+                h.since.start(t, HOME_STALE_MS);
+                owed.push(s.sid);
+            }
         }
         owed
     }
@@ -186,6 +247,21 @@ pub(super) fn run(
             },
             Action::Nothing => {}
         }
+    }
+}
+
+/// Once per loop iteration, after [`run`]: a Home left on screen asks each source unread for
+/// [`HOME_STALE_MS`] of `t` one quiet read ([`Reread::home_stale`]).
+pub(super) fn run_home_idle(
+    reread: &mut Reread,
+    t: Tick,
+    pages: &plx_ui::dispatch::Dispatcher<bridge::AppHost>,
+    bridge: &mut bridge::Bridge,
+) {
+    let home_on_top = pages.nav.tabs.stack.entries.last().is_some_and(|e| e.arg == AppArg::Home);
+    let ask = home_on_top && !pages.nav.suspended && bridge.reread_allowed();
+    for sid in reread.home_stale(&bridge.hub_home_sources(), t, ask) {
+        let _ = bridge.hubs_run(plx_data::stores::hubs::HubsCmd::RefetchSourceQuiet { sid });
     }
 }
 
@@ -398,5 +474,78 @@ mod tests {
         frame(&mut pages, &mut rig, &mut n);
         assert_eq!(phase(&pages, under), DetailRefreshPhase::Deferred);
         assert_eq!(phase(&pages, top), DetailRefreshPhase::None, "the page on top starts nothing");
+    }
+
+    // ---- a Home left on screen (decision 5) ----------------------------------------------------
+
+    const MINUTE: u32 = 60_000;
+
+    fn src(raw: u16, whole_reads: u32, idle: bool) -> plx_data::pms::HomeSource {
+        plx_data::pms::HomeSource { sid: ServerId::from_raw(raw), whole_reads, idle }
+    }
+
+    /// One frame at `ms`, as the loop's tick after a frame of `dt_ms`.
+    fn at(ms: u32, dt_ms: u32) -> Tick { Tick { ms, dt_us: dt_ms * 1000 } }
+
+    /// Fourteen minutes of a Home left on screen ask nothing; the fifteenth asks each idle source
+    /// once, and the ask restarts its count, so a store that drops the ask is not asked again
+    /// before another fifteen minutes.
+    #[test]
+    fn an_idle_source_is_asked_once_per_stale_time() {
+        let mut r = Reread::default();
+        let sources = [src(1, 1, true), src(2, 1, true)];
+        assert!(r.home_stale(&sources, at(0, 0), true).is_empty(), "the first frame starts the count");
+        for minute in 1..15 {
+            assert!(r.home_stale(&sources, at(minute * MINUTE, 16), true).is_empty(), "minute {minute} is not stale");
+        }
+        assert_eq!(r.home_stale(&sources, at(15 * MINUTE, 16), true), [ServerId::from_raw(1), ServerId::from_raw(2)],
+            "the fifteenth minute asks each source");
+        for minute in 16..30 {
+            assert!(r.home_stale(&sources, at(minute * MINUTE, 16), true).is_empty(),
+                "minute {minute}: the ask restarted the count, even with no read reported");
+        }
+        assert_eq!(r.home_stale(&sources, at(30 * MINUTE, 16), true).len(), 2, "and the next stale time asks again");
+    }
+
+    /// The count runs whether or not Home may ask; only the ask waits. A Home that comes back to
+    /// the top (or out of the background) after the stale time asks at once.
+    #[test]
+    fn the_count_runs_while_home_may_not_ask() {
+        let mut r = Reread::default();
+        let sources = [src(1, 1, true)];
+        r.home_stale(&sources, at(0, 0), true);
+        assert!(r.home_stale(&sources, at(20 * MINUTE, 16), false).is_empty(), "not on top: no ask");
+        assert_eq!(r.home_stale(&sources, at(20 * MINUTE + 16, 16), true), [ServerId::from_raw(1)], "on top again: asked");
+    }
+
+    /// Another whole read of a source, whoever asked for it, restarts its count, and the time it
+    /// is in flight is not time unread: the count starts when the store reports it idle again.
+    /// The other source keeps its own count.
+    #[test]
+    fn any_whole_read_restarts_the_count_from_its_landing() {
+        let mut r = Reread::default();
+        r.home_stale(&[src(1, 1, true), src(2, 1, true)], at(0, 0), true);
+        // At ten minutes something else reads source 1; it is out for an hour.
+        for minute in 10..70 {
+            let owed = r.home_stale(&[src(1, 2, false), src(2, 1, true)], at(minute * MINUTE, 16), true);
+            assert!(!owed.contains(&ServerId::from_raw(1)), "minute {minute}: a source with a read out is never asked");
+        }
+        assert!(r.home_stale(&[src(1, 2, true), src(2, 1, true)], at(70 * MINUTE, 16), true).is_empty(),
+            "landed: source 1 starts from zero, source 2 was asked inside the hour and restarted");
+        assert!(r.home_stale(&[src(1, 2, true), src(2, 1, true)], at(84 * MINUTE, 16), true)
+            .iter().all(|sid| *sid != ServerId::from_raw(1)), "fourteen minutes after landing: source 1 not asked");
+        assert!(r.home_stale(&[src(1, 2, true), src(2, 1, true)], at(85 * MINUTE, 16), true)
+            .contains(&ServerId::from_raw(1)), "fifteen minutes after landing: asked");
+    }
+
+    /// A source the store no longer has is forgotten; one it gains starts its own count.
+    #[test]
+    fn a_new_source_starts_its_own_count() {
+        let mut r = Reread::default();
+        r.home_stale(&[src(1, 1, true)], at(0, 0), true);
+        assert!(r.home_stale(&[src(2, 1, true)], at(10 * MINUTE, 16), true).is_empty(), "source 2 starts now");
+        assert!(r.home_stale(&[src(2, 1, true)], at(24 * MINUTE, 16), true).is_empty());
+        assert_eq!(r.home_stale(&[src(2, 1, true)], at(25 * MINUTE, 16), true), [ServerId::from_raw(2)]);
+        assert_eq!(r.home.len(), 1, "source 1 was forgotten");
     }
 }
