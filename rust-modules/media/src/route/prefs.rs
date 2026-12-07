@@ -48,28 +48,28 @@ use plx_plex::plex::session::prefs::{
 use plx_plex::plex::session::{self, Seat, Session, SubtitleOffsetEntry, VersionChoiceEntry};
 use plx_plex::plex::AudioEnhancements;
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicU16, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 
 // ---- the cell -------------------------------------------------------------------------------
 
-/// A value that packs into the 16 bits a [`LiveCell`] holds (most types use only the low byte; Under
-/// posters uses all sixteen). The mapping is each type's own
+/// A value that packs into the 32 bits a [`LiveCell`] holds (most types use only the low byte; Under
+/// posters uses eighteen). The mapping is each type's own
 /// in-memory index (the quality ladder's position, a tone's rung, an enhancement's two bits), so a
 /// cell reads exactly what the atomic it replaced read, and an out-of-range value falls back to the
 /// type's documented default, never to a neighbouring rung.
 pub trait Packed: Copy {
     /// What the cell holds before anything has restored it.
-    const SEED: u16;
-    fn to_bits(self) -> u16;
-    fn from_bits(b: u16) -> Self;
+    const SEED: u32;
+    fn to_bits(self) -> u32;
+    fn from_bits(b: u32) -> Self;
 }
 
 /// One live setting's process-global value. `set` is the ONLY writer, so there is one place a
 /// test-lock assertion, a publish counter or a future change notification goes.
 pub struct LiveCell<T: Packed> {
-    a: AtomicU16,
+    a: AtomicU32,
     /// Names the global in the test-lock panic.
     #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     name: &'static str,
@@ -81,7 +81,7 @@ pub struct LiveCell<T: Packed> {
 impl<T: Packed> LiveCell<T> {
     pub const fn new(name: &'static str) -> Self {
         LiveCell {
-            a: AtomicU16::new(T::SEED),
+            a: AtomicU32::new(T::SEED),
             name,
             #[cfg(any(test, feature = "test-support"))]
             publishes: std::sync::atomic::AtomicU32::new(0),
@@ -110,9 +110,9 @@ impl<T: Packed> LiveCell<T> {
         self.a.store(v.to_bits(), Relaxed);
     }
 
-    /// The raw 16-bit value, for the tests that pin the packing.
+    /// The raw packed value, for the tests that pin the packing.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn raw(&self) -> u16 {
+    pub fn raw(&self) -> u32 {
         self.a.load(Relaxed)
     }
 
@@ -137,24 +137,24 @@ macro_rules! live_cell {
 macro_rules! packed_by_index {
     ($($ty:ty = $seed:literal),* $(,)?) => {$(
         impl Packed for $ty {
-            const SEED: u16 = $seed;
-            fn to_bits(self) -> u16 { u16::from(self.index()) }
-            fn from_bits(b: u16) -> Self { <$ty>::from_index(u8::try_from(b).unwrap_or(u8::MAX)) }
+            const SEED: u32 = $seed;
+            fn to_bits(self) -> u32 { u32::from(self.index()) }
+            fn from_bits(b: u32) -> Self { <$ty>::from_index(u8::try_from(b).unwrap_or(u8::MAX)) }
         }
     )*};
 }
 packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleSize = 1, SubtitlePosition = 0, SubtitleTone = 0, HdrOverlayBrightness = 1);
 
 impl Packed for DirectPlayMode {
-    const SEED: u16 = 0;
-    fn to_bits(self) -> u16 {
+    const SEED: u32 = 0;
+    fn to_bits(self) -> u32 {
         match self {
             DirectPlayMode::Auto => 0,
             DirectPlayMode::Forced => 1,
             DirectPlayMode::Disabled => 2,
         }
     }
-    fn from_bits(b: u16) -> Self {
+    fn from_bits(b: u32) -> Self {
         match b {
             1 => DirectPlayMode::Forced,
             2 => DirectPlayMode::Disabled,
@@ -163,17 +163,18 @@ impl Packed for DirectPlayMode {
     }
 }
 
-/// Under posters is two bytes (the cell is 16 bits wide for it): the title switch in bit 0, "sort value
-/// Off" in bit 1, the movie parts in bits 2-8 and the TV show parts in bits 9-15, one bit per
-/// [`plx_plex::plex::session::DetailPart`] ([`UnderPosters::pack`]). The seed is the default's own
-/// packing (no title, year and length of a movie, year and seasons of a show, sort value On), so a
-/// read before any restore is what the install did before the setting existed.
+/// Under posters is eighteen bits (the cell is 32 bits wide for it): the title switch in bit 0, "sort
+/// value Off" in bit 1, the movie parts in bits 2-8, the TV show parts in bits 9-16, one bit per
+/// [`plx_plex::plex::session::DetailPart`], and the unwatched count badge in bit 17
+/// ([`UnderPosters::pack`]). The seed is the default's own packing (no title, year and length of a
+/// movie, year and seasons of a show, sort value On, no badge), so a read before any restore is what
+/// the install did before the setting existed.
 impl Packed for UnderPosters {
-    const SEED: u16 = UnderPosters::DEFAULT.pack();
-    fn to_bits(self) -> u16 {
+    const SEED: u32 = UnderPosters::DEFAULT.pack();
+    fn to_bits(self) -> u32 {
         self.pack()
     }
-    fn from_bits(b: u16) -> Self {
+    fn from_bits(b: u32) -> Self {
         UnderPosters::unpack(b)
     }
 }
@@ -181,11 +182,11 @@ impl Packed for UnderPosters {
 /// The hero trailer switch is one byte, 0 or 1. The seed is ON, the product default, so a read before
 /// any restore is what the install did before the setting existed.
 impl Packed for bool {
-    const SEED: u16 = 1;
-    fn to_bits(self) -> u16 {
-        self as u16
+    const SEED: u32 = 1;
+    fn to_bits(self) -> u32 {
+        self as u32
     }
-    fn from_bits(b: u16) -> Self {
+    fn from_bits(b: u32) -> Self {
         b != 0
     }
 }
@@ -196,11 +197,11 @@ impl Packed for bool {
 /// gate restores the session: no call path may turn a missing preference into Auto simply because
 /// initialization order changed.
 impl Packed for Quality {
-    const SEED: u16 = 1;
-    fn to_bits(self) -> u16 {
-        u16::from(quality_index(self))
+    const SEED: u32 = 1;
+    fn to_bits(self) -> u32 {
+        u32::from(quality_index(self))
     }
-    fn from_bits(b: u16) -> Self {
+    fn from_bits(b: u32) -> Self {
         quality_from_index(u8::try_from(b).unwrap_or(u8::MAX))
     }
 }
@@ -218,16 +219,16 @@ pub(super) fn quality_index(q: Quality) -> u8 {
 const ENH_BOOST_DIALOG: u8 = 1;
 const ENH_NORMALIZE_LOUDNESS: u8 = 2;
 impl Packed for AudioEnhancements {
-    const SEED: u16 = 0;
-    fn to_bits(self) -> u16 {
+    const SEED: u32 = 0;
+    fn to_bits(self) -> u32 {
         let boost = if self.boost_dialog { ENH_BOOST_DIALOG } else { 0 };
         let normalize = if self.normalize_loudness { ENH_NORMALIZE_LOUDNESS } else { 0 };
-        u16::from(boost | normalize)
+        u32::from(boost | normalize)
     }
-    fn from_bits(bits: u16) -> Self {
+    fn from_bits(bits: u32) -> Self {
         AudioEnhancements {
-            boost_dialog: bits & u16::from(ENH_BOOST_DIALOG) != 0,
-            normalize_loudness: bits & u16::from(ENH_NORMALIZE_LOUDNESS) != 0,
+            boost_dialog: bits & u32::from(ENH_BOOST_DIALOG) != 0,
+            normalize_loudness: bits & u32::from(ENH_NORMALIZE_LOUDNESS) != 0,
         }
     }
 }
@@ -410,7 +411,7 @@ pub struct LiveRow {
     /// Always `S::SCOPE`; every live row is `Profile` since the nine moved (T-live checks it).
     pub scope: plx_plex::plex::session::prefs::Scope,
     restore: fn(&Preferences, Option<&ProfilePrefs>, &Overrides),
-    read: fn() -> u16,
+    read: fn() -> u32,
 }
 
 impl LiveRow {
@@ -447,7 +448,7 @@ pub const LIVE_ROWS: &[LiveRow] = &[
 
 /// Capture the actual packed values of every live preference, in LIVE_ROWS order.
 /// The app compares these at its IO boundary; this is not a dirty flag or an event queue.
-pub fn preference_values() -> Vec<u16> {
+pub fn preference_values() -> Vec<u32> {
     LIVE_ROWS.iter().map(|row| (row.read)()).collect()
 }
 

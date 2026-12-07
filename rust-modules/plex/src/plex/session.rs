@@ -1337,7 +1337,9 @@ impl UnderPostersLadder {
         let has = |ps: &[DetailPart]| ps.iter().any(|p| parts.contains(*p));
         if parts.is_empty() {
             UnderPostersLadder::None
-        } else if has(&[DetailPart::Year, DetailPart::Length, DetailPart::Seasons]) {
+        } else if has(&[DetailPart::Year, DetailPart::Length, DetailPart::Seasons, DetailPart::Unwatched]) {
+            // Unwatched is a count of episodes beside the seasons: an older build's nearest is its
+            // "year and seasons" rung.
             UnderPostersLadder::YearLength
         } else if has(&[DetailPart::Genre]) {
             UnderPostersLadder::Genre
@@ -1353,8 +1355,9 @@ impl UnderPostersLadder {
 /// Collections, Home, Search, Watchlist): whether the title shows, which facts the details line
 /// carries (a SET of parts per kind of title, [`DetailParts`]), and whether a library grid sorted by
 /// something other than Title or Random shows the value it is sorted by on one line under every
-/// poster (`sort_value`). Per profile, like [`DeckPress`]. The default is no title, the year and
-/// length of a movie and the year and seasons of a show, and the sort value On.
+/// poster (`sort_value`), and whether a show's or a season's poster wears its unwatched-episode count
+/// in a corner badge (`count_badge`). Per profile, like [`DeckPress`]. The default is no title, the
+/// year and length of a movie and the year and seasons of a show, the sort value On and no badge.
 ///
 /// **Stored** as `title`, the two part lists (`detail_parts` for movies, `show_detail_parts` for
 /// shows: arrays of [`DetailPart::name`]) and `sort_value_off`, plus the nearest old rung under the
@@ -1367,7 +1370,9 @@ impl UnderPostersLadder {
 /// Each field is soft-parsed on its own, so a spelling a later build wrote for one costs that one
 /// alone and never the title. `sort_value` is stored as its OFF state only (the key is absent while
 /// it is On), so a profile that never chose it, and one that persisted the retired `show_sort_info`
-/// key of the earlier sort-information switch (ignored, never written), reads On.
+/// key of the earlier sort-information switch (ignored, never written), reads On. `count_badge` is
+/// stored as `unwatched_badge` only while it is On (opt-in: absent and garbage read Off), so a profile
+/// that never chose it writes exactly what it wrote before the switch existed.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(from = "UnderPostersWire", into = "UnderPostersWire")]
 pub struct UnderPosters {
@@ -1380,6 +1385,9 @@ pub struct UnderPosters {
     /// A library grid sorted by something other than Title or Random shows the sort's value under
     /// every card (the Movies, TV Shows, Seasons and Episodes grids; the Library's `registry::sort_info`). On by default.
     pub sort_value: bool,
+    /// A TV show's or a season's poster with episodes left to watch wears their count in a corner
+    /// badge (`plx_ui::widgets::unwatched_badge`) on every poster shelf and grid. Off by default.
+    pub count_badge: bool,
 }
 
 /// What [`UnderPosters`] is read from and written as: each field soft-parsed on its own, and the
@@ -1400,11 +1408,16 @@ struct UnderPostersWire {
     show_detail_parts: Option<Vec<String>>,
     #[serde(rename = "sort_value_off", with = "sort_value_off", skip_serializing_if = "sort_value_off::is_on")]
     sort_value: bool,
+    #[serde(rename = "unwatched_badge", deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
+    count_badge: bool,
 }
 
 impl Default for UnderPostersWire {
     fn default() -> Self {
-        Self { title: false, details: UnderPostersLadder::default(), show_details: None, detail_parts: None, show_detail_parts: None, sort_value: true }
+        Self {
+            title: false, details: UnderPostersLadder::default(), show_details: None, detail_parts: None, show_detail_parts: None,
+            sort_value: true, count_badge: false,
+        }
     }
 }
 
@@ -1428,7 +1441,7 @@ impl From<UnderPostersWire> for UnderPosters {
             (None, Some(rung)) => rung.show_parts(),
             (None, None) => w.details.show_parts(),
         };
-        UnderPosters { title: w.title, details, show_details, sort_value: w.sort_value }
+        UnderPosters { title: w.title, details, show_details, sort_value: w.sort_value, count_badge: w.count_badge }
     }
 }
 
@@ -1441,6 +1454,7 @@ impl From<UnderPosters> for UnderPostersWire {
             detail_parts: Some(names_of(v.details)),
             show_detail_parts: Some(names_of(v.show_details)),
             sort_value: v.sort_value,
+            count_badge: v.count_badge,
         }
     }
 }
@@ -1490,23 +1504,31 @@ fn de_soft_parts<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>,
 
 impl UnderPosters {
     /// The defaults, as a `const` for callers that compare against them.
-    pub const DEFAULT: UnderPosters =
-        UnderPosters { title: false, details: DetailParts::MOVIE_DEFAULT, show_details: DetailParts::SHOW_DEFAULT, sort_value: true };
+    pub const DEFAULT: UnderPosters = UnderPosters {
+        title: false, details: DetailParts::MOVIE_DEFAULT, show_details: DetailParts::SHOW_DEFAULT, sort_value: true, count_badge: false,
+    };
 
-    /// Two bytes for the live cell: title in bit 0, "sort value Off" in bit 1, the movie parts in
-    /// bits 2-8 and the TV show parts in bits 9-15 (one bit per [`DetailPart`]).
-    pub const fn pack(self) -> u16 {
-        self.title as u16 | ((!self.sort_value as u16) << 1) | ((self.details.bits() as u16) << 2) | ((self.show_details.bits() as u16) << 9)
+    /// The live cell's bits: title in bit 0, "sort value Off" in bit 1, the movie parts in bits 2-8
+    /// (the seven bits a movie's parts can occupy: it is never offered [`DetailPart::Unwatched`], bit 7),
+    /// the TV show parts in bits 9-16 (one bit per [`DetailPart`]) and the count badge in bit 17. A value
+    /// with no Unwatched part and no badge packs to the very number it packed to in sixteen bits.
+    pub const fn pack(self) -> u32 {
+        self.title as u32
+            | ((!self.sort_value as u32) << 1)
+            | (((self.details.bits() & 0x7F) as u32) << 2)
+            | ((self.show_details.bits() as u32) << 9)
+            | ((self.count_badge as u32) << 17)
     }
 
     /// The inverse of [`UnderPosters::pack`]; each side is held to what its kind offers and to the
     /// maximum ([`DetailParts::kept`]).
-    pub fn unpack(b: u16) -> UnderPosters {
+    pub fn unpack(b: u32) -> UnderPosters {
         UnderPosters {
             title: b & 1 != 0,
             sort_value: b & 2 == 0,
             details: DetailParts::from_bits(((b >> 2) & 0x7F) as u8).for_movies(),
-            show_details: DetailParts::from_bits(((b >> 9) & 0x7F) as u8).for_shows(),
+            show_details: DetailParts::from_bits(((b >> 9) & 0xFF) as u8).for_shows(),
+            count_badge: b & (1 << 17) != 0,
         }
     }
 }

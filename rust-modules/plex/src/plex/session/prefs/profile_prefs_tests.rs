@@ -63,7 +63,7 @@ fn the_record_has_one_field_for_each_setting_with_a_legacy_fallback() {
         credits_skip: Some(crate::plex::session::MarkerSkipMode::Disabled),
         remote_control: Some(RemoteControl::Off),
         deck_press: Some(DeckPress::Play),
-        under_posters: Some(UnderPosters { title: true, details: DetailParts::of(&[DetailPart::VideoQuality]), show_details: DetailParts::SHOW_DEFAULT, sort_value: false }),
+        under_posters: Some(UnderPosters { title: true, details: DetailParts::of(&[DetailPart::VideoQuality]), show_details: DetailParts::SHOW_DEFAULT, sort_value: false, count_badge: false }),
         audio_enhancements: Some(AudioEnhancements { boost_dialog: true, normalize_loudness: true }),
         trailer_autoplay: Some(false),
         detail_autoplay: Some(DetailAutoplay::ThemeMusic),
