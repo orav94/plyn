@@ -115,6 +115,8 @@ pub struct SearchScreen {
     /// The Under posters policy the poster rows were last drawn with (`step` compares it: Settings
     /// changes the setting while it covers the page).
     caption_policy: plx_ui::caption_policy::CaptionPolicy,
+    /// The Hide spoilers setting the Episodes row's stills were last drawn with (`step` compares it).
+    spoilers: plx_ui::spoiler::Guard,
     /// The page ask last sent for each row (window start, direction, cards held), by
     /// [`layout::ordinal`]. Not part of the state hash. It only records the last ask so a
     /// `PageCancel` can name its window: every ask the shelf emits is forwarded, a repeat
@@ -131,6 +133,7 @@ impl SearchScreen {
             fade: plx_ui::xfade::Xfade::new(), ground: plx_ui::widgets::PageGround::new(),
             owner_row: None, owner: String::new(), owner_alpha: Spring::at(0.0), restored: None, render: Default::default(),
             notices: 0, caption_policy: crate::registry::caption_policy_of(plx_plex::plex::session::UnderPosters::DEFAULT),
+            spoilers: plx_ui::spoiler::Guard::Off,
             page_sent: [None; 5] }
     }
     fn key(&self, elem: u32) -> FocusKey<u32> { FocusKey { entry: self.entry, elem } }
@@ -371,7 +374,8 @@ impl<H: SearchLike> Machine<H> for SearchScreen {
         // The poster rows draw the Under posters policy, which Settings changes while it covers the
         // page: noticed on whichever event comes first, and answered with page damage (a returning
         // page raises none of its own).
-        if crate::registry::moved(&mut self.caption_policy, crate::registry::captions::policy_for(H::screen_inputs(cx))) {
+        let spoiled = crate::registry::moved(&mut self.spoilers, crate::registry::tile_facts::spoiler_guard(H::screen_inputs(cx)));
+        if crate::registry::moved(&mut self.caption_policy, crate::registry::captions::policy_for(H::screen_inputs(cx))) | spoiled {
             fx.invalidate(Provenance::Nav);
         }
         let store_changed = matches!(ev, ScreenEvent::StoreChanged(store, _) if *store == StoreId::Search.ord());
@@ -614,7 +618,7 @@ impl SearchScreen {
     fn row_cards<'a>(&'a self, view: plx_data::search::view::SearchView<'a>, row: usize, policy: plx_ui::caption_policy::CaptionPolicy) -> Option<RowCards<'a>> {
         let model = self.rows.get(row)?;
         let shelf = view.shelves().get(row)?;
-        Some(RowCards { policy, kind: model.kind, elems: &model.elems, items: &shelf.items,
+        Some(RowCards { policy, spoilers: self.spoilers, kind: model.kind, elems: &model.elems, items: &shelf.items,
             sources: view.scope().sources(), window: shelf.window, epoch: shelf.epoch })
     }
     fn tick<H: SearchLike>(&mut self, tick: plx_machine::machine::Tick, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {

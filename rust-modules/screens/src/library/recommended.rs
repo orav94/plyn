@@ -209,6 +209,8 @@ pub struct RecommendedScreen {
     caption_policy: plx_ui::caption_policy::CaptionPolicy,
     /// The Continue Watching setting the deck's tiles were last drawn with (`step` compares it).
     deck_press: plx_plex::plex::session::DeckPress,
+    /// The Hide spoilers setting the shelves' tiles were last drawn with (`step` compares it).
+    spoilers: plx_ui::spoiler::Guard,
     pub(super) entry: EntryId,
     instance: InstanceId,
     kind: SecKind,
@@ -399,6 +401,7 @@ impl RecommendedScreen {
         Self {
             caption_policy: crate::registry::caption_policy_of(plx_plex::plex::session::UnderPosters::DEFAULT),
             deck_press: plx_plex::plex::session::DeckPress::Details,
+            spoilers: plx_ui::spoiler::Guard::Off,
             entry, instance, kind, keys: KeyRegistry::default(), shelves: Vec::new(),
             section: None, epoch: None, query: None, shelf_publication: None,
             run: ShelfRun::default(), target_run: ShelfRun::default(),
@@ -853,7 +856,7 @@ impl RecommendedScreen {
             let shelf = hubs.shelves().get(index);
             let at = focus.and_then(|elem| row.elems.iter().position(|key| *key == elem));
             let paging = at.is_some_and(|col| col.saturating_add(ui_cards::PAGE_EDGE_CARDS) >= row.elems.len());
-            let src = HubSrc { policy: self.caption_policy, elems: &row.elems, shelf, paging, deck: Some(&row.basis), deck_press: H::screen_inputs(cx).preference::<plx_plex::plex::session::DeckPressPref>() };
+            let src = HubSrc { policy: self.caption_policy, spoilers: self.spoilers, elems: &row.elems, shelf, paging, deck: Some(&row.basis), deck_press: H::screen_inputs(cx).preference::<plx_plex::plex::session::DeckPressPref>() };
             row.cards.dormant(unseen);
             let want = row.cards.on(ev, cx, &src, fx);
             if !ticking && at.is_none() { row.cards.reset_page_requests(); }
@@ -1138,7 +1141,8 @@ impl<H: LibraryLike> Machine<H> for RecommendedScreen {
         // first event after it is where the page learns (a returning page raises no damage).
         let inputs = H::screen_inputs(cx);
         let pressed = crate::registry::moved(&mut self.deck_press, inputs.preference::<plx_plex::plex::session::DeckPressPref>());
-        if crate::registry::moved(&mut self.caption_policy, crate::registry::captions::policy_for(inputs)) | pressed {
+        let spoiled = crate::registry::moved(&mut self.spoilers, tile_facts::spoiler_guard(inputs));
+        if crate::registry::moved(&mut self.caption_policy, crate::registry::captions::policy_for(inputs)) | pressed | spoiled {
             fx.invalidate(Provenance::Nav);
         }
         self.step_event(ev, cx, fx)
@@ -1169,7 +1173,7 @@ impl RecommendedScreen {
     /// Row `index`'s content, read off the published hub (borrows only).
     pub(super) fn hub_src<'a, 'v: 'a, H: LibraryLike>(&'a self, index: usize, cx: &Cx<'v, H>) -> HubSrc<'a> {
         let row = &self.shelves[index];
-        HubSrc { policy: self.caption_policy, elems: &row.elems, shelf: H::section_hubs(cx).shelves().get(index), paging: false, deck: Some(&row.basis), deck_press: H::screen_inputs(cx).preference::<plx_plex::plex::session::DeckPressPref>() }
+        HubSrc { policy: self.caption_policy, spoilers: self.spoilers, elems: &row.elems, shelf: H::section_hubs(cx).shelves().get(index), paging: false, deck: Some(&row.basis), deck_press: H::screen_inputs(cx).preference::<plx_plex::plex::session::DeckPressPref>() }
     }
 
     /// The card `elem` of row `index` as drawn now: the component's placement (pop and press
@@ -1528,6 +1532,8 @@ impl LogicalState for RecommendedScreen {
 pub(super) struct HubSrc<'a> {
     pub(super) policy: plx_ui::caption_policy::CaptionPolicy,
     pub(super) deck_press: plx_plex::plex::session::DeckPress,
+    /// The viewer's Hide spoilers setting every tile of the row is drawn under.
+    pub(super) spoilers: plx_ui::spoiler::Guard,
     pub(super) elems: &'a [u32],
     /// `None` while the page still names a hub the store has not published (a frame between a
     /// store change and the next `sync`): its cards draw nothing.
@@ -1581,8 +1587,8 @@ impl<H: plx_machine::machine::Host<Elem = u32>> CardSource<H> for HubSrc<'_> {
     fn more_before(&self) -> bool { self.shelf.is_some_and(|shelf| shelf.offset > 0) }
     fn art(&self, i: usize) -> Art<'_> {
         match (self.item(i), self.shelf) {
-            (Some(_), Some(shelf)) if shelf.landscape => Art::Still(self.facts(i)),
-            (Some(item), _) => Art::Poster(Some(tile_facts::of(item))),
+            (Some(_), Some(shelf)) if shelf.landscape => tile_facts::still(self.facts(i), self.spoilers),
+            (Some(item), _) => tile_facts::poster(Some(tile_facts::of(item)), self.spoilers),
             _ => Art::Poster(None),
         }
     }

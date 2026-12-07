@@ -230,6 +230,9 @@ impl Projection {
 /// itself is borrowed mutably.
 struct Members<'a> {
     policy: plx_ui::caption_policy::CaptionPolicy,
+    /// The viewer's Hide spoilers setting: an episode member whose server sent no show poster draws
+    /// its own still in the poster tile (`tile_facts::poster`).
+    spoilers: plx_ui::spoiler::Guard,
     collection: &'a Collection,
     cards: &'a CardKeys,
     /// [`Page::proj`], projected by `project` for the cells the page paints or steps to.
@@ -281,7 +284,7 @@ impl<H: Host<Elem = u32>> CardSource<H> for Members<'_> {
     fn len(&self) -> usize { self.collection.shown() }
     fn elem(&self, i: usize) -> u32 { self.elem_at(i).unwrap_or(HEADER_ELEM) }
     fn index_of(&self, e: &u32) -> Option<usize> { self.index(*e) }
-    fn art(&self, i: usize) -> Art<'_> { Art::Poster(self.collection.item(i).map(tile_facts::of)) }
+    fn art(&self, i: usize) -> Art<'_> { tile_facts::poster(self.collection.item(i).map(tile_facts::of), self.spoilers) }
     fn label(&self, i: usize) -> TileLabel {
         self.collection.item(i).map(|item| member_caption(item, &self.policy)).unwrap_or_default()
     }
@@ -306,6 +309,8 @@ impl<H: Host<Elem = u32>> CardSource<H> for Members<'_> {
 struct Page {
     /// Derived owner/frame policy; refreshed before every event, never read from ambient state.
     policy: plx_ui::caption_policy::CaptionPolicy,
+    /// The Hide spoilers setting, refreshed with the policy.
+    spoilers: plx_ui::spoiler::Guard,
     entry: EntryId,
     /// The page's argument; `id.rk` adopts the store's resolution of a tag route.
     id: CollectionRef,
@@ -459,7 +464,7 @@ impl Page {
 
     /// The grid's content: `collection` read through this page's projection.
     fn members<'a>(&'a self, collection: &'a Collection) -> Members<'a> {
-        Members { collection, cards: &self.cards, proj: &self.proj, policy: self.policy }
+        Members { collection, cards: &self.cards, proj: &self.proj, policy: self.policy, spoilers: self.spoilers }
     }
 
     /// Where member element `elem` sits: its slot in the listing, else the last slot a pinned key
@@ -711,7 +716,7 @@ impl CollectionScreen {
 
     pub fn new(entry: EntryId, id: CollectionRef) -> Self {
         Self {
-            page: Page { policy: crate::registry::caption_policy_of(plx_plex::plex::session::UnderPosters::DEFAULT), entry, id, header_marked: false, cards: CardKeys::new(FIRST_CARD_ELEM),
+            page: Page { policy: crate::registry::caption_policy_of(plx_plex::plex::session::UnderPosters::DEFAULT), spoilers: plx_ui::spoiler::Guard::Off, entry, id, header_marked: false, cards: CardKeys::new(FIRST_CARD_ELEM),
                 proj: Projection::default(), want: Default::default(), pin_index: Vec::new(), meta: ((0, true, None), CString::default()),
                 return_pending: false, focus_elem: None, restore_elem: None,
                 focus_index: None, restore_index: None, restore_counts: None, counts: (0, Vec::new(), 0),
@@ -966,7 +971,8 @@ impl<H: ContentLike + CollectionLike> Machine<H> for CollectionScreen {
     fn step(&mut self, ev: &Self::Ev, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) -> Handled {
         // Under posters is a setting Settings changes while it covers the page: noticed here, on
         // whichever event comes first, and answered with page damage (a returning page raises none).
-        if crate::registry::moved(&mut self.page.policy, crate::registry::captions::policy_for(H::screen_inputs(cx))) {
+        let spoiled = crate::registry::moved(&mut self.page.spoilers, crate::registry::tile_facts::spoiler_guard(H::screen_inputs(cx)));
+        if crate::registry::moved(&mut self.page.policy, crate::registry::captions::policy_for(H::screen_inputs(cx))) | spoiled {
             fx.invalidate(Provenance::Nav);
         }
         // The content index is current before the stack reads it for this event.

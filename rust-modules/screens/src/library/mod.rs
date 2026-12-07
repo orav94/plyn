@@ -216,6 +216,9 @@ pub struct LibraryScreen {
     /// The Sort value setting the grid last drew its value lines from (`caption_policy` does not
     /// carry it): what `step` compares to damage a page that Settings changed it under.
     sort_value: bool,
+    /// The Hide spoilers setting the grid last drew from (its episode stills read it through
+    /// `parts::grid_art`): what `step` compares to damage a page that Settings changed it under.
+    spoilers: plx_ui::spoiler::Guard,
     /// Which listing the page shows. Fixed at mount by the `AppArg` that mounted it, so it is not
     /// part of the canon: `LibraryCollections` / `LibraryRecommended` already say it.
     listing: Listing,
@@ -362,6 +365,7 @@ impl LibraryScreen {
         Self {
             caption_policy: crate::registry::caption_policy_of(plx_plex::plex::session::UnderPosters::DEFAULT),
             sort_value: plx_plex::plex::session::UnderPosters::DEFAULT.sort_value,
+            spoilers: plx_ui::spoiler::Guard::Off,
             listing: Listing::All,
             entry, instance, kind, wanted_kind: Some(kind), listed: Default::default(), values: false, keys: KeyRegistry::default(),
             pair: MasterDetail::new(
@@ -1289,7 +1293,8 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
         // comes first, and answered with page damage (a returning page raises none of its own).
         let inputs = H::screen_inputs(cx);
         let policy = crate::registry::moved(&mut self.caption_policy, crate::registry::captions::policy_for(inputs));
-        if crate::registry::moved(&mut self.sort_value, crate::registry::captions::sort_value_for(inputs)) | policy {
+        let spoiled = crate::registry::moved(&mut self.spoilers, crate::registry::tile_facts::spoiler_guard(inputs));
+        if crate::registry::moved(&mut self.sort_value, crate::registry::captions::sort_value_for(inputs)) | policy | spoiled {
             fx.invalidate(Provenance::Nav);
         }
         self.step_event(ev, cx, fx)

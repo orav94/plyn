@@ -235,7 +235,7 @@ fn the_lookahead_asks_for_the_key_the_card_draw_resolves() {
         let fixture = Fixture::art_listing(episodes);
         let view = fixture.listing.view();
         for i in [0usize, 7, 431] {
-            let art = parts::grid_art(view.item(i).unwrap());
+            let art = parts::grid_art(view.item(i).unwrap(), Default::default());
             plx_ui::widgets::resolve_card_art(plx_ui::Painter::root(), Rect::new(0.0, 0.0, 250.0, 375.0), &art);
             let q = plx_ui::widgets::card_art_request(&art).unwrap();
             let drawn = LOG.with(|l| l.borrow_mut().probes.pop().unwrap());

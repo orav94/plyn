@@ -716,6 +716,9 @@ pub struct HomeScreen {
     deck_press: plx_plex::plex::session::DeckPress,
     /// Derived from the retained frame inputs before layout; labels and geometry share it.
     caption_policy: plx_ui::caption_policy::CaptionPolicy,
+    /// The viewer's Hide spoilers setting, held like the caption policy: what the Continue Watching
+    /// deck's stills and the shelves' tiles are handed (`tile_facts::still` / `poster`).
+    spoilers: plx_ui::spoiler::Guard,
     entry: EntryId,
     instance: InstanceId,
 
@@ -850,6 +853,7 @@ impl HomeScreen {
             instance: id,
             deck_press: plx_plex::plex::session::DeckPress::Details,
             caption_policy: crate::registry::caption_policy_of(plx_plex::plex::session::UnderPosters::DEFAULT),
+            spoilers: plx_ui::spoiler::Guard::Off,
             groups: Vec::new(),
             items: Arc::default(),
             next_group: FIRST_HUB_GROUP,
@@ -2791,7 +2795,7 @@ impl HomeScreen {
 
     /// The cards `shelf`'s landing is fading out, in the order it names them.
     fn ghost_source(&self, shelf: &Shelf) -> GhostCards<'_> {
-        GhostCards { cards: shelf.ghost_keys().map(|key| self.ghost_cards.get(&key)).collect(), deck_press: self.deck_press }
+        GhostCards { cards: shelf.ghost_keys().map(|key| self.ghost_cards.get(&key)).collect(), deck_press: self.deck_press, spoilers: self.spoilers }
     }
 
     /// Row `row`'s cards as `cards::Shelf` reads them.
@@ -3013,7 +3017,7 @@ impl LogicalState for HomeScreen {
         // last tick (`seen`, `left`) and its wake latch (`slept`, `dormant`) are hand-offs from an
         // event to the next `Tick`, not motion, and are not encoded (`dormant` is re-derived from
         // `snap` on every `Tick`).
-        let Self { deck_press: _, caption_policy: _, entry: _, instance: _, groups: _, items: _, next_group: _, next_elem: _,
+        let Self { deck_press: _, caption_policy: _, spoilers: _, entry: _, instance: _, groups: _, items: _, next_group: _, next_elem: _,
             // `elem_at` is derived from `rows`, which the census already covers via its elems.
             // `item_index` / `group_index` are caches of `items` / `groups`, which are covered.
             rows: _, elem_at: _, item_index: _, group_index: _, projected_generation: _, projected_extra: _, projection_epoch: _, cw_cards: _, cw_offset: _, carousel_anchor: _, rebound: _, ghost_cards: _, restored_scroll: _, restore_reveal: _, hold: _, since_prune: _, #[cfg(test)] cost: _, carousel: _,
@@ -3668,7 +3672,8 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
         // Home raises no damage of its own, see `Uncover`).
         let inputs = H::screen_inputs(cx);
         let pressed = crate::registry::moved(&mut self.deck_press, inputs.preference::<plx_plex::plex::session::DeckPressPref>());
-        if crate::registry::moved(&mut self.caption_policy, crate::registry::captions::policy_for(inputs)) | pressed {
+        let spoiled = crate::registry::moved(&mut self.spoilers, tile_facts::spoiler_guard(inputs));
+        if crate::registry::moved(&mut self.caption_policy, crate::registry::captions::policy_for(inputs)) | pressed | spoiled {
             fx.invalidate(Provenance::Nav);
         }
         match self.plaintext_alert.step(ev, cx) {
@@ -4721,6 +4726,7 @@ pub(crate) mod cards_harness; // Tier 2 card conformance (cards_conformance_test
 /// (`Shelf::ghost_keys`); a card the screen did not keep is `None` and is not drawn.
 struct GhostCards<'a> {
     deck_press: plx_plex::plex::session::DeckPress,
+    spoilers: plx_ui::spoiler::Guard,
     cards: Vec<Option<&'a (u32, Arc<PmsMovie>, tile_facts::DeckKeys)>>,
 }
 
@@ -4749,7 +4755,7 @@ impl<H: HomeLike> CardSource<H> for GhostCards<'_> {
         self.cards.iter().position(|c| c.is_some_and(|(elem, ..)| elem == e))
     }
     fn art(&self, i: usize) -> Art<'_> {
-        Art::Still(self.facts(i))
+        tile_facts::still(self.facts(i), self.spoilers)
     }
     fn label(&self, _i: usize) -> ui_cards::TileLabel {
         ui_cards::TileLabel::default()
@@ -4897,7 +4903,8 @@ impl<H: HomeLike> CardSource<H> for HomeCards<'_, '_, '_> {
             return Art::Poster(None);
         }
         let facts = self.facts(i);
-        if self.deck() { Art::Still(facts) } else { Art::Poster(facts) }
+        let guard = self.home.spoilers;
+        if self.deck() { tile_facts::still(facts, guard) } else { tile_facts::poster(facts, guard) }
     }
 
     /// The Continue Watching still carries no label block under it: its footer is drawn ON the
