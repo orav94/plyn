@@ -323,22 +323,22 @@
    "test": "plxnative_modules::app::bridge::home_retention_tests::home_worker_results_cross_the_addressed_dispatcher_ingest_once"
   }
  ],
- "generated": "2026-12-07T09:11:05Z",
+ "generated": "2026-12-07T10:53:58Z",
  "metrics": [
   {
    "change30_pct": -0.6,
    "change7_pct": 8.4,
-   "d30": 468,
-   "delta30": -3,
+   "d30": 468.0,
+   "delta30": -3.0,
    "delta7": 36.0,
    "group": "ci",
    "id": "pr_wait",
    "kind": "wait",
    "label": "PR CI wait",
-   "n_now": 113,
-   "n_prev": 156,
-   "now": 465,
-   "prev7": 429.0,
+   "n_now": 114,
+   "n_prev": 155,
+   "now": 465.0,
+   "prev7": 429,
    "shown": true,
    "state": "flat",
    "state30": "flat",
@@ -368,10 +368,10 @@
    "unit": "s"
   },
   {
-   "change30_pct": 7.2,
+   "change30_pct": 7.0,
    "change7_pct": 6.5,
-   "d30": 2725.5,
-   "delta30": 195.5,
+   "d30": 2730.0,
+   "delta30": 191.0,
    "delta7": 179.0,
    "group": "ci",
    "id": "minutes",
@@ -389,10 +389,10 @@
    "unit": "s"
   },
   {
-   "change30_pct": 7.5,
+   "change30_pct": 7.4,
    "change7_pct": 3.9,
-   "d30": 1114,
-   "delta30": 83.5,
+   "d30": 1114.5,
+   "delta30": 83.0,
    "delta7": 45.5,
    "group": "ci",
    "id": "nightly|ARM build + gates / build + verify",
@@ -410,10 +410,10 @@
    "unit": "s"
   },
   {
-   "change30_pct": 19.1,
+   "change30_pct": 18.8,
    "change7_pct": 3.6,
-   "d30": 361,
-   "delta30": 69.0,
+   "d30": 362,
+   "delta30": 68.0,
    "delta7": 15.0,
    "group": "ci",
    "id": "ci|armv7 cross-build and artifact assertions",
@@ -431,10 +431,10 @@
    "unit": "s"
   },
   {
-   "change30_pct": -1.5,
+   "change30_pct": -3.3,
    "change7_pct": 12.6,
-   "d30": 436.5,
-   "delta30": -6.5,
+   "d30": 444.5,
+   "delta30": -14.5,
    "delta7": 48.0,
    "group": "ci",
    "id": "ci|host unit tests (default features)",
@@ -494,10 +494,10 @@
    "unit": "s"
   },
   {
-   "change30_pct": 48.5,
+   "change30_pct": 48.1,
    "change7_pct": 3.7,
-   "d30": 215.5,
-   "delta30": 104.5,
+   "d30": 216.0,
+   "delta30": 104.0,
    "delta7": 11.5,
    "group": "ci",
    "id": "sim|macOS simulator build + launch",
@@ -515,10 +515,10 @@
    "unit": "s"
   },
   {
-   "change30_pct": -2.3,
+   "change30_pct": -3.3,
    "change7_pct": 6.2,
-   "d30": 300,
-   "delta30": -7.0,
+   "d30": 303,
+   "delta30": -10.0,
    "delta7": 17.0,
    "group": "ci",
    "id": "ci|host python/shell/C gates",
@@ -557,10 +557,10 @@
    "unit": "s"
   },
   {
-   "change30_pct": -31.4,
+   "change30_pct": -30.5,
    "change7_pct": 6.0,
-   "d30": 398.5,
-   "delta30": -125.0,
+   "d30": 393.5,
+   "delta30": -120.0,
    "delta7": 15.5,
    "group": "ci",
    "id": "ci|host unit tests (hostsim)",
@@ -599,10 +599,10 @@
    "unit": "s"
   },
   {
-   "change30_pct": 27.7,
+   "change30_pct": 30.4,
    "change7_pct": 2.5,
-   "d30": 195,
-   "delta30": 54.0,
+   "d30": 191,
+   "delta30": 58.0,
    "delta7": 6.0,
    "group": "ci",
    "id": "ci|host lint + type-checks",
@@ -622,7 +622,7 @@
   {
    "change30_pct": 54.2,
    "change7_pct": 5.7,
-   "d30": 24,
+   "d30": 24.0,
    "delta30": 13.0,
    "delta7": 2.0,
    "group": "ci",
@@ -643,7 +643,7 @@
   {
    "change30_pct": 50.0,
    "change7_pct": 7.1,
-   "d30": 20,
+   "d30": 20.0,
    "delta30": 10.0,
    "delta7": 2.0,
    "group": "ci",
