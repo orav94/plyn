@@ -1,4 +1,4 @@
-{"updated":"2026-12-07T18:32:13Z",
+{"updated":"2026-12-07T18:39:33Z",
 "ci":[
 {"id":34360420851,"at":"2026-09-09T13:57:20Z","sha":"d1f68d901","title":"license: elect GPL-3.0-or-later and replace the NDK getauxval polyfill with an own shim","pr":null,"conclusion":"failure","attempt":1,"jobs":{"cross-build (armv7) + artifact assertions":185},"failed":["host checks (NOT a device gate)"]},
 {"id":34362094702,"at":"2026-09-09T14:12:34Z","sha":"ec91b3e5c","title":"fix(tv-capture-bench): declare the POSIX/GNU surface instead of relying on default dialect","pr":null,"conclusion":"failure","attempt":1,"jobs":{"cross-build (armv7) + artifact assertions":165},"failed":["host checks (NOT a device gate)"]},
@@ -6605,7 +6605,8 @@
 {"id":47868141446,"at":"2026-12-07T16:50:45Z","sha":"56860f77b","title":"screens: fix the backdrop-name test for Home's vignette shade","pr":1633,"event":"pull_request","conclusion":"success","attempt":3,"jobs":{"macOS tests against bundled FFmpeg and ASS":307,"macOS simulator build + launch":374,"Linux simulator build + launch":321,"Windows launcher syntax":19},"wall":1586},
 {"id":47873614615,"at":"2026-12-07T17:01:24Z","sha":"c53d41bf1","title":"Tune gradient overlay on Home and Details pages","pr":1633,"conclusion":"failure","attempt":1,"jobs":{"macOS simulator build + launch":321,"Windows launcher syntax":20,"Linux simulator build + launch":426}},
 {"id":47878119773,"at":"2026-12-07T17:23:18Z","sha":"15877e8d2","title":"fix(playback): burn subtitles when a remux dies under the side reader","pr":1704,"event":"pull_request","conclusion":"success","attempt":1,"jobs":{"Linux simulator build + launch":414,"macOS tests against bundled FFmpeg and ASS":261,"macOS simulator build + launch":313,"Windows launcher syntax":21}},
-{"id":47879833907,"at":"2026-12-07T17:31:39Z","sha":"a827f5301","title":"companion: track PMS envelope commandID and emit full active timeline attributes","pr":1703,"event":"pull_request","conclusion":"success","attempt":1,"jobs":{"macOS simulator build + launch":361,"Linux simulator build + launch":327,"Windows launcher syntax":18,"macOS tests against bundled FFmpeg and ASS":189}}
+{"id":47879833907,"at":"2026-12-07T17:31:39Z","sha":"a827f5301","title":"companion: track PMS envelope commandID and emit full active timeline attributes","pr":1703,"event":"pull_request","conclusion":"success","attempt":1,"jobs":{"macOS simulator build + launch":361,"Linux simulator build + launch":327,"Windows launcher syntax":18,"macOS tests against bundled FFmpeg and ASS":189}},
+{"id":47890222353,"at":"2026-12-07T18:24:22Z","sha":"27d7de70b","title":"list-caps: class the Subtitle style panel's section split","pr":1650,"event":"pull_request","conclusion":"failure","attempt":1,"jobs":{"macOS tests against bundled FFmpeg and ASS":240,"Windows launcher syntax":23,"Linux simulator build + launch":376}}
 ],
 "nightly":[
 {"id":35412511191,"at":"2026-09-19T01:23:39Z","sha":"6d0599e36","title":"ci: nightly runs as a dry run on the pull requests that change it","pr":140,"event":"pull_request","conclusion":"failure","attempt":1,"jobs":{"plan today's nightly":10},"failed":["ARM build + gates / build + verify"]},
