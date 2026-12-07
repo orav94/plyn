@@ -323,13 +323,13 @@
    "test": "plxnative_modules::app::bridge::home_retention_tests::home_worker_results_cross_the_addressed_dispatcher_ingest_once"
   }
  ],
- "generated": "2026-12-07T23:10:47Z",
+ "generated": "2026-12-07T23:17:01Z",
  "metrics": [
   {
-   "change30_pct": -1.5,
+   "change30_pct": -1.6,
    "change7_pct": 8.3,
-   "d30": 471.5,
-   "delta30": -7.0,
+   "d30": 472.0,
+   "delta30": -7.5,
    "delta7": 35.5,
    "group": "ci",
    "id": "pr_wait",
@@ -389,10 +389,10 @@
    "unit": "s"
   },
   {
-   "change30_pct": 7.1,
+   "change30_pct": 7.0,
    "change7_pct": 3.4,
-   "d30": 1114,
-   "delta30": 79,
+   "d30": 1114.5,
+   "delta30": 78.5,
    "delta7": 39.5,
    "group": "ci",
    "id": "nightly|ARM build + gates / build + verify",
@@ -622,8 +622,8 @@
   {
    "change30_pct": 54.2,
    "change7_pct": 4.2,
-   "d30": 24,
-   "delta30": 13,
+   "d30": 24.0,
+   "delta30": 13.0,
    "delta7": 1.5,
    "group": "ci",
    "id": "nightly|publish nightly prerelease",
@@ -641,10 +641,10 @@
    "unit": "s"
   },
   {
-   "change30_pct": 45.0,
+   "change30_pct": 41.5,
    "change7_pct": 1.8,
-   "d30": 20,
-   "delta30": 9,
+   "d30": 20.5,
+   "delta30": 8.5,
    "delta7": 0.5,
    "group": "ci",
    "id": "nightly|plan today's nightly",
