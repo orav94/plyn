@@ -732,6 +732,22 @@ fn native_a_yellow_pick_colours_the_ink_and_not_the_box() {
     assert!(mostly_fill(&rects, |px| px[0] >= 250 && (0xe0..=0xec).contains(&px[1]) && px[2] <= 0x30), "the ink is the palette yellow");
 }
 
+/// **A cue of only hard spaces draws no box.** SAMI's `&nbsp;` clear packets stay an event (they end
+/// the cue before them) and draw nothing with no background; a box must not turn them into an empty
+/// dark rectangle on screen for their whole duration.
+#[test]
+#[ignore = "requires the pinned native host libass artifact and packaged fonts"]
+fn native_a_hard_space_cue_draws_no_box() {
+    for background in SubtitleBackground::LADDER {
+        for size in SIZES {
+            let picks = TextStyle { background, ..style(size, SubtitlePosition::Low) };
+            let clear = text_ass::convert("<P Class=ENCC>&nbsp;</P>", TextDialect::Sami).expect("a clear packet is an event");
+            let rects = text_frame(&picks, &[Cue { style: text_ass::style_name(clear.align), body: clear.body }]);
+            assert!(pixels(&rects).all(|(_, _, px)| px[3] == 0), "{size:?} {background:?}: a hard-space cue is invisible");
+        }
+    }
+}
+
 /// Most of the plain fill of `rects` (there is some) is `ink`, as [`mostly`] for a frame.
 fn mostly_fill(rects: &[Rect], ink: impl Fn(&[u8; 4]) -> bool) -> bool {
     let fill = solid_fill(rects);

@@ -179,6 +179,10 @@ pub fn visible_chars(body: &str) -> usize {
 
 // ---- parsing ----------------------------------------------------------------------------------
 
+/// The override that hides a boxed style's box for one event: `BackColour`'s alpha fully
+/// transparent (libass draws a `BorderStyle` 4 box in `BackColour`, `add_background`).
+const NO_BOX: &str = "\\4a&HFF&";
+
 #[derive(Clone, Debug, PartialEq)]
 enum Piece {
     Ch(char),
@@ -528,8 +532,11 @@ fn normalize(pieces: Vec<Piece>) -> Option<Vec<Piece>> {
     if any_visible {
         Some(out)
     } else {
-        // A cue that is only hard spaces is still an event (SAMI's `&nbsp;` clear packets).
-        any_nbsp.then(|| vec![Piece::Nbsp])
+        // A cue that is only hard spaces is still an event (SAMI's `&nbsp;` clear packets). It draws
+        // nothing, and must not draw a box either: libass boxes the line a `\h` occupies under the
+        // background's `BorderStyle` 4, so the box's colour is made fully transparent for this event.
+        // With no background the tag changes no pixel (the back colour is already transparent).
+        any_nbsp.then(|| vec![Piece::Tag(NO_BOX.to_string()), Piece::Nbsp])
     }
 }
 

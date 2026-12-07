@@ -66,7 +66,7 @@ fn edges_are_trimmed_and_empty_lines_collapse() {
         assert_eq!(convert(empty, TextDialect::Srt), None, "{empty:?}");
         assert_eq!(convert(empty, TextDialect::Plain), None, "{empty:?}");
     }
-    assert_eq!(plain("\\h").as_str(), "\\h", "a whole cue of one hard space stays an event");
+    assert_eq!(plain("\\h").as_str(), "{\\4a&HFF&}\\h", "a whole cue of one hard space stays an event, with no box");
     assert_eq!(plain("a\\N\\h\\Nb"), "a\\Nb", "a line of only hard spaces is an empty line");
     assert_eq!(plain("a\\hb"), "a\\hb", "an interior hard space is kept");
 }
