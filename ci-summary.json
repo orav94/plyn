@@ -323,21 +323,21 @@
    "test": "plxnative_modules::app::bridge::home_retention_tests::home_worker_results_cross_the_addressed_dispatcher_ingest_once"
   }
  ],
- "generated": "2026-12-07T23:17:01Z",
+ "generated": "2026-12-07T23:49:06Z",
  "metrics": [
   {
-   "change30_pct": -1.6,
-   "change7_pct": 8.3,
-   "d30": 472.0,
-   "delta30": -7.5,
-   "delta7": 35.5,
+   "change30_pct": -2.1,
+   "change7_pct": 8.2,
+   "d30": 474,
+   "delta30": -10,
+   "delta7": 35,
    "group": "ci",
    "id": "pr_wait",
    "kind": "wait",
    "label": "PR CI wait",
-   "n_now": 120,
+   "n_now": 121,
    "n_prev": 157,
-   "now": 464.5,
+   "now": 464,
    "prev7": 429,
    "shown": true,
    "state": "flat",
@@ -347,10 +347,10 @@
    "unit": "s"
   },
   {
-   "change30_pct": 2.0,
+   "change30_pct": 1.5,
    "change7_pct": 9.4,
-   "d30": 455,
-   "delta30": 9.0,
+   "d30": 457.0,
+   "delta30": 7.0,
    "delta7": 40.0,
    "group": "ci",
    "id": "push_wait",
@@ -473,10 +473,10 @@
    "unit": "s"
   },
   {
-   "change30_pct": 34.8,
+   "change30_pct": 34.3,
    "change7_pct": 13.1,
-   "d30": 305.0,
-   "delta30": 106.0,
+   "d30": 306,
+   "delta30": 105,
    "delta7": 47.5,
    "group": "ci",
    "id": "sim|Linux simulator build + launch",
@@ -494,10 +494,10 @@
    "unit": "s"
   },
   {
-   "change30_pct": 46.6,
+   "change30_pct": 46.3,
    "change7_pct": 2.4,
-   "d30": 215.5,
-   "delta30": 100.5,
+   "d30": 216,
+   "delta30": 100,
    "delta7": 7.5,
    "group": "ci",
    "id": "sim|macOS simulator build + launch",
@@ -580,8 +580,8 @@
   {
    "change30_pct": 17.2,
    "change7_pct": 10.0,
-   "d30": 215.0,
-   "delta30": 37.0,
+   "d30": 215,
+   "delta30": 37,
    "delta7": 23.0,
    "group": "ci",
    "id": "sim|macOS tests against bundled FFmpeg and ASS",
@@ -664,8 +664,8 @@
   {
    "change30_pct": 5.0,
    "change7_pct": 5.0,
-   "d30": 20.0,
-   "delta30": 1.0,
+   "d30": 20,
+   "delta30": 1,
    "delta7": 1.0,
    "group": "ci",
    "id": "sim|Windows launcher syntax",
