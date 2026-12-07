@@ -1,6 +1,6 @@
 //! Reusable retui leaves + shared helpers. These are the "reusable UI elements":
 //! Button, CircleButton, TabPill, TransportButton, PageDots, Badge, plus the shared art-card
-//! core (`card`/`draw_card`) and the poster-resolve helper. (Multi-line text wrapping
+//! core (`card`/`draw_art_peaked`) and the poster-resolve helper. (Multi-line text wrapping
 //! now lives in the `TextView` primitive in `text_view.rs`.)
 use crate::art_fit::{place, ArtFit, Derive, Ink, Placement};
 use crate::hstack::{Align as StackAlign, HStack, Item as HItem};

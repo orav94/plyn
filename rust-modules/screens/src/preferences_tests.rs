@@ -294,7 +294,7 @@ fn the_audio_page_has_a_subtitle_color_row_that_follows_the_live_pick() {
 }
 
 /// Every field belongs to exactly the page whose list shows it: the Audio & subtitles page lists
-/// its four account fields and the two Look rows (this app's own) and nothing else, the Video &
+/// its four account fields, Subtitle timing and the Look rows (this app's own) and nothing else, the Video &
 /// playback page the rest of the local ones, so a picker's
 /// `kind()` (its crumb, its copy, whether it loads the Plex account) can never disagree with the
 /// list that opened it.

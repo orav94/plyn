@@ -25,7 +25,7 @@ fn ids(inputs: &RootInputs) -> Vec<RootId> {
     (0..form.table.n_rows() as usize).filter_map(|i| form.id_at(i).cloned()).collect()
 }
 
-/// The board's root (Sv2-1): four groups in order, thirteen rows for a signed-in multi-profile
+/// The board's root (Sv2-1): four groups in order, the rows listed below for a signed-in multi-profile
 /// set — and no row carries a sub-line, because the sentence lives beside the table.
 #[test]
 fn the_root_is_four_groups_of_rows_without_sub_lines() {

@@ -252,8 +252,8 @@ pub enum Icon {
     Sort,
     /// Permanent deletion, distinct from the reversible Remove actions' X.
     Trash,
-    /// Two crossing arrows: a play in an order the server picks (the item menu's and the show
-    /// hero's … *Shuffle* row). Our own drawing in the stroked inline family (`sort.svg`'s 2.2
+    /// Two crossing arrows: a play in an order the server picks (the item menu's *Shuffle*
+    /// row and the show page's own Shuffle disc). Our own drawing in the stroked inline family (`sort.svg`'s 2.2
     /// stroke and round caps): ONE `<path>`, four open subpaths, the two curves crossing at the
     /// centre and each ending under its own arrowhead; strokes of one path union, so the crossing
     /// wears no seam.

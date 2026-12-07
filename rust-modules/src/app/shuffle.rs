@@ -1,5 +1,5 @@
 //! **Shuffle a show or a season**: the item menu's Shuffle row (a show card off the deck, a season
-//! tab, the show hero's `…`), one press that plays every episode under the container in an order the
+//! tab) or the show page's own Shuffle disc beside the round actions, one press that plays every episode under the container in an order the
 //! SERVER shuffles.
 //!
 //! The press needs one server answer before anything can play: the shuffled PlayQueue, whose
