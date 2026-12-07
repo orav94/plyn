@@ -406,8 +406,13 @@ pub(crate) fn movie_ctx(m: &plx_data::pms::PmsMovie) -> String {
 /// fetch and nothing else, and a slot warmed tens of minutes early must NOT be carrying the
 /// evict-protection a draw takes (see `ui::tex::warm_on`). At the tile's OWN 480×270 —
 /// `(server, path, w, h, png)` IS the store key, so a warm at any other size buys nothing.
-pub(crate) fn warm_up_next_still(sid: plx_plex::plex::ServerId, thumb: &str) {
-    plx_ui::widgets::warm_tex_on(sid.raw(), thumb, 480, 270, 0);
+pub(crate) fn warm_up_next_still(sid: plx_plex::plex::ServerId, next: &plx_media::route::UpNext) {
+    // The key the offer draws (`plx_appkit::up_next::draw_over`): veiled while the viewer's Hide
+    // spoilers setting holds the next episode's still back, the plain still otherwise.
+    let guard = plx_screens::registry::tile_facts::guard_of(plx_media::route::hide_spoilers());
+    let derive = guard.still_derive(plx_ui::tile::TileKind::Episode, plx_appkit::up_next::mark(next), None);
+    let (w, h) = plx_appkit::up_next::STILL_RES;
+    plx_ui::tex::warm_on(sid.raw(), &next.thumb, w, h, false, derive);
 }
 
 /// **The play start's capability value** (S0's edge, S2b): devcaps' write-once boot snapshot less the
@@ -747,6 +752,7 @@ fn request_episode_with(ps: &mut plx_media::route::PlaybackSession, meta: &mut p
         season: ep.season, index: ep.index, summary: ep.summary.clone(),
         year: ep.aired.get(..4).and_then(|s| s.parse().ok()).unwrap_or(0),
         dur_ms: ep.dur_ms, rating: ep.rating.clone(), thumb: ep.thumb.clone(), detail_rk: d.rk.clone(),
+        watched: ep.watched, resume_ms: ep.resume_ms,
     })));
     let title = if ep.title.is_empty() { &d.title } else { &ep.title };
     let context = plx_ui::fmt::episode_context(&d.title, ep.season, ep.index);

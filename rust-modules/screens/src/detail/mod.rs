@@ -5237,6 +5237,7 @@ impl DetailScreen {
             rating: ep.rating.clone(),
             thumb: ep.thumb.clone(),
             detail_rk: d.rk.clone(),
+            watched: ep.watched, resume_ms: ep.resume_ms,
         };
         fx.push(Fx::App(AppFx::Store(
             StoreId::Metadata,

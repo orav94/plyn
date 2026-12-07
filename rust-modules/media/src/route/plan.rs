@@ -1334,6 +1334,9 @@ pub struct UpNext {
     pub thumb: String,
     pub dur_ms: i64,
     pub resume_ms: i64,
+    /// `viewCount > 0` as the queue was built: with `resume_ms`, what the offer's Hide spoilers check
+    /// reads (`plx_appkit::up_next`), so a next episode the viewer has seen keeps its still.
+    pub watched: bool,
 }
 
 
@@ -1357,6 +1360,7 @@ pub(super) fn up_next_of(r: &plx_plex::plex::QueueRow) -> Option<UpNext> {
         thumb: r.thumb.clone(),
         dur_ms: r.dur_ms,
         resume_ms: r.resume_ms,
+        watched: r.watched,
     })
 }
 

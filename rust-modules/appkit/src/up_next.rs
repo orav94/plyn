@@ -40,7 +40,7 @@ use plx_ui::hstack::{Align, HStack, Item};
 use plx_ui::vstack::{Anchor, VStack};
 use plx_ui::label::{HAlign, Label};
 use plx_ui::theme;
-use plx_ui::widgets::{draw_card, Button, ControlGround};
+use plx_ui::widgets::{draw_art_peaked, Button, ControlGround};
 use plx_ui::{Env, Painter, Rect, View};
 use std::ffi::CString;
 use std::os::raw::c_int;
@@ -341,10 +341,23 @@ impl Look {
     pub const CLASSIC: Self = Self { credits: ButtonLook::CLASSIC, next: ButtonLook::CLASSIC, countdown: CountdownFace::FillSweep };
 }
 
+/// The size the offer's still is transcoded at (`warm_up_next_still` warms the same key).
+pub const STILL_RES: (c_int, c_int) = (480, 270);
+
+/// The queued episode's watch state, in the app's one vocabulary (`plx_ui::widgets::poster_mark`):
+/// in progress by the resume rule `PmsMovie::resume_frac` states (a resume point short of the end),
+/// else watched by its `viewCount`, else never started.
+pub fn mark(u: &plx_media::route::UpNext) -> plx_ui::widgets::PosterMark {
+    let resume = (u.resume_ms > 0 && u.dur_ms > 0 && u.resume_ms < u.dur_ms)
+        .then(|| plx_ui::tile::Resume { frac: u.resume_ms as f32 / u.dur_ms as f32, left_ms: u.dur_ms - u.resume_ms });
+    plx_ui::widgets::poster_mark(&plx_ui::tile::TileFacts { kind: plx_ui::tile::TileKind::Episode, watched: u.watched, resume, ..Default::default() })
+}
+
 /// **Draw the offer** over a [`Layout`] the caller already has: the compiled package's rects
 /// (`Standin::up_next`), placed at compile time, so nothing here measures a button.
 pub fn draw_over(
     ps: &plx_media::route::PlaybackSession,
+    spoilers: plx_ui::spoiler::Guard,
     l: &Layout,
     decor: Decor,
     look: Look,
@@ -364,16 +377,11 @@ pub fn draw_over(
     // both sides. The still is decoration on a focusable row, not a focusable tile itself, so it
     // keeps the card treatment (sheen + resting shadow) at rest scale.
     if decor.still {
-        draw_card(
-            p,
-            l.still,
-            plx_media::route::item_sid(plx_media::route::cur_sid(ps)).raw(),
-            &u.thumb,
-            (480, 270),
-            10.0,
-            false,
-            1.0,
-        );
+        // The next episode is unwatched more often than not: its still is held back while the viewer's
+        // Hide spoilers setting asks (`Guard::still_art`, from the queue row's own watch state).
+        let sid = plx_media::route::item_sid(plx_media::route::cur_sid(ps)).raw();
+        let art = spoilers.still_art(plx_ui::tile::TileKind::Episode, mark(u), sid, &u.thumb, STILL_RES);
+        draw_art_peaked(p, l.still, art, 10.0, false, 1.0, plx_ui::widgets::CARD_FOCUS_SCALE);
     }
 
     if decor.caption {

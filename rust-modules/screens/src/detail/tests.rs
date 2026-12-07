@@ -2870,6 +2870,7 @@ fn a_movie_trailer_disc_plays_the_extra_from_the_start() {
             rating: String::new(),
             thumb: String::new(),
             detail_rk: "show".into(),
+            watched: false, resume_ms: 0,
         },
     )));
     let mut screen = bare(&_guard, ServerId::UNSET, "movie");
@@ -3001,6 +3002,7 @@ fn a_trailer_disc_requires_both_rk_and_part() {
             rating: String::new(),
             thumb: String::new(),
             detail_rk: "show".into(),
+            watched: false, resume_ms: 0,
         },
     )));
     for extra in cases {

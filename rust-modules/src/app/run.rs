@@ -838,6 +838,7 @@ fn hud_model(
         stats: crate::app::diagnostics::enabled(),
         bitmap_key: plx_media::player::active_bitmap_key(playpos_ns),
         bitmap_by_key: plx_media::player::bitmap_by_key,
+        spoilers: plx_screens::registry::tile_facts::guard_of(plx_media::route::hide_spoilers()),
     }
 }
 
@@ -8158,6 +8159,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
             rating: String::new(),
             thumb: String::new(),
             detail_rk: "777".into(),
+            watched: false, resume_ms: 0,
         }))));
         assert!(super::super::bridge::player(&app.pages).is_some(), "the player is up before the command");
         perform_on_a_mounted_player(&mut app, HudCommand::GoToDetail, 100);

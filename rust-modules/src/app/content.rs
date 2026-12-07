@@ -480,6 +480,7 @@ mod held_feature_tests {
             rating: String::new(),
             thumb: String::new(),
             detail_rk: "show".into(),
+            watched: false, resume_ms: 0,
         }
     }
 
