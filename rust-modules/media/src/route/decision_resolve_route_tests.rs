@@ -1508,7 +1508,7 @@ fn a_retry_keeps_the_subtitle_offset_a_new_item_does_not() {
     let mut ps = PlaybackSession::IDLE;
     let _g = plx_base::testlock::serial();
     crate::player::reset_subtitle();
-    crate::player::set_subtitle_offset(2_000);
+    crate::player::restore_subtitle_offset(2_000);
     let retry = RetryContext {
             direct_play_mode: DirectPlayMode::Auto,
         resume_ns: 0,
@@ -1533,10 +1533,15 @@ fn a_retry_keeps_the_subtitle_offset_a_new_item_does_not() {
     reset_track_selection(&mut ps, plx_plex::plex::ServerId::UNSET, "rk-no-memory", Some(advanced));
     assert_eq!(crate::player::subtitle_offset_ms(), -2_000);
     crate::player::sidecar::select_without_fetch_for_test(23);
-    crate::player::reclamp_subtitle_offset();
+    ps.cur_sub_sid = 23;
+    ps.cur_sub_sidecar = true;
+    ps.cur_sub_client_drawable = true;
+    crate::player::reclamp_subtitle_offset(&ps);
     assert_eq!(crate::player::subtitle_offset_ms(), -2_000, "the sidecar landed again");
     reset_track_selection(&mut ps, plx_plex::plex::ServerId::UNSET, "rk-no-memory", Some(advanced));
-    crate::player::reclamp_subtitle_offset();
+    ps.cur_sub_sid = 0;
+    ps.cur_sub_sidecar = false;
+    crate::player::reclamp_subtitle_offset(&ps);
     assert_eq!(
         crate::player::subtitle_offset_ms(),
         0,
@@ -2673,7 +2678,7 @@ fn picking_a_different_subtitle_track_resets_the_offset_and_re_picking_it_keeps_
         "rk-subtitle-offset",
     );
     commit_subtitle_selection(&mut ps, 2, 88, true);
-    crate::player::set_subtitle_offset(1_500);
+    crate::player::restore_subtitle_offset(1_500);
 
     commit_subtitle_selection(&mut ps, 2, 88, true);
     assert_eq!(crate::player::subtitle_offset_ms(), 1_500, "the same track keeps its offset");
@@ -2681,14 +2686,14 @@ fn picking_a_different_subtitle_track_resets_the_offset_and_re_picking_it_keeps_
     commit_subtitle_selection(&mut ps, 3, 89, true);
     assert_eq!(crate::player::subtitle_offset_ms(), 0, "another track starts at zero");
 
-    crate::player::set_subtitle_offset(700);
+    crate::player::restore_subtitle_offset(700);
     commit_subtitle_selection(&mut ps, -1, 0, false);
     assert_eq!(crate::player::subtitle_offset_ms(), 0, "Off drops the offset too");
 
     reset_session(&mut ps);
     reset_player_control_for_test(&ps);
     crate::player::reset_subtitle();
-    crate::player::set_subtitle_offset(0);
+    crate::player::reset_subtitle_offset();
 }
 
 /// **A subtitle sync correction survives a resume of the same item.** `persist_subtitle_offset`
@@ -2709,7 +2714,7 @@ fn a_subtitle_offset_survives_a_resume_of_the_same_item() {
     apply_plan(&mut ps, Plan::default(), "rk-resume-a");
     swap_cur_sid_for_test(&mut ps, sid);
 
-    crate::player::set_subtitle_offset(1_800);
+    crate::player::restore_subtitle_offset(1_800);
     persist_subtitle_offset(&ps, 1_800);
     plx_base::storage_worker::drain_for_test();
 
@@ -2729,7 +2734,7 @@ fn a_subtitle_offset_survives_a_resume_of_the_same_item() {
 
     plx_plex::plex::reset_servers_for_test();
     crate::player::reset_subtitle();
-    crate::player::set_subtitle_offset(0);
+    crate::player::reset_subtitle_offset();
 }
 
 /// Issue #266: a START-FAILURE rescue of an enhanced playback resolves the retry WITHOUT the

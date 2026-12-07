@@ -407,5 +407,9 @@
   "settings.audio.group_subtitles": "Titrat",
   "settings.audio.group_look": "Pamja",
   "settings.playback.overridden_value": "Mbishkruar",
-  "settings.audio.page_copy": "Preferencat e gjuhës së audios dhe titrave sinkronizohen me llogarinë tënde Plex. Cilësimet e luajtjes i përkasin çdo profili."
+  "settings.audio.page_copy": "Preferencat e gjuhës së audios dhe titrave sinkronizohen me llogarinë tënde Plex. Cilësimet e luajtjes i përkasin çdo profili.",
+  "settings.playback.subtitle_timing_scope": "Sinkronizimi i titrave",
+  "settings.playback.subtitle_timing_scope.episode": "Për episod",
+  "settings.playback.subtitle_timing_scope.show": "Gjithë seriali",
+  "settings.playback.subtitle_timing_scope.copy": "Nëse një korrigjim sinkronizimi i bërë në një episod vlen edhe në nisjen e episodeve të tjera të serialit. «Gjithë seriali» nis një episod pa korrigjim me korrigjimin e fundit të një episodi tjetër, për titra në të njëjtën gjuhë dhe nga i njëjti burim. Një episod i korrigjuar ruan të vetin."
 }

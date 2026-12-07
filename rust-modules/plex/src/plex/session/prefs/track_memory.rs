@@ -197,7 +197,7 @@ impl AudioMemo {
 }
 
 impl SubtitleTrackMemo {
-    fn normalized(mut self) -> Self {
+    pub(in crate::plex::session) fn normalized(mut self) -> Self {
         drop_if_longer(&mut self.lang, LANG_MAX);
         drop_if_longer(&mut self.tag, TAG_MAX);
         drop_if_longer(&mut self.kind, KIND_MAX);

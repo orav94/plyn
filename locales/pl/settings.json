@@ -413,5 +413,9 @@
   "settings.audio.group_subtitles": "Napisy",
   "settings.audio.group_look": "Wygląd",
   "settings.playback.overridden_value": "Nadpisana",
-  "settings.audio.page_copy": "Preferencje języka dźwięku i napisów synchronizują się z kontem Plex. Ustawienia odtwarzania należą do każdego profilu."
+  "settings.audio.page_copy": "Preferencje języka dźwięku i napisów synchronizują się z kontem Plex. Ustawienia odtwarzania należą do każdego profilu.",
+  "settings.playback.subtitle_timing_scope": "Synchronizacja napisów",
+  "settings.playback.subtitle_timing_scope.episode": "Na odcinek",
+  "settings.playback.subtitle_timing_scope.show": "Cały serial",
+  "settings.playback.subtitle_timing_scope.copy": "Czy korekta synchronizacji zrobiona w jednym odcinku obowiązuje też na starcie pozostałych odcinków serialu. „Cały serial” uruchamia odcinek bez własnej korekty z ostatnią korektą z innego odcinka, dla napisów w tym samym języku i z tego samego źródła. Poprawiony odcinek zachowuje swoją."
 }

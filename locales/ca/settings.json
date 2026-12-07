@@ -410,5 +410,9 @@
   "settings.audio.group_subtitles": "Subtítols",
   "settings.audio.group_look": "Aspecte",
   "settings.playback.overridden_value": "Substituïda",
-  "settings.audio.page_copy": "Les preferències d'idioma de l'àudio i dels subtítols se sincronitzen amb el teu compte de Plex. Els paràmetres de reproducció pertanyen a cada perfil."
+  "settings.audio.page_copy": "Les preferències d'idioma de l'àudio i dels subtítols se sincronitzen amb el teu compte de Plex. Els paràmetres de reproducció pertanyen a cada perfil.",
+  "settings.playback.subtitle_timing_scope": "Sincronia dels subtítols",
+  "settings.playback.subtitle_timing_scope.episode": "Per episodi",
+  "settings.playback.subtitle_timing_scope.show": "Tota la sèrie",
+  "settings.playback.subtitle_timing_scope.copy": "Si una correcció de sincronia feta en un episodi també s’aplica en començar els altres episodis de la sèrie. «Tota la sèrie» comença un episodi sense corregir amb l’última correcció d’un altre episodi, per a subtítols del mateix idioma i origen. Un episodi corregit conserva la seva."
 }

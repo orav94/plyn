@@ -407,5 +407,9 @@
   "settings.audio.group_subtitles": "Feliratok",
   "settings.audio.group_look": "Megjelenés",
   "settings.playback.overridden_value": "Felülírva",
-  "settings.audio.page_copy": "Az hang- és feliratnyelvi beállítások szinkronizálódnak a Plex-fiókoddal. A lejátszási beállítások profilonként érvényesek."
+  "settings.audio.page_copy": "Az hang- és feliratnyelvi beállítások szinkronizálódnak a Plex-fiókoddal. A lejátszási beállítások profilonként érvényesek.",
+  "settings.playback.subtitle_timing_scope": "Feliratidőzítés",
+  "settings.playback.subtitle_timing_scope.episode": "Epizódonként",
+  "settings.playback.subtitle_timing_scope.show": "Egész sorozat",
+  "settings.playback.subtitle_timing_scope.copy": "Egy epizódon végzett időzítési korrekció a sorozat többi epizódjának indításakor is érvényes-e. „Egész sorozat” esetén a nem javított epizód egy másik epizód utolsó korrekciójával indul, azonos nyelvű és forrású feliratoknál. A javított epizód megtartja a sajátját."
 }

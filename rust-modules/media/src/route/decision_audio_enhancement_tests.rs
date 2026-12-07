@@ -4548,14 +4548,14 @@ fn sidecar_clock_the_viewers_timing_offset_composes_with_the_remux_correction() 
     let mut ps = PlaybackSession::IDLE;
     let _g = fresh_registry(&mut ps);
     let live = sidecar_over_admitted_remux(&mut ps);
-    let range = crate::player::subtitle_offset_range_ms();
+    let range = crate::player::subtitle_offset_range_ms(&ps);
     let playhead = remux_started_at(475_000_000_000, 83_000_000);
     measured(&mut ps, 474_474_000_000, 83_000_000, 475_000_000_000);
     crate::player::restore_subtitle_offset(500);
     // what `AssSubtitles::update` asks the renderer: the sampled position less the offset
     let asked_ms = crate::player::sidecar_clock_ns(&ps, playhead) / 1_000_000 - crate::player::subtitle_offset_ms();
     assert_eq!(asked_ms, 474_474 - 500, "a +500 ms delay shows the cue authored 500 ms earlier, in content time");
-    assert_eq!(crate::player::subtitle_offset_range_ms(), range, "the correction does not move the offset range");
+    assert_eq!(crate::player::subtitle_offset_range_ms(&ps), range, "the correction does not move the offset range");
     crate::player::restore_subtitle_offset(0);
     clear_remux_run(&mut ps);
     live.finish();

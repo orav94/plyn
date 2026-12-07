@@ -149,6 +149,48 @@ impl RemoteControl {
     }
 }
 
+/// **How far a subtitle timing correction reaches** for this profile (Settings > Audio & subtitles >
+/// Subtitle timing). `Episode`, the default, is what every build did: a correction belongs to the
+/// item it was tuned on. `Show` also starts an episode with no correction of its own at the one
+/// last tuned on another episode of the same show for a subtitle of the same language and origin
+/// (`route::inherited_subtitle_offset`); an episode's own correction, 0 included, still wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SubtitleTimingScope {
+    #[default]
+    #[serde(rename = "episode")]
+    Episode,
+    #[serde(rename = "show")]
+    Show,
+}
+
+impl SubtitleTimingScope {
+    /// Picker option order.
+    pub const LADDER: [SubtitleTimingScope; 2] = [SubtitleTimingScope::Episode, SubtitleTimingScope::Show];
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::Episode
+    }
+
+    /// Does a correction reach the show's other episodes?
+    pub fn whole_show(self) -> bool {
+        self == Self::Show
+    }
+
+    pub fn from_index(i: u8) -> SubtitleTimingScope {
+        match i {
+            1 => SubtitleTimingScope::Show,
+            _ => SubtitleTimingScope::Episode,
+        }
+    }
+
+    pub fn index(self) -> u8 {
+        match self {
+            SubtitleTimingScope::Episode => 0,
+            SubtitleTimingScope::Show => 1,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,6 +291,32 @@ mod tests {
         assert_eq!(RemoteControl::from_index(99), RemoteControl::On);
         assert!(!RemoteControl::Off.is_on());
         assert!(!RemoteControl::Off.is_default());
+    }
+
+    #[test]
+    fn subtitle_timing_scope_is_defaulted_to_the_episode_and_scoped_per_profile() {
+        use crate::plex::session::SubtitleTimingScopePref;
+        for json in ["{}", r#"{"subtitle_timing_scope":"future"}"#, r#"{"subtitle_timing_scope":null}"#, r#"{"subtitle_timing_scope":7}"#] {
+            let prefs: Preferences = serde_json::from_str(json).unwrap();
+            assert_eq!(prefs.subtitle_timing_scope, SubtitleTimingScope::Episode, "{json}");
+            assert!(prefs.subtitle_timing_scope.is_default());
+            let encoded = serde_json::to_value(&prefs).unwrap();
+            assert!(encoded.get("subtitle_timing_scope").is_none(), "the default is never written");
+        }
+        let prefs = Preferences::default();
+        let mut records = Vec::new();
+        assert!(put_own::<SubtitleTimingScopePref>(&mut records, "alice", "account", SubtitleTimingScope::Show));
+        assert_eq!(effective::<SubtitleTimingScopePref>(&prefs, own_prefs(&records, "alice", "account")), SubtitleTimingScope::Show);
+        for (user, account) in [("bob", "account"), ("alice", "other")] {
+            assert_eq!(effective::<SubtitleTimingScopePref>(&prefs, own_prefs(&records, user, account)), SubtitleTimingScope::Episode);
+        }
+        let encoded = serde_json::to_string(&records[0].prefs).unwrap();
+        assert!(encoded.contains(r#""subtitle_timing_scope":"show""#), "{encoded}");
+        assert_eq!(serde_json::from_str::<ProfilePrefs>(&encoded).unwrap(), records[0].prefs);
+        assert_eq!(SubtitleTimingScope::LADDER.map(SubtitleTimingScope::index), [0, 1]);
+        assert_eq!(SubtitleTimingScope::from_index(1), SubtitleTimingScope::Show);
+        assert_eq!(SubtitleTimingScope::from_index(99), SubtitleTimingScope::Episode);
+        assert!(SubtitleTimingScope::Show.whole_show() && !SubtitleTimingScope::Episode.whole_show());
     }
 }
 

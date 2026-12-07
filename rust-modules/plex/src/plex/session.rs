@@ -58,9 +58,9 @@
 use super::origin::Origin;
 use super::probe::Location;
 mod playback_options;
-pub use playback_options::{DetailAutoplay, DolbyVisionMode, InstantDpadSeeking, MarkerSkipMode, RemoteControl, UriEngine};
+pub use playback_options::{DetailAutoplay, DolbyVisionMode, InstantDpadSeeking, MarkerSkipMode, RemoteControl, SubtitleTimingScope, UriEngine};
 
-pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, UriEnginePref, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, put_own, stored_marker_grants, stored_server_catalog, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
+pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, put_own, stored_marker_grants, stored_server_catalog, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
     DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsPref,
     ProfilePrefsRecord, ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipIntervalPref,
     SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, UnderPostersPref};
@@ -2428,12 +2428,26 @@ pub type SubtitleOffsets = prefs::ProfileList<SubtitleOffsetEntry>;
 
 /// One item's remembered subtitle sync-timing correction, in milliseconds
 /// (`player::SUBTITLE_OFFSET_LATEST_MS`'s own unit and clamp).
+///
+/// An episode's entry also says which show it belongs to and which subtitle the correction was
+/// tuned against, so a profile that lets a correction reach the whole show
+/// ([`SubtitleTimingScope::Show`]) can start the show's other episodes from it
+/// (`route::inherited_subtitle_offset`). Both are omitted when absent, so an entry from before them
+/// (or a movie's) is written exactly as it was; an older build reads them as opaque
+/// [`extensions`](Self::extensions) and carries them through its own rewrite of the entry. Each
+/// parses softly: a value this build cannot read is absent, never the loss of the entry.
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq, Eq)]
 #[serde(default)]
 pub struct SubtitleOffsetEntry {
     pub machine_id: String,
     pub rating_key: String,
     pub offset_ms: i64,
+    /// The show of an episode (`PlayingItem::show_rk`); empty for anything that is not one.
+    #[serde(default, skip_serializing_if = "String::is_empty", deserialize_with = "prefs::de_offset_show_rk")]
+    pub show_rk: String,
+    /// The subtitle the correction was tuned against, as the track memory describes one.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "prefs::de_offset_subtitle")]
+    pub subtitle: Option<prefs::SubtitleTrackMemo>,
     #[serde(flatten, default, skip_serializing_if = "OpaqueExtensions::is_empty")]
     pub extensions: OpaqueExtensions,
 }
@@ -3143,7 +3157,7 @@ impl Session {
             machine_id: machine_id.to_string(),
             rating_key: rating_key.to_string(),
             offset_ms,
-            extensions: Default::default(),
+            ..Default::default()
         });
         let key = (machine_id.to_string(), rating_key.to_string());
         prefs::adopt_legacy_token_stamps(self);

@@ -188,7 +188,7 @@ fn an_account_stamp_round_trips_and_an_unreadable_one_costs_only_the_stamp() {
 fn with_memory_returns_none_when_unchanged_and_the_edited_session_otherwise() {
     let session = Session { client_id: "cid".into(), ..Default::default() };
     let key = ("m".to_string(), "rk".to_string());
-    let entry = |ms| SubtitleOffsetEntry { machine_id: "m".into(), rating_key: "rk".into(), offset_ms: ms, extensions: Default::default() };
+    let entry = |ms| SubtitleOffsetEntry { machine_id: "m".into(), rating_key: "rk".into(), offset_ms: ms, ..Default::default() };
 
     assert!(session.with_memory::<SubtitleOffsetEntry>(|m| m.upsert_with("u", "", &key, |_| None)).is_none());
     let next = session
@@ -220,7 +220,7 @@ fn a_queued_memory_edit_merges_against_the_file_it_finds() {
         cur.with_memory::<SubtitleOffsetEntry>(|m| {
             m.upsert_with("u", &stamp, &key, |_| {
                 Some(SubtitleOffsetEntry {
-                    machine_id: "m".into(), rating_key: "rk-second".into(), offset_ms: 200, extensions: Default::default(),
+                    machine_id: "m".into(), rating_key: "rk-second".into(), offset_ms: 200, ..Default::default()
                 })
             })
         })
@@ -246,7 +246,7 @@ fn the_tenure_moves_when_the_session_is_revoked() {
 // ---- SO: offsets are account-bound, with legacy unstamped records adopted -----------------------
 
 fn offset(rating_key: &str, offset_ms: i64) -> SubtitleOffsetEntry {
-    SubtitleOffsetEntry { machine_id: "m".into(), rating_key: rating_key.into(), offset_ms, extensions: Default::default() }
+    SubtitleOffsetEntry { machine_id: "m".into(), rating_key: rating_key.into(), offset_ms, ..Default::default() }
 }
 
 fn offset_key(rating_key: &str) -> (String, String) {
@@ -367,7 +367,7 @@ fn a_login_over_another_accounts_session_does_not_inherit_its_library_views() {
     });
     first.prefs.last_library.push(LastLibrary {
         user: "u".into(),
-        libs: vec![TypedLib { kind: "movie".into(), machine_id: "m".into(), key: 1, extensions: Default::default() }],
+        libs: vec![TypedLib { kind: "movie".into(), machine_id: "m".into(), key: 1, ..Default::default() }],
         extensions: Default::default(),
     });
     save(&first);
@@ -445,7 +445,7 @@ fn a_login_keeps_what_belongs_to_the_same_account_identity_whatever_its_token() 
     });
     first.prefs.last_library.push(LastLibrary {
         user: "u".into(),
-        libs: vec![TypedLib { kind: "movie".into(), machine_id: "m".into(), key: 1, extensions: Default::default() }],
+        libs: vec![TypedLib { kind: "movie".into(), machine_id: "m".into(), key: 1, ..Default::default() }],
         extensions: Default::default(),
     });
     let kept = |s: &Session| (s.home_pins.len(), s.recent_searches.len(),
@@ -482,7 +482,7 @@ fn put_four(session: &mut Session, account: &str) {
         user: String::new(),
         account: account.into(),
         items: vec![SubtitleOffsetEntry {
-            machine_id: "m".into(), rating_key: "rk".into(), offset_ms: 450, extensions: Default::default(),
+            machine_id: "m".into(), rating_key: "rk".into(), offset_ms: 450, ..Default::default()
         }],
         ..Default::default()
     });
@@ -737,4 +737,74 @@ fn a_different_owner_reads_none_of_the_four_and_an_unnamed_roster_leaves_them() 
     assert!(unnamed.prefs.subtitle_offsets.iter().any(|r| r.account == old));
     assert!(unnamed.prefs.track_memory.iter().any(|r| r.account == old));
     assert!(unnamed.prefs.plaintext_consent.iter().any(|c| c.account == old));
+}
+
+/// The descriptor of an embedded English text subtitle, as the track memory records one.
+fn english_text() -> prefs::SubtitleTrackMemo {
+    prefs::SubtitleTrackMemo { lang: "eng".into(), kind: "text".into(), ..Default::default() }
+}
+
+/// **A subtitle offset written before the show and the track existed reads and writes unchanged.**
+/// `{machine_id, rating_key, offset_ms}` and nothing else, byte for byte, and with no show and no
+/// track it still forgets at 0.
+#[test]
+fn an_offset_entry_from_before_the_show_scope_round_trips_unchanged() {
+    let old = json!({ "machine_id": "m", "rating_key": "rk", "offset_ms": -1500 });
+    let entry: SubtitleOffsetEntry = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(entry, SubtitleOffsetEntry { machine_id: "m".into(), rating_key: "rk".into(), offset_ms: -1500, ..Default::default() });
+    assert_eq!(serde_json::to_value(&entry).unwrap(), old, "written exactly as it was read");
+    let list: ProfileList<SubtitleOffsetEntry> =
+        serde_json::from_value(json!({ "user": "u", "items": [old.clone(), { "machine_id": "m", "rating_key": "x", "offset_ms": 0 }] })).unwrap();
+    assert_eq!(serde_json::to_value(&list).unwrap()["items"][0], old);
+    assert!(SubtitleOffsetEntry { offset_ms: 0, ..entry.clone() }.forgets(), "a bare 0 is Original and needs no record");
+}
+
+/// **What this build adds, an older build keeps.** An older build's entry is
+/// `{machine_id, rating_key, offset_ms}` plus a flattened `extensions` map: it reads the show and the
+/// track into that map and writes them back as they were, so a correction it re-tunes on the same
+/// episode keeps naming its show.
+#[test]
+fn an_older_build_carries_the_show_and_the_track_through_its_own_rewrite() {
+    #[derive(Serialize, Deserialize)]
+    struct OlderBuild {
+        machine_id: String,
+        rating_key: String,
+        offset_ms: i64,
+        #[serde(flatten)]
+        extensions: OpaqueExtensions,
+    }
+    let new = SubtitleOffsetEntry {
+        machine_id: "m".into(), rating_key: "rk".into(), offset_ms: -800,
+        show_rk: "77".into(), subtitle: Some(english_text()), ..Default::default()
+    };
+    let wire = serde_json::to_value(&new).unwrap();
+    assert_eq!(wire["show_rk"], json!("77"));
+    assert_eq!(wire["subtitle"]["lang"], json!("eng"));
+    let mut older: OlderBuild = serde_json::from_value(wire).unwrap();
+    assert_eq!(older.offset_ms, -800);
+    older.offset_ms = -900; // the older build re-tunes it
+    let back: SubtitleOffsetEntry = serde_json::from_value(serde_json::to_value(&older).unwrap()).unwrap();
+    assert_eq!(back, SubtitleOffsetEntry { offset_ms: -900, ..new }, "the show and the track survive");
+    assert!(back.extensions.is_empty(), "and are read as this build's own fields, not opaque keys");
+}
+
+/// The new fields parse softly and within their bounds: a value this build cannot read is absent,
+/// never the loss of the entry, and an episode's 0 is kept only when it names its show AND its track.
+#[test]
+fn the_show_and_the_track_parse_softly_and_an_episodes_zero_is_a_record() {
+    for (show, subtitle) in [(json!(17), json!("eng")), (json!(null), json!(5)), (json!("x".repeat(40)), json!({ "kind": [1] }))] {
+        let e: SubtitleOffsetEntry = serde_json::from_value(json!({
+            "machine_id": "m", "rating_key": "rk", "offset_ms": 300, "show_rk": show, "subtitle": subtitle,
+        })).unwrap();
+        assert_eq!((e.offset_ms, e.show_rk.as_str(), e.subtitle.as_ref()), (300, "", None), "{show} / {subtitle}");
+    }
+    let long_title = prefs::SubtitleTrackMemo { title: "t".repeat(200), ..english_text() };
+    let e: SubtitleOffsetEntry = serde_json::from_value(json!({
+        "machine_id": "m", "rating_key": "rk", "offset_ms": 0, "show_rk": "77", "subtitle": long_title,
+    })).unwrap();
+    assert!(e.subtitle.as_ref().unwrap().title.len() <= prefs::TRACK_MEMORY_TITLE_MAX, "a title is cut to the track memory's bound");
+    assert!(!e.forgets(), "an episode set back to 0 against a known track has chosen 0");
+    assert!(SubtitleOffsetEntry { subtitle: None, ..e.clone() }.forgets(), "a 0 with no track is Original");
+    assert!(SubtitleOffsetEntry { show_rk: String::new(), ..e.clone() }.forgets(), "a 0 that names no show is Original");
+    assert!(!SubtitleOffsetEntry { offset_ms: 200, subtitle: None, show_rk: String::new(), ..e }.forgets());
 }

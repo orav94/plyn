@@ -407,5 +407,9 @@
   "settings.audio.group_subtitles": "Ondertitels",
   "settings.audio.group_look": "Uiterlijk",
   "settings.playback.overridden_value": "Overschreven",
-  "settings.audio.page_copy": "Taalvoorkeuren voor audio en ondertitels worden gesynchroniseerd met je Plex-account. Afspeelinstellingen horen bij elk profiel."
+  "settings.audio.page_copy": "Taalvoorkeuren voor audio en ondertitels worden gesynchroniseerd met je Plex-account. Afspeelinstellingen horen bij elk profiel.",
+  "settings.playback.subtitle_timing_scope": "Ondertiteltiming",
+  "settings.playback.subtitle_timing_scope.episode": "Per aflevering",
+  "settings.playback.subtitle_timing_scope.show": "Hele serie",
+  "settings.playback.subtitle_timing_scope.copy": "Of een timingcorrectie op één aflevering ook geldt bij het starten van de andere afleveringen van de serie. ‘Hele serie’ start een niet-gecorrigeerde aflevering met de laatste correctie van een andere aflevering, voor ondertitels in dezelfde taal en uit dezelfde bron. Een gecorrigeerde aflevering houdt de eigen correctie."
 }

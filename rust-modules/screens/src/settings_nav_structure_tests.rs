@@ -174,7 +174,7 @@ fn every_audio_and_subtitles_field_pushes_its_picker() {
     let (_, snapshot) = PreferenceRequest::fixture_for_test(user, 81, AudioPreferences::default());
     let request = PreferenceRequest::capture().expect("the host captures the stamped fixture seat");
     let items = super::super::preferences::nav_items_for_test(super::super::preferences::Kind::AudioSubtitles, Some(&AudioPreferences::default()));
-    assert_eq!(items.len(), 7, "the four account fields and the three Look rows (subtitle size, position and color): {items:?}");
+    assert_eq!(items.len(), 8, "the four account fields, Subtitle timing and the three Look rows (subtitle size, position and color): {items:?}");
     assert_every_nav_item_pushes_exactly_its_dest("audio & subtitles", &items, &|| {
         let (mut d, mut rig, id) = consent_opened(SettingsPage::AudioSubtitles);
         frame(&mut d, &mut rig, 32, vec![]);
@@ -304,6 +304,7 @@ struct PlaybackCells {
     next_episode: plx_media::route::NextEpisodeMode,
     instant_dpad_seeking: plx_plex::plex::session::InstantDpadSeeking,
     remote_control: plx_plex::plex::session::RemoteControl,
+    subtitle_timing_scope: plx_plex::plex::session::SubtitleTimingScope,
     uri_engine: plx_plex::plex::session::UriEngine,
     dolby_vision: plx_plex::plex::session::DolbyVisionMode,
     deck_press: plx_media::route::DeckPress,
@@ -313,7 +314,7 @@ impl PlaybackCells {
     fn capture() -> Self {
         use plx_media::route as r;
         PlaybackCells { quality: r::quality(), direct_play: r::direct_play_mode(), size: r::subtitle_size(),
-            position: r::subtitle_position(), tone: plx_media::player::subtitle_tone(), hdr: r::hdr_overlay_brightness(), next_episode: r::next_episode_mode(), instant_dpad_seeking: r::instant_dpad_seeking(), remote_control: r::remote_control(), uri_engine: r::uri_engine(),
+            position: r::subtitle_position(), tone: plx_media::player::subtitle_tone(), hdr: r::hdr_overlay_brightness(), next_episode: r::next_episode_mode(), instant_dpad_seeking: r::instant_dpad_seeking(), remote_control: r::remote_control(), subtitle_timing_scope: r::subtitle_timing_scope(), uri_engine: r::uri_engine(),
             dolby_vision: r::dolby_vision_mode(), deck_press: r::deck_press(), skip: r::skip_interval() }
     }
 }
@@ -323,7 +324,7 @@ impl Drop for PlaybackCells {
         r::restore_quality(self.quality); r::restore_direct_play_mode(self.direct_play);
         r::restore_subtitle_size(self.size); r::restore_subtitle_position(self.position);
         plx_media::player::restore_subtitle_tone(self.tone);
-        r::restore_hdr_overlay_brightness(self.hdr); r::restore_next_episode_mode(self.next_episode); r::restore_instant_dpad_seeking(self.instant_dpad_seeking); r::restore_remote_control(self.remote_control); r::restore_uri_engine(self.uri_engine);
+        r::restore_hdr_overlay_brightness(self.hdr); r::restore_next_episode_mode(self.next_episode); r::restore_instant_dpad_seeking(self.instant_dpad_seeking); r::restore_remote_control(self.remote_control); r::restore_subtitle_timing_scope(self.subtitle_timing_scope); r::restore_uri_engine(self.uri_engine);
         r::restore_dolby_vision_mode(self.dolby_vision); r::restore_deck_press(self.deck_press); r::restore_skip_interval(self.skip);
     }
 }
@@ -377,6 +378,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
     r::restore_skip_interval(*ses::SkipInterval::LADDER.last().unwrap());
     r::restore_instant_dpad_seeking(*ses::InstantDpadSeeking::LADDER.last().unwrap());
     r::restore_remote_control(*ses::RemoteControl::LADDER.last().unwrap());
+    r::restore_subtitle_timing_scope(*ses::SubtitleTimingScope::LADDER.last().unwrap());
     r::restore_uri_engine(*ses::UriEngine::LADDER.last().unwrap());
     r::restore_dolby_vision_mode(*ses::DolbyVisionMode::LADDER.last().unwrap());
     let captured = ses::ProfilePrefs {
@@ -386,6 +388,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
         next_episode_mode: ses::NextEpisodeMode::LADDER.last().copied(), deck_press: ses::DeckPress::LADDER.last().copied(),
         skip_interval: ses::SkipInterval::LADDER.last().copied(), instant_dpad_seeking: ses::InstantDpadSeeking::LADDER.last().copied(),
         remote_control: ses::RemoteControl::LADDER.last().copied(),
+        subtitle_timing_scope: ses::SubtitleTimingScope::LADDER.last().copied(),
         uri_engine: ses::UriEngine::LADDER.last().copied(), dolby_vision_mode: ses::DolbyVisionMode::LADDER.last().copied(),
         ..Default::default()
     };
@@ -401,6 +404,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
         PickerKind::SkipInterval => ladder_last(ses::SkipInterval::LADDER.len()),
         PickerKind::InstantDpadSeeking => ladder_last(ses::InstantDpadSeeking::LADDER.len()),
         PickerKind::RemoteControl => ladder_last(ses::RemoteControl::LADDER.len()),
+        PickerKind::SubtitleTimingScope => ladder_last(ses::SubtitleTimingScope::LADDER.len()),
         PickerKind::UriEngine => ladder_last(ses::UriEngine::LADDER.len()),
         PickerKind::DolbyVision => ladder_last(ses::DolbyVisionMode::LADDER.len()),
         other => panic!("{other:?} is not a local picker"),
@@ -436,7 +440,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
         let (_, snapshot) = PreferenceRequest::fixture_for_test(user, 81, prefs.clone());
         let request = PreferenceRequest::capture().expect("the host captures the stamped fixture seat");
         let items = super::super::preferences::nav_items_for_test(super::super::preferences::Kind::AudioSubtitles, Some(&prefs));
-        assert_eq!(items.len(), 7, "every Audio & Subtitles picker is in the table: {items:?}");
+        assert_eq!(items.len(), 8, "every Audio & Subtitles picker is in the table: {items:?}");
         for &(row, dest) in &items {
             let SettingsPage::Picker(kind) = dest else { panic!("an Audio row pushes a picker: {dest:?}") };
             let line = match kind {
@@ -447,6 +451,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
                 PickerKind::SubtitleSize => lines(PickerKind::SubtitleSize),
                 PickerKind::SubtitlePosition => lines(PickerKind::SubtitlePosition),
                 PickerKind::SubtitleColor => lines(PickerKind::SubtitleColor),
+                PickerKind::SubtitleTimingScope => lines(PickerKind::SubtitleTimingScope),
                 other => panic!("{other:?} is not an Audio & Subtitles picker"),
             };
             assert_a_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row(&format!("audio {kind:?}"), &|| {

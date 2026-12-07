@@ -42,10 +42,9 @@
 //!
 //! The screen asks `player::subtitle_draw` for the source and that position, and subtracts the
 //! viewer's timing offset from the clock it samples there, so the offset composes with the
-//! correction. Because the whole file is here, a sidecar is the one kind of track
-//! that can be ADVANCED as well as delayed — [`selected`] is what `player::subtitle_offset_range_ms`
-//! reads to offer it the sidecar offset range (see `subtitle_offset_range_ms`), where an embedded track
-//! gets a delay only.
+//! correction. Because the whole file is here, a sidecar can be ADVANCED as far as it can be
+//! delayed, 60 s (`player::offset_range_for`'s `SubtitleSource::Sidecar`), where an embedded track is
+//! advanced only as far as its reader has read ahead of the playhead.
 //!
 //! # Threading
 //!
@@ -247,8 +246,9 @@ pub fn deselect() {
 }
 
 /// Is a sidecar the selected subtitle? True from the pick, before its file has arrived — the
-/// question is which KIND of track the viewer chose (it decides the timing offset's range,
-/// `player::subtitle_offset_range_ms`), not whether a cue is ready.
+/// question is which KIND of track the viewer chose, not whether a cue is ready. (The timing
+/// offset's range reads the session's own answer, `route::subtitle_source`, which a pick has
+/// already committed before this is selected.)
 pub fn selected() -> bool {
     state().want.is_some()
 }

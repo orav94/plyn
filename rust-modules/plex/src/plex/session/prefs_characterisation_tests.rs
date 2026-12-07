@@ -764,3 +764,24 @@ fn remote_control_is_omitted_at_default_and_round_trips_off() {
         assert!(legacy_key(&parsed, "remote_control").is_none());
     }
 }
+
+#[test]
+fn subtitle_timing_scope_is_omitted_at_default_and_round_trips_show() {
+    use crate::plex::session::SubtitleTimingScope;
+    assert_eq!(Preferences::default().subtitle_timing_scope, SubtitleTimingScope::Episode);
+    assert!(legacy(&Session::default()).get("subtitle_timing_scope").is_none());
+    assert!(public(&Session::default())["preferences"].get("subtitle_timing_scope").is_none());
+
+    let mut show = Session::default();
+    show.prefs.subtitle_timing_scope = SubtitleTimingScope::Show;
+    assert_eq!(legacy_key(&show, "subtitle_timing_scope"), Some(json!("show")));
+    assert_eq!(canonical_key(&show, "subtitle_timing_scope"), Some(json!("show")));
+    let parsed: Session = legacy_from(json!({ "subtitle_timing_scope": "show" }));
+    assert_eq!(parsed.prefs.subtitle_timing_scope, SubtitleTimingScope::Show);
+
+    for bad in [json!("future"), json!(null), json!(42), json!(false)] {
+        let parsed: Session = legacy_from(json!({ "subtitle_timing_scope": bad }));
+        assert_eq!(parsed.prefs.subtitle_timing_scope, SubtitleTimingScope::Episode);
+        assert!(legacy_key(&parsed, "subtitle_timing_scope").is_none());
+    }
+}

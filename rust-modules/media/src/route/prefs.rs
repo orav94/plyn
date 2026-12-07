@@ -36,7 +36,7 @@
 //! frozen top-level keys: no pick in this module ever writes one.
 use super::plan::{supported_quality, Quality, QUALITY_LADDER};
 use plx_plex::plex::session::{
-    DetailAutoplay, DetailAutoplayPref, MarkerSkipMode, IntroSkipPref, CreditsSkipPref, DolbyVisionMode, DolbyVisionModePref, InstantDpadSeeking, InstantDpadSeekingPref, RemoteControl, RemoteControlPref, UriEngine, UriEnginePref, effective, own_prefs, persist_profile_pref, AudioEnhancementsPref, DeckPress, DeckPressPref, DirectPlayMode,
+    DetailAutoplay, DetailAutoplayPref, MarkerSkipMode, IntroSkipPref, CreditsSkipPref, DolbyVisionMode, DolbyVisionModePref, InstantDpadSeeking, InstantDpadSeekingPref, RemoteControl, RemoteControlPref, SubtitleTimingScope, SubtitleTimingScopePref, UriEngine, UriEnginePref, effective, own_prefs, persist_profile_pref, AudioEnhancementsPref, DeckPress, DeckPressPref, DirectPlayMode,
     DirectPlayModePref, HdrOverlayBrightness, HdrOverlayBrightnessPref, NextEpisodeMode, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsRecord,
     ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipInterval, SkipIntervalPref, SubtitlePosition,
     SubtitlePositionPref, SubtitleSize, SubtitleSizePref, SubtitleTone, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPosters,
@@ -144,7 +144,7 @@ macro_rules! packed_by_index {
         }
     )*};
 }
-packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleSize = 1, SubtitlePosition = 0, SubtitleTone = 0, HdrOverlayBrightness = 1);
+packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, SubtitleTimingScope = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleSize = 1, SubtitlePosition = 0, SubtitleTone = 0, HdrOverlayBrightness = 1);
 
 impl Packed for DirectPlayMode {
     const SEED: u16 = 0;
@@ -235,6 +235,7 @@ impl Packed for AudioEnhancements {
 
 live_cell!(pub(super) INSTANT_DPAD_SEEKING: InstantDpadSeeking, "instant D-pad seeking");
 live_cell!(pub(super) REMOTE_CONTROL: RemoteControl, "remote control");
+live_cell!(pub(super) SUBTITLE_TIMING_SCOPE: SubtitleTimingScope, "subtitle timing scope");
 live_cell!(pub(super) URI_ENGINE: UriEngine, "playback engine");
 live_cell!(pub(super) INTRO_SKIP: MarkerSkipMode, "intro skip");
 live_cell!(pub(super) CREDITS_SKIP: MarkerSkipMode, "credits skip");
@@ -341,6 +342,7 @@ macro_rules! live_setting {
 
 live_setting!(DirectPlayModePref, DIRECT_PLAY_MODE, "direct play mode");
 live_setting!(InstantDpadSeekingPref, INSTANT_DPAD_SEEKING, "instant D-pad seeking");
+live_setting!(SubtitleTimingScopePref, SUBTITLE_TIMING_SCOPE, "subtitle timing scope");
 static REMOTE_CONTROL_PUBLISH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl LiveSetting for RemoteControlPref {
@@ -434,6 +436,7 @@ pub const LIVE_ROWS: &[LiveRow] = &[
     LiveRow::of::<SkipIntervalPref>(),
     LiveRow::of::<InstantDpadSeekingPref>(),
     LiveRow::of::<RemoteControlPref>(),
+    LiveRow::of::<SubtitleTimingScopePref>(),
     LiveRow::of::<UriEnginePref>(),
     LiveRow::of::<DolbyVisionModePref>(),
     LiveRow::of::<IntroSkipPref>(),
@@ -887,6 +890,7 @@ choices! {
     SkipInterval => SkipIntervalPref,
     InstantDpadSeeking => InstantDpadSeekingPref,
     RemoteControl => RemoteControlPref,
+    SubtitleTimingScope => SubtitleTimingScopePref,
     UriEngine => UriEnginePref,
     DolbyVision => DolbyVisionModePref,
     IntroSkip => IntroSkipPref,
@@ -1017,6 +1021,11 @@ pub fn restore_instant_dpad_seeking(seeking: InstantDpadSeeking) { restore_live:
 
 pub fn remote_control() -> RemoteControl { RemoteControlPref::live() }
 pub fn restore_remote_control(mode: RemoteControl) { restore_live::<RemoteControlPref>(mode) }
+
+/// How far the seated profile's subtitle timing corrections reach: read where an episode's offset is
+/// seeded and remembered (`route::inherited_subtitle_offset`, `route::persist_subtitle_offset`).
+pub fn subtitle_timing_scope() -> SubtitleTimingScope { SubtitleTimingScopePref::live() }
+pub fn restore_subtitle_timing_scope(scope: SubtitleTimingScope) { restore_live::<SubtitleTimingScopePref>(scope) }
 
 /// The seated profile's playback engine: `On` is the viewer's opt-in to the URI engine. The route
 /// owner snapshots it into `ResolveEnv` at the press, as the quality and the direct-play mode.

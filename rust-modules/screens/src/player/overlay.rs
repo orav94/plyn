@@ -335,7 +335,7 @@ impl PlayerOverlayScreen {
                 Panel::More(plx_appkit::more_menu::MoreMenuState::new_folded_with_quality(ps, page, folded, inputs.preference::<plx_plex::plex::session::QualityPref>(), anchor))
             }
             OverlayKind::Timing => {
-                let (lo, hi) = plx_media::player::subtitle_offset_range_ms();
+                let (lo, hi) = plx_media::player::subtitle_offset_range_ms(ps);
                 Panel::Timing(TimingCapsule::new(plx_media::player::subtitle_offset_ms(), lo, hi))
             }
         };

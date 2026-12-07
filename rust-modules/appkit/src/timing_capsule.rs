@@ -289,7 +289,7 @@ mod tests {
     }
 
     fn cap() -> TimingCapsule {
-        TimingCapsule::new(0, 0, 30_000) // embedded floor: no advance
+        TimingCapsule::new(0, 0, 30_000) // a source that reads nothing ahead: no advance
     }
 
     fn sidecar_cap() -> TimingCapsule {
@@ -339,6 +339,25 @@ mod tests {
     fn the_embedded_floor_is_0_and_the_sidecar_floor_is_minus_60s() {
         assert_eq!(cap().lo, 0);
         assert_eq!(sidecar_cap().lo, -60_000);
+    }
+
+    /// **An embedded track's early limit is wherever its reader's reach puts it** (issue #1284,
+    /// `player::offset_range_for`): a held fast walk left stops ON it, never past it, and the next
+    /// press shakes; the value the capsule opens on is held inside it too.
+    #[test]
+    fn an_embedded_advance_stops_on_its_own_limit() {
+        let lo = plx_media::player::offset_range_for(plx_media::player::SubtitleSource::Demuxer { video_kbps: 40_000 }).0;
+        assert!(lo < 0 && lo > -60_000, "a 40 Mbit/s direct play advances, by less than a sidecar: {lo}");
+        let mut c = TimingCapsule::new(0, lo, 60_000);
+        let mut now = 0;
+        c.key(Key::Left { alt: false }, Edge::Down, now);
+        for _ in 0..200 {
+            now += 100;
+            c.key(Key::Left { alt: false }, Edge::Repeat, now);
+        }
+        assert_eq!(c.offset_ms(), lo, "the fast step lands on the limit");
+        assert_eq!(c.key(Key::Left { alt: false }, Edge::Down, now), Some(CapsuleOut::Bump));
+        assert_eq!(TimingCapsule::new(-60_000, lo, 60_000).offset_ms(), lo, "a sidecar's advance opens held to this source");
     }
 
     #[test]

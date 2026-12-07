@@ -413,5 +413,9 @@
   "settings.audio.group_subtitles": "Субтитры",
   "settings.audio.group_look": "Внешний вид",
   "settings.playback.overridden_value": "Переопределено",
-  "settings.audio.page_copy": "Языковые предпочтения для звука и субтитров синхронизируются с аккаунтом Plex. Настройки воспроизведения относятся к каждому профилю."
+  "settings.audio.page_copy": "Языковые предпочтения для звука и субтитров синхронизируются с аккаунтом Plex. Настройки воспроизведения относятся к каждому профилю.",
+  "settings.playback.subtitle_timing_scope": "Синхронизация субтитров",
+  "settings.playback.subtitle_timing_scope.episode": "Для серии",
+  "settings.playback.subtitle_timing_scope.show": "Для сериала",
+  "settings.playback.subtitle_timing_scope.copy": "Применяется ли поправка синхронизации, сделанная в одной серии, к началу других серий сериала. «Для сериала» запускает серию без своей поправки с последней поправкой из другой серии — для субтитров того же языка и источника. Серия со своей поправкой сохраняет её."
 }

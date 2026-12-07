@@ -4,7 +4,15 @@ Settings has **Video & playback** and **Audio & subtitles** pages. **Video & pla
 Video (quality, Direct Play, Dolby Vision, Playback engine), Player (skip interval, D-pad seeking, HDR overlay,
 intro and credits skip, Player HUD) and Up next (next episode, Continue Watching). Subtitle size,
 position and color live in the Look group of **Audio & subtitles**: this app's own settings, kept per profile
-and never sent to the account. **Subtitle color** is White (the default, the look of every earlier
+and never sent to the account. So does **Subtitle timing**, the last row of that page's Subtitles group
+(listed once the account rows have loaded): how far a correction made with the player's Timing control
+reaches. **Per episode** (the default, what every earlier build did) keeps a correction on the episode or
+film it was made on. **Whole show** also starts an episode that has no correction of its own at the one last
+made on another episode of the same show, for a subtitle of the same language, the same origin (in the
+video file or a separate file), the same kind (text or picture) and the same forced-ness; the Timing
+control opens on that value and can change it, and it is held to how far that subtitle can be moved
+(see `docs/player-submenus.md`). An episode's own correction always wins, and under Whole show setting an
+episode back to 0 is remembered as its own choice. A film never shares its correction. **Subtitle color** is White (the default, the look of every earlier
 build), Yellow (a bright yellow for readability) or one of five grays that only dim the caption
 for HDR; it is the same pick as the Color section of the player's Subtitles menu. A color
 (yellow) is the default color of text subtitles (SubRip, WebVTT and the other text codecs), so a

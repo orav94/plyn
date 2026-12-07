@@ -410,5 +410,9 @@
   "settings.audio.group_subtitles": "Titlovi",
   "settings.audio.group_look": "Izgled",
   "settings.playback.overridden_value": "Nadjačano",
-  "settings.audio.page_copy": "Jezične postavke zvuka i titlova se sinkroniziraju s vašim Plex računom. Postavke reprodukcije pripadaju svakom profilu."
+  "settings.audio.page_copy": "Jezične postavke zvuka i titlova se sinkroniziraju s vašim Plex računom. Postavke reprodukcije pripadaju svakom profilu.",
+  "settings.playback.subtitle_timing_scope": "Sinkronizacija titlova",
+  "settings.playback.subtitle_timing_scope.episode": "Po epizodi",
+  "settings.playback.subtitle_timing_scope.show": "Cijela serija",
+  "settings.playback.subtitle_timing_scope.copy": "Vrijedi li ispravak sinkronizacije napravljen u jednoj epizodi i pri pokretanju ostalih epizoda serije. „Cijela serija” pokreće neispravljenu epizodu s posljednjim ispravkom iz druge epizode, za titlove istog jezika i izvora. Ispravljena epizoda zadržava svoj."
 }

@@ -2530,10 +2530,12 @@ pub fn subtitle_tone() -> plx_plex::plex::session::SubtitleTone {
 /// The viewer's subtitle timing offset in MILLISECONDS — positive draws every client-rendered cue
 /// later, negative earlier. **It belongs to ONE playback of ONE subtitle track**, unlike
 /// [`SUBTITLE_TONE`]: a timing error is a property of a track against a media file, so the next
-/// film, or another track of this one, must never inherit it. It is remembered per item (never per
-/// track) by [`persist_subtitle_offset`], through the memory door, and recalled at that item's next
-/// play; [`reset_subtitle`]
-/// (a new item) and `route::commit_subtitle_selection` (a different track) put it back to 0. A
+/// film, or another track of this one, must never inherit it. It is remembered per item (with a
+/// description of the track it was tuned against) by `route::persist_subtitle_offset`, through the
+/// memory door, and recalled at that item's next play; [`reset_subtitle`]
+/// (a new item) and `route::commit_subtitle_selection` (a different track) put it back to 0, or,
+/// under the profile's Whole show scope, to the correction another episode of the show was tuned
+/// with for a matching track (`route::inherited_subtitle_offset`). A
 /// retry of the same item with the same subtitle carries it ([`restore_subtitle_offset`]).
 /// `AtomicI32` rather than `I64`: the range fits trivially, and the 32-bit target gets a plain
 /// word load on the per-frame lookups.
@@ -2557,8 +2559,8 @@ pub(crate) fn subtitle_offset_ns() -> i64 {
 /// remux delta); the screen subtracts the viewer's offset from both positions itself.
 ///
 /// The sidecar holds its whole file, so any offset in its range is exact there. An EMBEDDED track
-/// only has the cues the demuxer has read, which is why [`subtitle_offset_range_ms`] gives it no
-/// advance at all. A delay is served from retained cues, but a seek can leave embedded text and
+/// only has the cues its reader has read, which is why [`offset_range_for`] advances it only as far
+/// as that reader reads ahead of the playhead. A delay is served from retained cues, but a seek can leave embedded text and
 /// image stores without the required history: the demuxer restarts at the target, not before it.
 /// Embedded ASS retains known events across an in-place seek, so buffered delayed cues remain
 /// available. A full pipeline reload, including a native audio-track switch
@@ -2640,7 +2642,7 @@ pub fn sidecar_clock_ns(ps: &crate::route::PlaybackSession, playhead_ns: i64) ->
 /// plus two seconds behind the playhead, whatever the offset is NOW. A positive offset makes the
 /// subtitle clock trail the playhead, and the demuxer never republishes a cue it has read, so a
 /// floor that followed the current offset (2 s of history at offset 0) left nothing for a delay
-/// raised mid-playback to show until the window had refilled. A negative offset (sidecar only)
+/// raised mid-playback to show until the window had refilled. A negative offset (an advance)
 /// reads ahead of the playhead, which this floor never prunes. What bounds memory is each store's
 /// budget and eviction order ([`SUB_BITMAP_BUDGET`]), not this floor.
 fn subtitle_floor_ns(retention: plx_playback_contract::subtitle::CaptionRetention) -> i64 {
@@ -2656,13 +2658,35 @@ fn subtitle_floor_for(position_ns: i64, seeking: bool, target_ns: i64) -> i64 {
     anchor.saturating_sub((SUBTITLE_OFFSET_LATEST_MS + 2_000) * 1_000_000)
 }
 
+/// **Where the selected subtitle's cues come from**, which is what decides how far it may be
+/// ADVANCED ([`offset_range_for`]): an advance shows a cue before the playhead reaches it, so it
+/// needs cues read ahead of the playhead, and each source reads ahead by a different amount.
+/// `route::subtitle_source` derives it from the live session; this module only prices it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubtitleSource {
+    /// An external file the app fetched whole (`sidecar`): every cue is in memory.
+    Sidecar,
+    /// An embedded track the side reader draws over a remux (`plx_play_feed::side_reader`): it
+    /// reads the original Part on its own and parks [`WINDOW_NS`](plx_playback_contract::subtitle::WINDOW_NS)
+    /// ahead of the playhead.
+    SideReader,
+    /// An embedded track the Feed's own demuxer reads, interleaved with the picture through the
+    /// byte-bounded A/V queues. `video_kbps` is the rate those queues are priced at (the video
+    /// stream's, else the whole Part's; `0` when the server said neither).
+    Demuxer { video_kbps: i64 },
+    /// Nothing reads ahead for the app: no subtitle, a subtitle the server burns, or a URI
+    /// playback whose native player hands each cue over as it is due (`uri_captions`).
+    Unread,
+}
+
 /// The latest the offset goes, for every kind of track: a DELAY is served from cues already in the
 /// store, which retains this much history at every offset, so a delay raised mid-playback is
 /// served at once (`subtitle_floor_ns`, and the image store's eviction order in
 /// [`push_subtitle_bitmap`]).
 pub const SUBTITLE_OFFSET_LATEST_MS: i64 = 60_000;
 /// The earliest a SIDECAR goes. Its whole file is in memory (`sidecar`), so an advance is exactly
-/// as servable as a delay.
+/// as servable as a delay. Also the widest early bound of any source: what a retry's carried
+/// offset is held to before its subtitle is known ([`restore_subtitle_offset`]).
 pub const SUBTITLE_OFFSET_EARLIEST_SIDECAR_MS: i64 = -60_000;
 /// The Timing capsule's step (plan `subtitle-menu-capsule` §4), read by `appkit::timing_capsule` on
 /// every LEFT/RIGHT `Down`; the Subtitles menu's own Timing row no longer steps anything itself,
@@ -2672,27 +2696,85 @@ pub const SUBTITLE_OFFSET_STEP_MS: i64 = 100;
 /// a faster walk across the wide sidecar range without losing the 100 ms precision near 0.
 pub const SUBTITLE_OFFSET_FAST_STEP_MS: i64 = 500;
 
-/// **The offset range for the selected subtitle, in milliseconds (`(earliest, latest)`)** — the
-/// ONE rule the Timing rows (their clamp and their limit dimming, `appkit::track_menu`) and the
-/// player's clamp ([`set_subtitle_offset`]) both call, so the menu can never offer a step the
-/// player refuses.
+/// What an advance keeps back from a source's read-ahead: a cue must be in the store a little
+/// before its (advanced) start for the libass plan to render it in time (a render, a quarter more
+/// and a UI tick: `ass::mailbox`'s lead), and a muxer interleaves a subtitle packet with the picture
+/// by a few hundred milliseconds either way.
+const ADVANCE_MARGIN_MS: i64 = 500;
+/// How much higher than the file's average the video rate may run while the queue holds it. The
+/// byte-bounded queue holds less time in a busy scene than the average says; pricing it at twice
+/// the average keeps the advance inside what a scene at that peak still leaves read.
+const ADVANCE_VBR_PEAK: i64 = 2;
+/// The audio lane's rate, priced at its worst: app-decoded PCM is at most two channels of S32 at
+/// 48 kHz (`route::pcm_format_of`), 3 072 kbps, and a time-stretched speed decode (S16 stereo at
+/// half speed) is the same per second of content. A compressed track the TV decodes is lower. The
+/// worst case keeps the range independent of the audio track and the speed, which can change
+/// mid-playback without a new landing.
+const ADVANCE_AUDIO_LANE_KBPS: u32 = 3_072;
+/// How far ahead the side reader keeps reading, less the slack its image hold waits past the
+/// subtitle clock before it takes a set with no end in sight as still on screen (`ff_subside`'s
+/// `OPEN_SET_SLACK_NS`, 2 s) and a second for packet spacing, so an advance never sits on its edge.
+const SIDE_READER_ADVANCE_MS: i64 = plx_playback_contract::subtitle::WINDOW_NS / 1_000_000 - 3_000;
+
+/// **How far ahead of the playhead the Feed's demuxer has read, in milliseconds**, for a video
+/// stream at `video_kbps`: the reachable-reserve model the adaptive controller is graded against
+/// ([`crate::abr::b_max_est_ms`], `B_max = lead + queue_bytes / rate` for each lane, the smaller
+/// wins), over the queues' own caps and the feed's own leads (`engine::aq_caps`,
+/// `engine::feed_leads_ms`), with the video priced at [`ADVANCE_VBR_PEAK`] times its average and
+/// the audio at [`ADVANCE_AUDIO_LANE_KBPS`]. `0` for an unknown rate: nothing is promised.
 ///
-/// A sidecar gets -60..=+60 s. An EMBEDDED track (text or image) gets 0..=+60 s, a delay only:
-/// an advance needs cues the demuxer has not read yet, and an embedded track's packets ride the
-/// same byte-bounded A/V queues as the picture (`engine::AQ_VIDEO_BYTES`, 10 MiB — about 2 s of
-/// a 40 Mbit/s remux), so an advance would find nothing to draw. Off counts as embedded; the
-/// offset is 0 there anyway (a track change resets it).
-pub fn subtitle_offset_range_ms() -> (i64, i64) {
-    offset_range_for(sidecar::selected())
+/// A MODEL, not a measurement: the range has to be known at the landing, before anything is read,
+/// so a remembered advance can be held to it, and the capsule seeds its limits once at open. What
+/// the television's demuxer really leads by is what `docs/troubleshooting.md` asks a tester to
+/// report when a cue arrives late.
+pub fn demuxer_lead_ms(video_kbps: i64) -> i64 {
+    if video_kbps <= 0 {
+        return 0;
+    }
+    let (video_queue, audio_queue) = engine::aq_caps();
+    let (video_lead, audio_lead) = engine::feed_leads_ms();
+    let Some(geometry) = crate::abr::PlantGeometry::from_feed(video_queue, audio_queue, video_lead, audio_lead) else {
+        return 0;
+    };
+    let peak = u32::try_from(video_kbps.saturating_mul(ADVANCE_VBR_PEAK)).unwrap_or(u32::MAX);
+    crate::abr::b_max_est_ms(geometry, peak, ADVANCE_AUDIO_LANE_KBPS)
 }
 
-fn offset_range_for(sidecar: bool) -> (i64, i64) {
-    let earliest = if sidecar { SUBTITLE_OFFSET_EARLIEST_SIDECAR_MS } else { 0 };
-    (earliest, SUBTITLE_OFFSET_LATEST_MS)
+/// **The offset range for a subtitle read by `source`, in milliseconds (`(earliest, latest)`)** —
+/// the ONE rule the Timing capsule (its clamp and its limit dimming, `appkit::timing_capsule`,
+/// seeded by `screens::player::overlay`) and the player's clamp ([`set_subtitle_offset`],
+/// [`reclamp_subtitle_offset`]) both reach through [`subtitle_offset_range_ms`], so the menu can
+/// never offer a step the player refuses.
+///
+/// Every source is delayed up to [`SUBTITLE_OFFSET_LATEST_MS`]. The early end is what the source
+/// has read ahead of the playhead, less [`ADVANCE_MARGIN_MS`], on the capsule's step grid, and at
+/// most 60 s: a sidecar -60 s; the side reader its window less its slack (-9 s); the Feed's
+/// demuxer [`demuxer_lead_ms`] (about -2.1 s for a 40 Mbit/s remux, -5.8 s for a 3 Mbit/s
+/// episode, where the audio lane binds); nothing for a source that reads nothing ahead (issue
+/// #1284 was every embedded track sitting here).
+///
+/// Past what a source has read, a cue is drawn as soon as it is read, so an advance beyond the
+/// model's lead on a busy scene costs the start of a line, not the line.
+pub fn offset_range_for(source: SubtitleSource) -> (i64, i64) {
+    let lead_ms = match source {
+        SubtitleSource::Sidecar => return (SUBTITLE_OFFSET_EARLIEST_SIDECAR_MS, SUBTITLE_OFFSET_LATEST_MS),
+        SubtitleSource::SideReader => SIDE_READER_ADVANCE_MS.saturating_add(ADVANCE_MARGIN_MS),
+        SubtitleSource::Demuxer { video_kbps } => demuxer_lead_ms(video_kbps),
+        SubtitleSource::Unread => 0,
+    };
+    let advance = lead_ms.saturating_sub(ADVANCE_MARGIN_MS).clamp(0, -SUBTITLE_OFFSET_EARLIEST_SIDECAR_MS);
+    let advance = advance - advance % SUBTITLE_OFFSET_STEP_MS;
+    (-advance, SUBTITLE_OFFSET_LATEST_MS)
 }
 
-fn clamp_subtitle_offset_ms(offset_ms: i64) -> i32 {
-    let (earliest, latest) = subtitle_offset_range_ms();
+/// **The offset range for the subtitle `ps` has selected now** ([`offset_range_for`] of
+/// `route::subtitle_source`).
+pub fn subtitle_offset_range_ms(ps: &crate::route::PlaybackSession) -> (i64, i64) {
+    offset_range_for(crate::route::subtitle_source(ps))
+}
+
+fn clamp_subtitle_offset_ms(ps: &crate::route::PlaybackSession, offset_ms: i64) -> i32 {
+    let (earliest, latest) = subtitle_offset_range_ms(ps);
     offset_ms.clamp(earliest, latest) as i32
 }
 
@@ -2746,13 +2828,20 @@ pub fn set_subtitle_tone(tone: plx_plex::plex::session::SubtitleTone) {
     crate::route::choose::<plx_plex::plex::session::SubtitleTonePref>(tone, crate::route::How::Optimistic(None));
 }
 
-/// Set the timing offset (ms) on the main thread, clamped to the range; like the tone it takes
-/// effect on the next drawn frame, with nothing to reload. The live value is not persisted
-/// here; a commit remembers it per item, never per track, through the memory door
-/// (`route::persist_subtitle_offset`) — see [`SUBTITLE_OFFSET_MS`].
-pub fn set_subtitle_offset(offset_ms: i64) {
-    SUBTITLE_OFFSET_MS.store(clamp_subtitle_offset_ms(offset_ms), Relaxed);
+/// Set the timing offset (ms) on the main thread, clamped to the range of the subtitle `ps` has
+/// selected ([`subtitle_offset_range_ms`]); like the tone it takes effect on the next drawn frame,
+/// with nothing to reload. The live value is not persisted here; a commit remembers it per item,
+/// never per track, through the memory door (`route::persist_subtitle_offset`) — see
+/// [`SUBTITLE_OFFSET_MS`].
+pub fn set_subtitle_offset(ps: &crate::route::PlaybackSession, offset_ms: i64) {
+    SUBTITLE_OFFSET_MS.store(clamp_subtitle_offset_ms(ps, offset_ms), Relaxed);
     // The input owner repaints the subtitle controls; no ambient damage side effect.
+}
+
+/// Put the offset back to the file's own timing: a different track, or Off (0 is inside every
+/// source's range, so no session is needed to clamp it).
+pub fn reset_subtitle_offset() {
+    SUBTITLE_OFFSET_MS.store(0, Relaxed);
 }
 
 /// Carry a retry's offset through [`reset_subtitle`] (`route::reset_track_selection`). The
@@ -2764,11 +2853,29 @@ pub fn restore_subtitle_offset(offset_ms: i64) {
     SUBTITLE_OFFSET_MS.store(clamped as i32, Relaxed);
 }
 
-/// Hold the offset to the range of the subtitle now selected ([`subtitle_offset_range_ms`]) —
-/// called by a landing, after it has re-selected the subtitle, so an advance carried by a retry
-/// never outlives the sidecar that allowed it.
-pub fn reclamp_subtitle_offset() {
-    SUBTITLE_OFFSET_MS.store(clamp_subtitle_offset_ms(subtitle_offset_ms()), Relaxed);
+/// Hold the offset to the range of the subtitle `ps` has selected now ([`subtitle_offset_range_ms`])
+/// — called by a landing, after it has re-selected the subtitle, so an advance carried by a retry
+/// or a memory never outlives the source that allowed it.
+pub fn reclamp_subtitle_offset(ps: &crate::route::PlaybackSession) {
+    SUBTITLE_OFFSET_MS.store(clamp_subtitle_offset_ms(ps, subtitle_offset_ms()), Relaxed);
+}
+
+/// **The frame tick's half of [`reclamp_subtitle_offset`]**: the range follows the route, and the
+/// route can change it without a landing (the URI or Feed backend is known only once the attempt
+/// begins, a rebuild moves an embedded track between the Feed's demuxer and the side reader). Held
+/// only while the app draws the subtitle: while the server burns it the offset reaches nothing, and
+/// narrowing it then would lose the viewer's value to a route that is about to change back. Only
+/// ever narrows, so it is idempotent and a tick that finds the offset in range writes nothing.
+pub fn hold_subtitle_offset_to_range(ps: &crate::route::PlaybackSession) {
+    if !crate::route::subtitle_presenter(ps).client_draws() {
+        return;
+    }
+    let now = subtitle_offset_ms();
+    let held = i64::from(clamp_subtitle_offset_ms(ps, now));
+    if held != now {
+        log(&format!("subtitles: timing {now} ms is outside this source's range, held to {held} ms"));
+        SUBTITLE_OFFSET_MS.store(held as i32, Relaxed);
+    }
 }
 
 /// **The image-subtitle store's byte ceiling**, which must hold the window a delayed caption
@@ -4952,19 +5059,16 @@ mod tests {
     fn subtitle_offset_shifts_the_subtitle_clock_in_both_directions() {
         let _g = plx_base::testlock::serial();
         FEED_SHARED.playpos_ns.store(0, Relaxed);
-        set_subtitle_offset(0);
+        reset_subtitle_offset();
         assert_eq!(subtitle_clock_ns(5 * SEC), 5 * SEC);
 
-        set_subtitle_offset(1_000);
+        restore_subtitle_offset(1_000);
         assert_eq!(subtitle_clock_ns(5 * SEC), 4 * SEC, "a positive offset delays the caption");
 
-        // only a sidecar takes an advance (`subtitle_offset_range_ms`)
-        sidecar::select_without_fetch_for_test(42);
-        set_subtitle_offset(-1_000);
+        restore_subtitle_offset(-1_000);
         assert_eq!(subtitle_clock_ns(5 * SEC), 6 * SEC, "a negative one advances it");
 
-        set_subtitle_offset(0);
-        sidecar::reset();
+        reset_subtitle_offset();
     }
 
     /// **A set the stream ended itself leaves on time.** A VobSub line (and a DVB page) carries its
@@ -4976,7 +5080,7 @@ mod tests {
         let _g = plx_base::testlock::serial();
         SHARED.sub_bitmaps.lock().unwrap().clear();
         SHARED.desired_sub_idx.store(0, Relaxed);
-        set_subtitle_offset(0);
+        reset_subtitle_offset();
         FEED_SHARED.playpos_ns.store(0, Relaxed);
         let r = caption_retention();
 
@@ -5012,7 +5116,7 @@ mod tests {
         let _g = plx_base::testlock::serial();
         SHARED.sub_bitmaps.lock().unwrap().clear();
         SHARED.desired_sub_idx.store(0, Relaxed);
-        set_subtitle_offset(5_000);
+        restore_subtitle_offset(5_000);
         FEED_SHARED.playpos_ns.store(0, Relaxed);
         push_subtitle_bitmap(0, SEC, 1920, 1080, vec![rect(0, 0, 8, 8)]);
         close_subtitle_bitmap(0, 2 * SEC);
@@ -5024,7 +5128,7 @@ mod tests {
         let now = 6 * SEC + SEC / 2;
         assert_eq!(active_bitmap_key(now), Some(SEC), "image");
 
-        set_subtitle_offset(0);
+        reset_subtitle_offset();
         FEED_SHARED.playpos_ns.store(0, Relaxed);
         SHARED.sub_bitmaps.lock().unwrap().clear();
         SHARED.desired_sub_idx.store(-1, Relaxed);
@@ -5035,7 +5139,7 @@ mod tests {
         let _g = plx_base::testlock::serial();
         SHARED.sub_bitmaps.lock().unwrap().clear();
         SHARED.desired_sub_idx.store(0, Relaxed);
-        set_subtitle_offset(0);
+        reset_subtitle_offset();
         let retention = plx_playback_contract::subtitle::CaptionRetention {
             playhead_ns: Some(90 * SEC), seek_target_ns: Some(10 * SEC),
         };
@@ -5061,7 +5165,7 @@ mod tests {
         let _g = plx_base::testlock::serial();
         SHARED.sub_bitmaps.lock().unwrap().clear();
         SHARED.desired_sub_idx.store(0, Relaxed);
-        set_subtitle_offset(0);
+        reset_subtitle_offset();
         FEED_SHARED.playpos_ns.store(SEC, Relaxed);
         push_subtitle_bitmap(0, SEC, 1920, 1080, vec![rect(0, 0, 8, 8)]);
         close_subtitle_bitmap(0, 2 * SEC);
@@ -5071,11 +5175,11 @@ mod tests {
         push_subtitle_bitmap(0, 62 * SEC, 1920, 1080, vec![rect(0, 0, 8, 8)]);
 
         // the viewer steps straight to the latest delay: the clock is back at 1.5 s
-        set_subtitle_offset(SUBTITLE_OFFSET_LATEST_MS);
+        restore_subtitle_offset(SUBTITLE_OFFSET_LATEST_MS);
         let now = 61 * SEC + SEC / 2;
         let image = active_bitmap_key(now);
 
-        set_subtitle_offset(0);
+        reset_subtitle_offset();
         FEED_SHARED.playpos_ns.store(0, Relaxed);
         SHARED.sub_bitmaps.lock().unwrap().clear();
         SHARED.desired_sub_idx.store(-1, Relaxed);
@@ -5088,41 +5192,33 @@ mod tests {
     #[test]
     fn a_new_item_starts_with_no_subtitle_offset() {
         let _g = plx_base::testlock::serial();
-        set_subtitle_offset(2_000);
+        restore_subtitle_offset(2_000);
         assert_eq!(subtitle_offset_ms(), 2_000);
         reset_subtitle();
         assert_eq!(subtitle_offset_ms(), 0, "a new item must not inherit the offset");
-        set_subtitle_offset(0);
+        reset_subtitle_offset();
     }
 
-    /// **An advance is offered only where it can be served.** A sidecar holds its whole file, so
-    /// it takes 60 s either way; an EMBEDDED track's cues arrive through the byte-bounded A/V
-    /// queues (about 2 s ahead of the playhead at a high bitrate), so it takes a delay only. The
-    /// clamp follows whichever kind is selected, including a negative offset left from a sidecar.
+    /// **An advance is offered only where it can be served** (issue #1284): a sidecar holds its
+    /// whole file and takes 60 s either way; an embedded track takes what its reader has read
+    /// ahead (`offset_range_for`), and the clamp follows whichever source is selected, including
+    /// a negative offset left from a sidecar. A session with no subtitle (`IDLE`) reads nothing.
     #[test]
-    fn an_embedded_track_takes_no_advance_and_a_sidecar_takes_sixty_seconds() {
+    fn the_clamp_follows_the_source_of_the_selected_subtitle() {
         let _g = plx_base::testlock::serial();
-        sidecar::reset();
-        set_subtitle_offset(-1_000);
-        assert_eq!(subtitle_offset_ms(), 0, "an embedded track (or Off) takes no advance");
-        set_subtitle_offset(70_000);
-        assert_eq!(subtitle_offset_ms(), 60_000, "an embedded track still clamps at the new ceiling");
+        let ps = crate::route::PlaybackSession::IDLE;
+        set_subtitle_offset(&ps, -1_000);
+        assert_eq!(subtitle_offset_ms(), 0, "nothing selected reads nothing ahead");
+        set_subtitle_offset(&ps, 70_000);
+        assert_eq!(subtitle_offset_ms(), 60_000, "every source clamps at the delay ceiling");
 
-        sidecar::select_without_fetch_for_test(42);
-        set_subtitle_offset(-60_000);
-        assert_eq!(subtitle_offset_ms(), -60_000, "a sidecar advances 60 s");
-        set_subtitle_offset(i64::MIN);
-        assert_eq!(subtitle_offset_ms(), -60_000);
-        set_subtitle_offset(i64::MAX);
-        assert_eq!(subtitle_offset_ms(), 60_000);
-
-        // the kind decides, not the value's history: the same request on an embedded track is 0
-        set_subtitle_offset(-2_000);
-        sidecar::deselect();
-        set_subtitle_offset(-2_000);
-        assert_eq!(subtitle_offset_ms(), 0, "a negative offset never reaches an embedded track");
-        set_subtitle_offset(0);
-        sidecar::reset();
+        assert_eq!(offset_range_for(SubtitleSource::Sidecar), (-60_000, 60_000), "a sidecar advances 60 s");
+        let (embedded, _) = offset_range_for(SubtitleSource::Demuxer { video_kbps: 40_000 });
+        assert!((-60_000..0).contains(&embedded), "an embedded track advances, by less: {embedded}");
+        restore_subtitle_offset(-60_000);
+        reclamp_subtitle_offset(&ps);
+        assert_eq!(subtitle_offset_ms(), 0, "a sidecar's advance never reaches a source that reads nothing ahead");
+        reset_subtitle_offset();
     }
 
     /// The offset can never wrap a timestamp: the lookups saturate at both ends of `i64`, and the
@@ -5130,13 +5226,14 @@ mod tests {
     #[test]
     fn the_subtitle_clock_saturates_and_the_offset_clamps() {
         let _g = plx_base::testlock::serial();
-        sidecar::select_without_fetch_for_test(42);
-        set_subtitle_offset(60_000);
+        restore_subtitle_offset(60_000);
         assert_eq!(subtitle_clock_ns(i64::MIN), i64::MIN);
-        set_subtitle_offset(-60_000);
+        restore_subtitle_offset(i64::MIN);
+        assert_eq!(subtitle_offset_ms(), -60_000, "held to the widest range");
         assert_eq!(subtitle_clock_ns(i64::MAX), i64::MAX);
-        set_subtitle_offset(0);
-        sidecar::reset();
+        restore_subtitle_offset(i64::MAX);
+        assert_eq!(subtitle_offset_ms(), 60_000);
+        reset_subtitle_offset();
     }
     /// **Under a delay, the eviction never takes a selected-track set the viewer has not seen
     /// while another track's set could go instead.** Every image track is decoded while subtitles
@@ -5149,7 +5246,7 @@ mod tests {
         let _g = plx_base::testlock::serial();
         SHARED.sub_bitmaps.lock().unwrap().clear();
         SHARED.desired_sub_idx.store(0, Relaxed);
-        set_subtitle_offset(30_000);
+        restore_subtitle_offset(30_000);
         FEED_SHARED.playpos_ns.store(40 * SEC, Relaxed); // subtitle clock: 10 s
         // twelve display sets on each of two tracks, 2 s apart, from the subtitle clock on, the
         // demuxer's interleave (track 1 then track 0 at each moment). Sized against the budget so
@@ -5167,7 +5264,7 @@ mod tests {
         SHARED.sub_bitmaps.lock().unwrap().clear();
         SHARED.desired_sub_idx.store(-1, Relaxed);
         FEED_SHARED.playpos_ns.store(0, Relaxed);
-        set_subtitle_offset(0);
+        reset_subtitle_offset();
 
         assert!(total <= SUB_BITMAP_BUDGET, "the store stayed inside its ceiling ({total} bytes)");
         assert_eq!(
@@ -5175,6 +5272,41 @@ mod tests {
             (0..12).map(|i| 10 + 2 * i).collect::<Vec<_>>(),
             "every selected-track set still ahead of the subtitle clock must survive"
         );
+    }
+
+    /// **Under an advance, the set on screen at the advanced clock and every selected set after it
+    /// outlive the other tracks' sets and the ones already over** (issue #1284). A -5 s offset puts
+    /// the subtitle clock 5 s AHEAD of the playhead: the selected track's sets from there to the
+    /// read position are what the viewer is about to see, and the demuxer never republishes them.
+    #[test]
+    fn an_advanced_selected_set_outlives_every_other_tracks_set() {
+        let _g = plx_base::testlock::serial();
+        SHARED.sub_bitmaps.lock().unwrap().clear();
+        SHARED.desired_sub_idx.store(0, Relaxed);
+        restore_subtitle_offset(-5_000);
+        FEED_SHARED.playpos_ns.store(40 * SEC, Relaxed); // subtitle clock: 45 s
+        // what the store holds: sets the viewer has seen (30..40 s), then the read-ahead to 57 s, on
+        // two tracks, the selected track's sets small and the other track's large
+        for i in 0..14 {
+            let at = 30 * SEC + i * 2 * SEC;
+            push_subtitle_bitmap(1, at, 1920, 1080, vec![rect_of(SUB_BITMAP_BUDGET * 3 / 5)]);
+            push_subtitle_bitmap(0, at, 1920, 1080, vec![rect_of(SUB_BITMAP_BUDGET / 16)]);
+        }
+        let shown = active_bitmap_key(40 * SEC);
+        let v = SHARED.sub_bitmaps.lock().unwrap();
+        let total: usize = v.iter().map(|c| c.bytes()).sum();
+        let selected: Vec<i64> = v.iter().filter(|c| c.track == 0).map(|c| c.start_ns / SEC).collect();
+        drop(v);
+        SHARED.sub_bitmaps.lock().unwrap().clear();
+        SHARED.desired_sub_idx.store(-1, Relaxed);
+        FEED_SHARED.playpos_ns.store(0, Relaxed);
+        reset_subtitle_offset();
+
+        assert!(total <= SUB_BITMAP_BUDGET, "the store stayed inside its ceiling ({total} bytes)");
+        assert_eq!(shown, Some(44 * SEC), "at playhead 40 s the set on screen is the one at 44 s");
+        for due in (44..=56).step_by(2) {
+            assert!(selected.contains(&due), "the selected set at {due} s is still to be shown: {selected:?}");
+        }
     }
 
     /// **Held bytes are what is really allocated.** A rect whose index buffer has spare capacity
@@ -5198,7 +5330,7 @@ mod tests {
         let _g = plx_base::testlock::serial();
         SHARED.sub_bitmaps.lock().unwrap().clear();
         SHARED.desired_sub_idx.store(0, Relaxed);
-        set_subtitle_offset(0);
+        reset_subtitle_offset();
         let mut worst = 0usize;
         for i in 0..40i64 {
             FEED_SHARED.playpos_ns.store(i * SEC + SEC / 2, Relaxed); // inside cue i, once it is pushed
@@ -5246,7 +5378,7 @@ mod tests {
         let _g = plx_base::testlock::serial();
         SHARED.sub_bitmaps.lock().unwrap().clear();
         SHARED.desired_sub_idx.store(0, Relaxed);
-        set_subtitle_offset(SUBTITLE_OFFSET_LATEST_MS);
+        restore_subtitle_offset(SUBTITLE_OFFSET_LATEST_MS);
         FEED_SHARED.playpos_ns.store(70 * SEC, Relaxed); // subtitle clock: 10 s
         for i in 0..37 {
             push_subtitle_bitmap(0, 10 * SEC + i * 2 * SEC, 3840, 2160, vec![rect(520, 1800, 2800, 300)]);
@@ -5255,7 +5387,7 @@ mod tests {
         SHARED.sub_bitmaps.lock().unwrap().clear();
         SHARED.desired_sub_idx.store(-1, Relaxed);
         FEED_SHARED.playpos_ns.store(0, Relaxed);
-        set_subtitle_offset(0);
+        reset_subtitle_offset();
         assert_eq!(kept, 37, "every set in the delayed window must be held");
     }
 

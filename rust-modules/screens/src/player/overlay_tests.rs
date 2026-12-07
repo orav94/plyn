@@ -1099,7 +1099,7 @@ fn the_replay_canon_includes_the_page_path_and_return_ids() {
 fn ok_on_the_dim_timing_row_while_off_keeps_the_panel_open() {
     let _g = plx_base::testlock::serial();
     plx_media::player::sidecar::reset();
-    plx_media::player::set_subtitle_offset(0);
+    plx_media::player::reset_subtitle_offset();
     let ps = plx_media::route::PlaybackSession::IDLE;
     let meta = plx_data::stores::metadata::MetadataStore::default();
     let mut page = PlayerOverlayScreen::new(&ps, meta.view(), ENTRY, OverlayKind::Tracks { tab: 1 });
@@ -1144,7 +1144,7 @@ fn english_audio_with_subs(ps: &plx_media::route::PlaybackSession, subs: Vec<plx
 fn open_timing_dismisses_tracks_and_opens_the_capsule_with_no_extend_hud() {
     let _g = plx_base::testlock::serial();
     plx_media::player::sidecar::reset();
-    plx_media::player::set_subtitle_offset(0);
+    plx_media::player::reset_subtitle_offset();
     let ps = plx_media::route::PlaybackSession::IDLE;
     let mut store = plx_data::stores::metadata::MetadataStore::default();
     assert!(store.run(plx_data::stores::metadata::MetadataCmd::InstallPlaying(Some(
@@ -1187,7 +1187,7 @@ fn timings_word_and_slot() {
 fn timing_left_and_right_commit_subtitle_offset() {
     let _g = plx_base::testlock::serial();
     plx_media::player::sidecar::reset();
-    plx_media::player::set_subtitle_offset(0);
+    plx_media::player::reset_subtitle_offset();
     let ps = plx_media::route::PlaybackSession::IDLE;
     let mut page = PlayerOverlayScreen::new(&ps, plx_data::stores::metadata::MetadataStore::default().view(), ENTRY, OverlayKind::Timing);
     let (handled, reqs, dismissed) = press(&mut page, plx_ui::consts::SDLK_RIGHT, 0, Edge::Down);
@@ -1215,7 +1215,7 @@ fn timing_left_and_right_commit_subtitle_offset() {
 fn timing_ok_and_back_close_and_keep_the_offset() {
     let _g = plx_base::testlock::serial();
     plx_media::player::sidecar::reset();
-    plx_media::player::set_subtitle_offset(300);
+    plx_media::player::restore_subtitle_offset(300);
     let ps = plx_media::route::PlaybackSession::IDLE;
     for (sym, wcode) in [(SDLK_RETURN, 0), (0, WCODE_BACK)] {
         let mut page = PlayerOverlayScreen::new(&ps, plx_data::stores::metadata::MetadataStore::default().view(), ENTRY, OverlayKind::Timing);
@@ -1233,7 +1233,7 @@ fn timing_ok_and_back_close_and_keep_the_offset() {
 fn timing_forwards_transport_and_leaves_the_capsule_up() {
     let _g = plx_base::testlock::serial();
     plx_media::player::sidecar::reset();
-    plx_media::player::set_subtitle_offset(0);
+    plx_media::player::reset_subtitle_offset();
     let ps = plx_media::route::PlaybackSession::IDLE;
     let mut page = PlayerOverlayScreen::new(&ps, plx_data::stores::metadata::MetadataStore::default().view(), ENTRY, OverlayKind::Timing);
     let (handled, reqs, dismissed) = press(&mut page, 0, WCODE_PAUSE, Edge::Down);
@@ -1249,7 +1249,7 @@ fn timing_forwards_transport_and_leaves_the_capsule_up() {
 fn timing_ticks_do_not_extend_the_hud() {
     let _g = plx_base::testlock::serial();
     plx_media::player::sidecar::reset();
-    plx_media::player::set_subtitle_offset(0);
+    plx_media::player::reset_subtitle_offset();
     let ps = plx_media::route::PlaybackSession::IDLE;
     let mut page = PlayerOverlayScreen::new(&ps, plx_data::stores::metadata::MetadataStore::default().view(), ENTRY, OverlayKind::Timing);
     let (_, reqs, _) = deliver(&mut page, ScreenEvent::Tick(Tick { ms: 1_016, dt_us: 16_000 }));
