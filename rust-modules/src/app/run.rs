@@ -485,7 +485,7 @@ fn clock_and_press(app: &mut App, fr: &mut Frame) {
 /// **The animation speed this frame runs at**: the install's Animation speed, or 1x while a recording
 /// or a replay is armed (the recorder captures no speed, so a fixture recorded at any setting replays
 /// to the same hashes, and an armed replay can never be sped up by the install it runs on).
-fn animation_speed(rec: &super::recorder::Recplay, bridge: &super::bridge::BridgeRetained) -> f32 {
+pub(super) fn animation_speed(rec: &super::recorder::Recplay, bridge: &super::bridge::BridgeRetained) -> f32 {
     match rec {
         super::recorder::Recplay::Off => bridge.animation_speed().factor(),
         super::recorder::Recplay::Recording(_) | super::recorder::Recplay::Replaying(_) => 1.0,
