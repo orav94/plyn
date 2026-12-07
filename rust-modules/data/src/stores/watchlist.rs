@@ -416,18 +416,23 @@ impl WatchlistStore {
             ViewEdit::LeftDeck => {}
         }
         let mut changed = *entry != before;
-        // A read-back's episode counts reach the matched copy's listing facts, which a show's tile
-        // reads its unwatched count from (`plx_ui::widgets::unwatched_badge`).
-        if let ViewEdit::Facts { leaves: Some(counts), .. } = edit {
-            for (s, asked) in self.state.table.by_guid.values_mut().flatten() {
-                if let Asked::Held(m, listing) = asked {
-                    if *s == sid && m.rating_key == rk
-                        && (listing.leaf_count, listing.viewed_leaf_count) != (Some(counts.leaves), Some(counts.viewed))
-                    {
-                        listing.leaf_count = Some(counts.leaves);
-                        listing.viewed_leaf_count = Some(counts.viewed);
-                        changed = true;
-                    }
+        // The matched copy's episode counts, which a show's tile reads its unwatched count from
+        // (`plx_ui::widgets::unwatched_badge`): a read-back's counts land as read, and a mark moves
+        // them the way `pms::set_watched` does for every other store's rows (all viewed, or none),
+        // on a copy whose row sent a count (a show or a season; a movie's sends none).
+        let counts = |listing: &ListingFacts| match edit {
+            ViewEdit::Facts { leaves: Some(counts), .. } => Some((Some(counts.leaves), Some(counts.viewed))),
+            ViewEdit::Watched(on) => listing.leaf_count.map(|leaves| (Some(leaves), Some(if on { leaves } else { 0 }))),
+            _ => None,
+        };
+        for (s, asked) in self.state.table.by_guid.values_mut().flatten() {
+            if let Asked::Held(m, listing) = asked {
+                if *s != sid || m.rating_key != rk {
+                    continue;
+                }
+                if let Some(next) = counts(listing).filter(|next| *next != (listing.leaf_count, listing.viewed_leaf_count)) {
+                    (listing.leaf_count, listing.viewed_leaf_count) = next;
+                    changed = true;
                 }
             }
         }
@@ -2388,6 +2393,42 @@ pub(in crate::stores) fn reading_for_test(sid: ServerId, titles: u8) -> Watchlis
         assert!(!s.apply_view(&change(facts(4))), "the same counts again change nothing");
         assert!(s.apply_view(&change(facts(5))));
         assert_eq!(counts(&s), Some((Some(10), Some(5))));
+    }
+
+    /// Marking a matched show watched or unwatched moves its copy's episode counts at the press, as
+    /// `pms::set_watched` does for every other store's rows: the tick and the "N unwatched" caption
+    /// (or the count badge) never disagree while the read-back is on its way, or when it fails.
+    #[test]
+    fn marking_a_matched_show_moves_its_copys_episode_counts_at_the_press() {
+        let mock = three();
+        let a = ServerId::from_raw(0);
+        mock.held.lock().unwrap().insert((a, guid(2)), "42".into());
+        let mut s = store(&mock);
+        load(&mut s);
+        let change = |fact| ViewChange { sid: a, rk: "42".into(), scope: Scope::Leaf, fact };
+        let counts = |s: &WatchlistStore| s.view().listing(1).map(|l| (l.leaf_count, l.viewed_leaf_count));
+        assert!(s.apply_view(&change(ViewFact::Facts {
+            watched: false, unwatched: false, resume_ms: 0, sort: None,
+            leaves: Some(crate::viewstate::LeafFacts { leaves: 10, viewed: 4 }),
+        })));
+        assert!(s.apply_view(&change(ViewFact::Watched(true))));
+        assert_eq!(counts(&s), Some((Some(10), Some(10))), "watched: every episode viewed");
+        assert!(s.apply_view(&change(ViewFact::Watched(false))));
+        assert_eq!(counts(&s), Some((Some(10), Some(0))), "unwatched: none viewed");
+        assert!(!s.apply_view(&change(ViewFact::Watched(false))), "the same mark again changes nothing");
+    }
+
+    /// A copy whose row sent no episode count (a movie) gains none from a mark.
+    #[test]
+    fn marking_a_matched_movie_leaves_its_copy_without_counts() {
+        let mock = three();
+        let a = ServerId::from_raw(0);
+        mock.held.lock().unwrap().insert((a, guid(2)), "42".into());
+        let mut s = store(&mock);
+        load(&mut s);
+        let change = |fact| ViewChange { sid: a, rk: "42".into(), scope: Scope::Leaf, fact };
+        assert!(s.apply_view(&change(ViewFact::Watched(true))));
+        assert_eq!(s.view().listing(1).map(|l| (l.leaf_count, l.viewed_leaf_count)), Some((None, None)));
     }
 
     #[test]
