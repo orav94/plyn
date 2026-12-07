@@ -10019,6 +10019,10 @@ mod tab_capsule_motion_tests;
 mod poster_mark_tests;
 
 #[cfg(test)]
+#[path = "widgets_spoiler_badge_tests.rs"]
+mod spoiler_badge_tests;
+
+#[cfg(test)]
 #[path = "widgets_placeholder_tests.rs"]
 mod placeholder_tests;
 
