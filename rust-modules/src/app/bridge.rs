@@ -1853,6 +1853,7 @@ impl Bridge<'_> {
             playback_quality: Some(plx_media::route::quality()),
             subtitle_size: Some(plx_media::route::subtitle_size()),
             subtitle_position: Some(plx_media::route::subtitle_position()),
+            subtitle_background: Some(plx_media::route::subtitle_background()),
             direct_play_mode: Some(plx_media::route::direct_play_mode()),
             subtitle_tone: Some(plx_media::player::subtitle_tone()),
             hdr_overlay_brightness: Some(plx_media::route::hdr_overlay_brightness()),
@@ -6755,6 +6756,31 @@ mod screen_input_publication_tests {
         plx_media::route::restore_deck_press(before);
         assert!(!bridge.capture_screen_inputs());
         assert_eq!(bridge.views().inputs.preference::<DeckPressPref>(), chosen);
+    }
+
+    /// The subtitle background is an optimistic Look pick like the size and the position: the
+    /// Settings row and its picker read the live cell, not the stored session the write has not
+    /// reached yet (or never reaches, when it fails and the pick stays live for the session).
+    #[test]
+    fn captured_subtitle_background_live_pick_moves_without_waiting_for_stored_session() {
+        use plx_plex::plex::session::{self, SubtitleBackground, SubtitleBackgroundPref};
+        let _serial = plx_base::testlock::serial();
+        let _session = session::TempSession::new("captured-live-background");
+        struct Restore(SubtitleBackground);
+        impl Drop for Restore {
+            fn drop(&mut self) { plx_media::route::restore_subtitle_background(self.0); }
+        }
+        let before = plx_media::route::subtitle_background();
+        let _restore = Restore(before);
+        let mut owner = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut bridge = owner.bridge();
+        let stored = bridge.retained.screen_inputs.session.clone();
+        let chosen = if before == SubtitleBackground::Solid { SubtitleBackground::Translucent } else { SubtitleBackground::Solid };
+        plx_media::route::restore_subtitle_background(chosen);
+        assert!(bridge.capture_screen_inputs());
+        assert_eq!(bridge.views().inputs.preference::<SubtitleBackgroundPref>(), chosen);
+        assert!(std::sync::Arc::ptr_eq(&stored, &bridge.retained.screen_inputs.session),
+            "the pick is read from the live cell, the stored session is unchanged");
     }
 
     #[test]
