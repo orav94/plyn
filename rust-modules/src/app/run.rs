@@ -463,6 +463,11 @@ fn clock_and_press(app: &mut App, fr: &mut Frame) {
     #[cfg(not(all(feature = "sim", feature = "devtriggers")))]
     let rest_dt = fr.dt;
     plx_machine::motion::report::frame_begin_judging_rest_with(fr.dt, rest_dt);
+    // Settings > System > Animation speed, captured beside the `dt` for every integrator this frame
+    // steps (`motion::omega`, `motion::anim_dt`). The frame clock itself (`fr.dt`, the `Tick`,
+    // `report::now_ms`) stays real time. A recording and a replay run at 1x, so a fixture's hashes
+    // never depend on the install's choice.
+    plx_machine::motion::report::set_speed(animation_speed(&app.rec, &app.bridge));
     // Is a page capture still in flight on the GPU, and is recorded text still warming? Latched
     // once, before the springs step, so the held appear spring and the present gate below read
     // the same answer — and, being the machine's speed rather than the inputs, recorded or
@@ -475,6 +480,16 @@ fn clock_and_press(app: &mut App, fr: &mut Frame) {
     });
     // Dispatcher::frame alone ticks the owned press and delivers its hold/commit events.
     fr.underlay_moving = false;
+}
+
+/// **The animation speed this frame runs at**: the install's Animation speed, or 1x while a recording
+/// or a replay is armed (the recorder captures no speed, so a fixture recorded at any setting replays
+/// to the same hashes, and an armed replay can never be sped up by the install it runs on).
+fn animation_speed(rec: &super::recorder::Recplay, bridge: &super::bridge::BridgeRetained) -> f32 {
+    match rec {
+        super::recorder::Recplay::Off => bridge.animation_speed().factor(),
+        super::recorder::Recplay::Recording(_) | super::recorder::Recplay::Replaying(_) => 1.0,
+    }
 }
 
 /// **Make sure the player has a compiled HUD**, on each player frame in `prepare_window` (inside the frame

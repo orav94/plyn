@@ -399,6 +399,48 @@ fn the_interface_resolution_picker_writes_install_wide_and_reverts_on_a_refused_
     }
 }
 
+/// **The Animation speed picker** lists the four rungs, opens on the install's value, writes
+/// install-wide through its own command (no seated profile needed) and pops only on a durable
+/// receipt; a refused write keeps the checkmark on the stored rung.
+#[test]
+fn the_animation_speed_picker_writes_install_wide_and_reverts_on_a_refused_write() {
+    use plx_plex::plex::session::AnimationSpeed;
+    let _serial = plx_base::testlock::serial();
+    let _session = plx_plex::plex::session::TempSession::new("picker-animation-speed");
+    assert_eq!(PickerKind::AnimationSpeed.kind(), None, "listed by the Settings root, not a field list");
+    assert_eq!(PickerKind::AnimationSpeed.parent(), crate::family::SettingsPage::Root);
+    let options = field_options(PickerKind::AnimationSpeed, Quality::Original, DirectPlayMode::Auto, None);
+    assert_eq!(options, [
+        (plx_os::i18n::msg::settings_animation_speed_normal().to_string(), Value::AnimationSpeed(AnimationSpeed::Normal)),
+        (plx_os::i18n::msg::settings_animation_speed_fast().to_string(), Value::AnimationSpeed(AnimationSpeed::Fast)),
+        (plx_os::i18n::msg::settings_animation_speed_faster().to_string(), Value::AnimationSpeed(AnimationSpeed::Faster)),
+        (plx_os::i18n::msg::settings_animation_speed_fastest().to_string(), Value::AnimationSpeed(AnimationSpeed::Fastest)),
+    ]);
+    let page = PickerPage::new(EntryId(0), PickerKind::AnimationSpeed, &crate::registry::capture_fixture());
+    assert_eq!(page.state.checked, 0, "opens on the stored choice, Default");
+    let mut injected = crate::registry::capture_fixture();
+    injected.session = std::sync::Arc::new(injected.session.with_animation_speed(AnimationSpeed::Faster));
+    assert_eq!(PickerPage::new(EntryId(0), PickerKind::AnimationSpeed, &injected).current(), Value::AnimationSpeed(AnimationSpeed::Faster));
+
+    for ok in [false, true] {
+        let mut page = PickerPage::new(EntryId(0), PickerKind::AnimationSpeed, &crate::registry::capture_fixture());
+        let other = key_of(&page, &Value::AnimationSpeed(AnimationSpeed::Fastest));
+        let emitted = drive(&mut page, ScreenEvent::Activate(other), other);
+        assert!(!popped(&emitted), "a write waits for its receipt");
+        let (speed, reply) = emitted.into_iter().find_map(|e| match e.fx {
+            Fx::App(AppFx::Preferences(PreferenceCmd::AnimationSpeed { speed, reply })) => Some((speed, reply)),
+            _ => None,
+        }).expect("the pick asks the app to save the speed");
+        assert_eq!(speed, AnimationSpeed::Fastest);
+        reply.send(ok).unwrap();
+        let emitted = drive(&mut page, tick(), other);
+        assert_eq!(popped(&emitted), ok, "pops only on a durable receipt");
+        if !ok {
+            assert_eq!(page.state.checked, 0, "the checkmark stays on the stored choice");
+        }
+    }
+}
+
 #[test]
 fn retained_resolution_and_durable_profile_values_ignore_ambient_replacement() {
     use plx_plex::plex::session::{put_own, SubtitleSizePref};
