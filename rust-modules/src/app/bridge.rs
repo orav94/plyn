@@ -1869,6 +1869,7 @@ impl Bridge<'_> {
             subtitle_size: Some(plx_media::route::subtitle_size()),
             subtitle_position: Some(plx_media::route::subtitle_position()),
             subtitle_background: Some(plx_media::route::subtitle_background()),
+            subtitle_timing_scope: Some(plx_media::route::subtitle_timing_scope()),
             direct_play_mode: Some(plx_media::route::direct_play_mode()),
             subtitle_tone: Some(plx_media::player::subtitle_tone()),
             hdr_overlay_brightness: Some(plx_media::route::hdr_overlay_brightness()),
@@ -6800,6 +6801,30 @@ mod screen_input_publication_tests {
         plx_media::route::restore_subtitle_background(chosen);
         assert!(bridge.capture_screen_inputs());
         assert_eq!(bridge.views().inputs.preference::<SubtitleBackgroundPref>(), chosen);
+        assert!(std::sync::Arc::ptr_eq(&stored, &bridge.retained.screen_inputs.session),
+            "the pick is read from the live cell, the stored session is unchanged");
+    }
+
+    /// The Subtitle timing row follows the live cell like its neighbours (final review of the
+    /// integrated branch): a pick shows at once, not when the stored session catches up.
+    #[test]
+    fn captured_subtitle_timing_scope_live_pick_moves_without_waiting_for_stored_session() {
+        use plx_plex::plex::session::{self, SubtitleTimingScope, SubtitleTimingScopePref};
+        let _serial = plx_base::testlock::serial();
+        let _session = session::TempSession::new("captured-live-timing-scope");
+        struct Restore(SubtitleTimingScope);
+        impl Drop for Restore {
+            fn drop(&mut self) { plx_media::route::restore_subtitle_timing_scope(self.0); }
+        }
+        let before = plx_media::route::subtitle_timing_scope();
+        let _restore = Restore(before);
+        let mut owner = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut bridge = owner.bridge();
+        let stored = bridge.retained.screen_inputs.session.clone();
+        let chosen = if before == SubtitleTimingScope::Show { SubtitleTimingScope::Episode } else { SubtitleTimingScope::Show };
+        plx_media::route::restore_subtitle_timing_scope(chosen);
+        assert!(bridge.capture_screen_inputs());
+        assert_eq!(bridge.views().inputs.preference::<SubtitleTimingScopePref>(), chosen);
         assert!(std::sync::Arc::ptr_eq(&stored, &bridge.retained.screen_inputs.session),
             "the pick is read from the live cell, the stored session is unchanged");
     }
