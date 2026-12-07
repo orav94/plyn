@@ -2195,3 +2195,6 @@ fn the_names_rematch_never_replaces_a_remembered_sidecar() {
     crate::player::sidecar::reset();
     tidy_write(&mut ps);
 }
+
+#[path = "decision_movie_track_memory_tests.rs"]
+mod movies;
