@@ -41,6 +41,7 @@ import ast
 import importlib.util
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -192,6 +193,84 @@ class ScratchTree(unittest.TestCase):
     def assert_untouched(self, what: str) -> None:
         self.assertEqual((self.tree / STAMP).read_text(), SEEDED_STAMP, f"{what} rewrote the build stamp")
         self.assertTrue((self.tree / BINARY).exists(), f"{what} deleted a built binary")
+
+
+class SimulatorToken(ScratchTree):
+    def setUp(self):
+        super().setUp()
+        (self.tree / "src").unlink()
+        (self.tree / "src").mkdir()
+        self.config = self.tree / "src/config.local.h"
+        self.config.write_text('#define PMS_TOKEN "synthetic-owner-token"\n')
+        self.runtime = self.tree / "runtime"
+        self.token = self.runtime / "plxnative-token"
+
+    def stage(self, target="sim-macos-token", **kwargs):
+        return make(target, f"SIM_DIR={self.runtime}", cwd=self.tree, **kwargs)
+
+    def test_new_token_is_private_and_can_be_restaged(self):
+        dry = self.stage(dry=True)
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertNotIn("synthetic-owner-token", dry.stdout + dry.stderr)
+        proc = self.stage("sim-token")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("synthetic-owner-token", proc.stdout + proc.stderr)
+        self.assertEqual(stat.S_IMODE(self.runtime.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(self.token.stat().st_mode), 0o600)
+        self.assertEqual(self.token.read_bytes(), b"synthetic-owner-token")
+        self.config.write_text('#define PMS_TOKEN "replacement"\n')
+        with self.token.open("rb") as original:
+            self.assertEqual(self.stage().returncode, 0)
+            self.assertEqual(original.read(), b"synthetic-owner-token")
+        self.assertEqual(self.token.read_bytes(), b"replacement")
+        self.config.unlink()
+        self.assertNotEqual(self.stage().returncode, 0)
+        self.assertEqual(self.token.read_bytes(), b"replacement")
+        self.assertEqual(list(self.runtime.iterdir()), [self.token])
+
+    def test_refuses_nonprivate_runtime_directory(self):
+        self.runtime.mkdir()
+        self.runtime.chmod(0o755)
+        self.assertNotEqual(self.stage().returncode, 0)
+        self.assertFalse(self.token.exists())
+
+    def test_refuses_symlinked_runtime_and_writable_parent(self):
+        real = self.tree / "real"
+        real.mkdir(mode=0o700)
+        self.runtime.symlink_to(real, target_is_directory=True)
+        self.assertNotEqual(self.stage().returncode, 0)
+        self.assertFalse((real / self.token.name).exists())
+        self.runtime = real / "runtime"
+        real.chmod(0o777)
+        self.assertNotEqual(self.stage().returncode, 0)
+        self.assertFalse(self.runtime.exists())
+
+    def test_refuses_unsafe_existing_token(self):
+        self.runtime.mkdir(mode=0o700)
+        sentinel = self.tree / "sentinel"
+        for kind in ("readable", "symlink", "hardlink", "directory"):
+            with self.subTest(kind=kind):
+                sentinel.write_bytes(b"unchanged")
+                if kind == "readable":
+                    self.token.write_bytes(b"unchanged")
+                    self.token.chmod(0o644)
+                elif kind == "symlink":
+                    self.token.symlink_to(sentinel)
+                elif kind == "hardlink":
+                    sentinel.chmod(0o600)
+                    self.token.hardlink_to(sentinel)
+                else:
+                    self.token.mkdir()
+                try:
+                    self.assertNotEqual(self.stage().returncode, 0)
+                    self.assertEqual(sentinel.read_bytes(), b"unchanged")
+                    if kind == "readable":
+                        self.assertEqual(self.token.read_bytes(), b"unchanged")
+                finally:
+                    if kind == "directory":
+                        self.token.rmdir()
+                    else:
+                        self.token.unlink()
 
 
 class ImpliedPlatform(ScratchTree):
