@@ -235,7 +235,8 @@ fn frame_geometry(
 /// How far (vertical px, negative is up) each region of a Text-origin frame moves while the HUD is
 /// up (`lift`); an authored frame never moves. `regions` are `(y, height)` in frame pixels. Plan §2.4:
 /// - every active cue bottom-aligned: all regions move by the band's fixed `lift`, and by the `rise` that
-///   clears an open section (zero with none);
+///   clears an open section (zero with none), plus a boxed style's box reach below its line box
+///   (`text_style::box_reach`, zero with no background);
 /// - no bottom cue: nothing moves;
 /// - mixed: a region moves when its bottom edge is at or below `anchor - pitch / 2`, unless such a
 ///   region also starts above the frame's midline (a merged top+bottom region), in which case
@@ -297,7 +298,9 @@ fn lift_dys(
     let position = style.position;
     let height = (moving_bottom(regions, dys).unwrap_or(top) - top) as f32;
     let rise = HudBand::clear_rise(band.rise_for(position), band.rest_limit(position), height);
-    let lift = (band.lift + rise).min(top.max(0) as f32);
+    // A boxed cue rises by its box's reach below the line box too, so the box clears the control row
+    // the ink clears (0 with no box).
+    let lift = (band.lift + rise + text_style::box_reach(&style)).min(top.max(0) as f32);
     for dy in dys.iter_mut().filter(|d| **d != 0.0) {
         *dy = -lift;
     }
@@ -440,6 +443,22 @@ mod tests {
                 let dys = dys_of(ass::Origin::Text(style), true, &[plain, deep], BOTTOM);
                 assert_eq!(dys, [-200.0, -200.0], "{position:?} {size:?}");
                 assert_eq!(HudBand::CLASSIC.lift, 200.0);
+            }
+        }
+    }
+
+    /// A boxed cue rises by the lift and its box's reach below the line box, so the box ends where an
+    /// unboxed line box would; with no background the lift is exactly the band's.
+    #[test]
+    fn a_boxed_bottom_cue_also_rises_by_its_box_reach() {
+        use plx_plex::plex::session::SubtitleBackground;
+        for size in SubtitleSize::LADDER {
+            for background in SubtitleBackground::LADDER {
+                let style = TextStyle { background, ..style(size, SubtitlePosition::Low) };
+                let reach = text_style::box_reach(&style);
+                assert_eq!(reach == 0.0, background == SubtitleBackground::None, "{size:?} {background:?}");
+                let dys = dys_of(ass::Origin::Text(style), true, &[line_at(style, 0)], BOTTOM);
+                assert_eq!(dys, [-(HudBand::CLASSIC.lift + reach)], "{size:?} {background:?}");
             }
         }
     }

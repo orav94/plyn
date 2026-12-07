@@ -611,7 +611,8 @@ pub fn header(style: &TextStyle) -> String {
     for (align, margin_v) in style_margins(style) {
         h.push_str(&format!(
             "Style: {name},{STYLE_FONT},{fs},{primary},{primary},&H26000000,{back},\
-             0,0,0,0,100,100,0,0,{border_style},2,{shadow},{align},{margin},{margin},{margin_v},-1\n",
+             0,0,0,0,100,100,0,0,{border_style},{outline},{shadow},{align},{margin},{margin},{margin_v},-1\n",
+            outline = text_style::OUTLINE_PX,
             name = style_name(align),
             primary = text_style::primary_colour(style.tone),
         ));

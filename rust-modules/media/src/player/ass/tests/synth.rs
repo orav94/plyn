@@ -7,7 +7,7 @@
 use super::*;
 use crate::player::text_ass::{self, TextDialect};
 use crate::player::text_style::{self, HudBand, TextStyle};
-use plx_plex::plex::session::{SubtitlePosition, SubtitleSize, SubtitleTone};
+use plx_plex::plex::session::{SubtitleBackground, SubtitlePosition, SubtitleSize, SubtitleTone};
 
 fn text_key() -> Key {
     Key {
@@ -615,4 +615,203 @@ fn native_yellow_pick_colours_an_embedded_subrip_track_opened_and_live() {
     assert!(is_white_fill(&text_render(&mut engine, &back, 1000)), "and back to white");
     ass_source::reset();
     crate::player::restore_subtitle_tone(before);
+}
+
+// ---- background (Settings > Audio & subtitles > Look > Subtitle background) --------------------
+
+/// The straight alpha of a pixel of the box alone, for each background: 255 - the `BackColour` alpha.
+fn box_alpha(background: SubtitleBackground) -> u8 {
+    match background {
+        SubtitleBackground::None => 0,
+        SubtitleBackground::Translucent => 0xFF - 0x60,
+        SubtitleBackground::Solid => 0xFF,
+    }
+}
+
+/// A pixel of the box with no ink over it: black, at the box's alpha.
+fn is_box(px: [u8; 4], background: SubtitleBackground) -> bool {
+    px[..3].iter().all(|&c| c <= 4) && px[3].abs_diff(box_alpha(background)) <= 2
+}
+
+/// Every pixel's premultiplied red, where it is not zero: the white or yellow ink's coverage alone,
+/// since the outline and the box are black.
+fn premultiplied_red(rects: &[Rect]) -> std::collections::BTreeMap<(i32, i32), u8> {
+    let mut red = std::collections::BTreeMap::new();
+    for r in rects {
+        for y in 0..r.height {
+            for x in 0..r.width {
+                let v = r.rgba[((y * r.width + x) * 4) as usize];
+                if v > 0 {
+                    red.insert((r.x + x, r.y + y), v);
+                }
+            }
+        }
+    }
+    red
+}
+
+/// The rectangle `(left, top, right, bottom)` (exclusive) holding every pixel with any alpha.
+fn painted(rects: &[Rect]) -> (i32, i32, i32, i32) {
+    let all: Vec<(i32, i32)> = pixels(rects).filter(|(_, _, px)| px[3] > 0).map(|(x, y, _)| (x, y)).collect();
+    assert!(!all.is_empty(), "nothing drawn");
+    (
+        all.iter().map(|p| p.0).min().unwrap(),
+        all.iter().map(|p| p.1).min().unwrap(),
+        all.iter().map(|p| p.0).max().unwrap() + 1,
+        all.iter().map(|p| p.1).max().unwrap() + 1,
+    )
+}
+
+/// **A background is one box behind the whole cue, and the ink does not move.** At every size and both
+/// boxed picks, a two-line cue (lines of different widths) draws one solid rectangle: the ink's own
+/// extent grown by the padding on each side, every pixel of it that no ink covers the box's black at
+/// its alpha, including the rows between the two lines (no gap), and the narrower line's sides (one
+/// rectangle, not a box per line). The fill sits exactly where it sits with no box.
+#[test]
+#[ignore = "requires the pinned native host libass artifact and packaged fonts"]
+fn native_a_background_is_one_box_behind_the_cue_and_leaves_the_ink_where_it_was() {
+    let cues = [cue("Hxg and a longer first line\nShort")];
+    for size in SIZES {
+        let plain = style(size, SubtitlePosition::Low);
+        let bare = text_frame(&plain, &cues);
+        let bands = fill_bands(&bare);
+        assert_eq!(bands.len(), 2, "{size:?}: two lines");
+        let (ink_left, ink_top, ink_right, ink_bottom) = painted(&bare);
+        assert!(pixels(&bare).filter(|(_, y, _)| (bands[0].1 + 3..bands[1].0 - 3).contains(y)).all(|(_, _, px)| px[3] == 0),
+            "{size:?}: with no box the rows between the lines are clear");
+        let pad = text_style::box_padding(plain.scale()) as i32;
+        for background in [SubtitleBackground::Translucent, SubtitleBackground::Solid] {
+            let boxed = text_frame(&TextStyle { background, ..plain }, &cues);
+            // The white fill over a black box adds nothing to the premultiplied red channel that the
+            // fill alone does not: pixel for pixel, the same red is the same ink in the same place.
+            let (with, without) = (premultiplied_red(&boxed), premultiplied_red(&bare));
+            assert_eq!(with.len(), without.len(), "{size:?} {background:?}: the same inked pixels");
+            for (at, red) in &without {
+                assert!(with.get(at).is_some_and(|r| r.abs_diff(*red) <= 1), "{size:?} {background:?}: the ink at {at:?} moved");
+            }
+            let (left, top, right, bottom) = painted(&boxed);
+            // libass sizes the box from the event's outlined line boxes, which run from the font's win
+            // ascent to its win descent: past the ink by the outline at the sides (and a glyph's side
+            // bearing), by the space over the capitals above and the descender's room below. Never
+            // inside the padding, and within that margin of it.
+            let (side, over) = ((5.0 * plain.scale()).ceil() as i32, (14.0 * plain.scale()).ceil() as i32);
+            for (what, edge, ink, outward, slack) in [("left", left, ink_left, -1, side), ("top", top, ink_top, -1, over),
+                ("right", right, ink_right, 1, side), ("bottom", bottom, ink_bottom, 1, over)] {
+                let grown = (edge - ink) * outward;
+                assert!((pad..=pad + slack).contains(&grown),
+                    "{size:?} {background:?}: the box's {what} edge is {grown} px past the ink, want {pad} to {}", pad + slack);
+            }
+            let all: Vec<(i32, i32, [u8; 4])> = pixels(&boxed).collect();
+            let at = |x: i32, y: i32| all.iter().find(|p| p.0 == x && p.1 == y).map(|p| p.2).unwrap_or([0; 4]);
+            // the four corners, the middle of the gap between the lines, and the side of the short line
+            let gap_y = (bands[0].1 + bands[1].0) / 2;
+            let (short_left, _) = fill_extent(&boxed, bands[1].0, bands[1].1);
+            for (what, x, y) in [("top left", left, top), ("top right", right - 1, top), ("bottom left", left, bottom - 1),
+                ("bottom right", right - 1, bottom - 1), ("between the lines", (left + right) / 2, gap_y), ("beside the short line", (left + short_left) / 2, (bands[1].0 + bands[1].1) / 2)] {
+                assert!(is_box(at(x, y), background), "{size:?} {background:?}: {what} ({x},{y}) is {:?}, want the box", at(x, y));
+            }
+            // every pixel of the rectangle is painted: nothing transparent inside the box
+            assert_eq!(all.iter().filter(|p| p.2[3] > 0).count() as i32, (right - left) * (bottom - top),
+                "{size:?} {background:?}: one solid rectangle");
+            // and the fill is still the white fill over it (an opaque box makes the glyphs' soft edge
+            // opaque too, a shade of grey, so most of the fill rather than all of it)
+            assert!(mostly_fill(&boxed, |px| px[..3].iter().all(|&c| c >= 250)), "{size:?} {background:?}");
+        }
+    }
+}
+
+/// The colour pick leaves the box black, and Yellow still colours the ink over it.
+#[test]
+#[ignore = "requires the pinned native host libass artifact and packaged fonts"]
+fn native_a_yellow_pick_colours_the_ink_and_not_the_box() {
+    let picks = TextStyle { tone: SubtitleTone::Yellow, background: SubtitleBackground::Solid, ..TextStyle::default() };
+    let rects = text_frame(&picks, &[cue("Hello")]);
+    let (left, top, _, _) = painted(&rects);
+    let corner = pixels(&rects).find(|p| p.0 == left && p.1 == top).unwrap().2;
+    assert!(is_box(corner, SubtitleBackground::Solid), "{corner:?}");
+    assert!(mostly_fill(&rects, |px| px[0] >= 250 && (0xe0..=0xec).contains(&px[1]) && px[2] <= 0x30), "the ink is the palette yellow");
+}
+
+/// Most of the plain fill of `rects` (there is some) is `ink`, as [`mostly`] for a frame.
+fn mostly_fill(rects: &[Rect], ink: impl Fn(&[u8; 4]) -> bool) -> bool {
+    let fill = solid_fill(rects);
+    fill.len() > 100 && fill.iter().filter(|px| ink(px)).count() * 4 >= fill.len() * 3
+}
+
+/// **The pick reaches an embedded SubRip track live, and never an authored script.** Through the real
+/// store and renderer: a text track opened with no box draws none; the pick moving to Solid while it
+/// plays restyles it in place (same id, a new revision) and the held renderer draws the box; back to
+/// None and it is gone. An authored ASS track under the same pick is neither restyled nor boxed: its
+/// frame is the same pixels as with no box.
+#[test]
+#[ignore = "requires the pinned native host libass artifact and packaged fonts"]
+fn native_the_background_restyles_a_text_track_live_and_leaves_an_authored_one_alone() {
+    use crate::player::ass_source::{self, TrackHeader};
+    let _g = plx_base::testlock::serial();
+    let before = crate::route::subtitle_background();
+    let retention = plx_playback_contract::subtitle::CaptionRetention { playhead_ns: None, seek_target_ns: None };
+    let boxed = |frame: &Frame| {
+        let (left, top, _, _) = painted(&frame.rects);
+        pixels(&frame.rects).find(|p| p.0 == left && p.1 == top).is_some_and(|p| is_box(p.2, SubtitleBackground::Solid))
+    };
+
+    crate::route::restore_subtitle_background(SubtitleBackground::None);
+    ass_source::reset();
+    let generation = ass_source::begin("srt-in-mkv", vec![(0, TrackHeader::Text(TextDialect::Srt))], vec![]);
+    ass_source::push_text(generation, 0, 0, 5_000_000_000, "Hello", 1, retention);
+    let plain = ass_source::selected(0).expect("the track");
+    let mut engine = Engine::default();
+    assert!(!boxed(&text_render(&mut engine, &plain, 1000)), "no box by default");
+    crate::route::restore_subtitle_background(SubtitleBackground::Solid);
+    let live = ass_source::selected(0).expect("the track");
+    assert_eq!(live.id, plain.id, "a restyle keeps the track's identity");
+    assert!(live.revision > plain.revision, "and bumps its revision");
+    assert!(boxed(&text_render(&mut engine, &live, 1000)), "the live pick boxes the held renderer's cue");
+    crate::route::restore_subtitle_background(SubtitleBackground::None);
+    let back = ass_source::selected(0).expect("the track");
+    assert!(!boxed(&text_render(&mut engine, &back, 1000)), "and back to none");
+
+    let style = "Style: Default,Inter,48,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2,1,2,10,10,60,1\n";
+    let header = format!(
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n{style}\n[Events]\n").into_bytes();
+    ass_source::reset();
+    let generation = ass_source::begin("ass-in-mkv", vec![(0, TrackHeader::Authored(header))], vec![]);
+    ass_source::push(generation, 0, 0, 5_000_000_000, b"0,0,Default,,0,0,0,,Hello", retention);
+    let authored = ass_source::selected(0).expect("the track");
+    assert_eq!(authored.origin, Origin::Authored);
+    let mut engine = Engine::default();
+    let unboxed = text_render(&mut engine, &authored, 1000).rects.clone();
+    crate::route::restore_subtitle_background(SubtitleBackground::Solid);
+    let after = ass_source::selected(0).expect("the track");
+    assert_eq!((after.id, after.revision), (authored.id, authored.revision), "an authored track is not restyled by the background");
+    let mut engine = Engine::default();
+    let frame = text_render(&mut engine, &after, 1000);
+    assert_eq!(frame.rects.len(), unboxed.len());
+    for (a, b) in frame.rects.iter().zip(&unboxed) {
+        assert_eq!((a.x, a.y, a.width, a.height), (b.x, b.y, b.width, b.height), "the same regions");
+        assert!(a.rgba[..] == b.rgba[..], "the same pixels");
+    }
+    ass_source::reset();
+    crate::route::restore_subtitle_background(before);
+}
+
+/// **A lifted box clears the transport's control row**, as the lifted ink does: the HUD lift adds the
+/// box's reach below the line box (`text_style::box_reach`), so the bottom of a boxed cue's box, lifted,
+/// ends no lower than the bottom of the same cue's line box with no background, lifted by the band's
+/// own lift; and both end above the control row, for every position, size and band.
+#[test]
+#[ignore = "requires the pinned native host libass artifact and packaged fonts"]
+fn native_hud_up_a_lifted_box_clears_the_transport_controls() {
+    for band in [HudBand::CLASSIC, HudBand::from_controls_top(700.0)] {
+        for position in POSITIONS {
+            for size in SIZES {
+                let picks = TextStyle { background: SubtitleBackground::Solid, ..style(size, position) };
+                let (_, _, _, bottom) = painted(&text_frame(&picks, &[cue("Hxg")]));
+                let lifted = bottom as f32 - band.lift - text_style::box_reach(&picks);
+                let anchor = text_style::bottom_anchor_y(position) - band.lift;
+                assert!(lifted <= anchor + 1.0, "{size:?} {position:?}: the lifted box ends at {lifted}, the lifted line box at {anchor}");
+                assert!(lifted <= band.controls_top_y, "{size:?} {position:?}: the lifted box ends at {lifted}, controls start at {}", band.controls_top_y);
+            }
+        }
+    }
 }

@@ -269,6 +269,20 @@ pub fn box_padding(scale: f32) -> u32 {
     (BOX_PADDING * scale).round() as u32
 }
 
+/// The stroke of every synthesized style (`Outline` in `text_ass::header`), canvas px.
+pub const OUTLINE_PX: u32 = 2;
+
+/// How far below the line box libass anchors at the bottom margin a boxed style's box reaches: the
+/// outline and the padding, 0 with no box. The HUD lift adds it, so a lifted box ends where the
+/// lifted line box does with no box, above the transport's control row
+/// (`screens::player::ass_subtitles`'s `lift_dys`).
+pub fn box_reach(style: &TextStyle) -> f32 {
+    match box_colour(style.background) {
+        None => 0.0,
+        Some(_) => (OUTLINE_PX + box_padding(style.scale())) as f32,
+    }
+}
+
 impl TextStyle {
     /// The picks as the preferences hold them now.
     pub fn current() -> Self {
