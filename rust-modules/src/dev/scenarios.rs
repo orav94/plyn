@@ -424,12 +424,12 @@ pub(crate) fn arm_audio_enhancements() {
     ));
 }
 
-/// `/tmp/plxnative-trackmemory=clear` — forget everything the seated profile's track memory holds,
-/// harness-only.
+/// `/tmp/plxnative-trackmemory=clear` — forget everything the seated profile's track memory holds
+/// (its shows and its movies), harness-only.
 ///
 /// Track memory is the per-profile record a harness case writes without meaning to: a menu pick on
-/// an episode (`route::commit_audio_pick` / `commit_subtitle_pick`) lands in it, and the next case
-/// that plays the same show would then start from the previous case's tracks. `tests/run.py` writes
+/// an episode or a movie (`route::commit_audio_pick` / `commit_subtitle_pick`) lands in it, and the
+/// next case that plays the same show or movie would then start from the previous case's tracks. `tests/run.py` writes
 /// `clear` for every case beside `plxnative-audioenh`, so a case's starting memory is a property of
 /// the manifest instead of of history, the argument `arm_audio_enhancements` makes for the
 /// preference. An unrecognised value is ignored rather than guessed at.
@@ -442,7 +442,7 @@ pub(crate) fn arm_audio_enhancements() {
 /// `Unseated` to `Seated` change and beside `arm_audio_enhancements`, with the profile it seated: a
 /// stored-session boot (the harness's seated cases) or a picker boot.
 pub(crate) fn arm_track_memory(user: &str) {
-    use plx_plex::plex::session::prefs::{MemoryEntry, TrackMemoryEntry};
+    use plx_plex::plex::session::prefs::{MovieTrackMemoryEntry, TrackMemoryEntry};
     let Some(v) = plx_base::devtrig::read("trackmemory") else { return };
     let v = v.trim();
     if let Some(count) = v.strip_prefix("fill") {
@@ -454,14 +454,22 @@ pub(crate) fn arm_track_memory(user: &str) {
         plx_base::eventlog::log(&format!("trackmemory: unrecognised value {v:?} — ignored"));
         return;
     }
-    let cleared = plx_media::route::recall_all::<TrackMemoryEntry>(user)
-        .into_iter()
-        .filter(|entry| plx_media::route::remember::<TrackMemoryEntry>(user, entry.key(), |_| None))
-        .count();
+    let shows = forget_all::<TrackMemoryEntry>(user);
+    let movies = forget_all::<MovieTrackMemoryEntry>(user);
     #[cfg(feature = "devtriggers")]
-    plx_base::eventlog::log(&format!("trackmemory: cleared {cleared} shows by /tmp/plxnative-trackmemory"));
+    plx_base::eventlog::log(&format!("trackmemory: cleared {shows} shows and {movies} movies by /tmp/plxnative-trackmemory"));
     #[cfg(not(feature = "devtriggers"))]
-    let _ = cleared;
+    let _ = (shows, movies);
+}
+
+/// Remove every entry `user` holds of one memory tenant through the door ([`arm_track_memory`]'s
+/// `clear`: the show memory and the movie memory are two lists, and a clear takes both), answering
+/// how many went.
+fn forget_all<T: plx_media::route::MemoryTenant>(user: &str) -> usize {
+    plx_media::route::recall_all::<T>(user)
+        .into_iter()
+        .filter(|entry| plx_media::route::remember::<T>(user, entry.key(), |_| None))
+        .count()
 }
 
 /// `/tmp/plxnative-trackmemory=fill[:N]` — give the seated profile `N` (default and ceiling: the
@@ -960,6 +968,48 @@ mod track_memory_arm_tests {
         });
         plx_base::storage_worker::drain_for_test();
         assert_eq!(filed(), 0, "and the file forgot them through the same queued update");
+        unseed_memory_for_test::<TrackMemoryEntry>();
+    }
+
+    /// **`plxnative-trackmemory=clear` forgets the seated profile's movies too, not only its shows.**
+    /// A case that picks a track on a movie writes `movie_track_memory`; a clear that left it would
+    /// hand the next case on the same movie that pick as its starting tracks, which is what the
+    /// trigger exists to prevent. Another profile's seat clears nothing.
+    #[test]
+    fn trackmemory_clear_forgets_the_seated_profiles_movies() {
+        use plx_plex::plex::session::prefs::MovieTrackMemoryEntry;
+        let _serial = plx_base::testlock::serial();
+        assert!(plx_base::devtrig::ENABLED, "this test arms a dev trigger, which a build without devtriggers cannot");
+        let session = TempSession::new("arm-track-memory-movies");
+        session::save(&Session { client_id: "cid-1".into(), account_token: "acct".into(), ..Default::default() });
+        session.seated("", "acct");
+        seed_memory_for_test::<TrackMemoryEntry>(&session::peek());
+        seed_memory_for_test::<MovieTrackMemoryEntry>(&session::peek());
+        let movie = |rk: &str| {
+            let japanese = AudioMemo { lang: "jpn".into(), codec: "eac3".into(), channels: 6, ..Default::default() };
+            MovieTrackMemoryEntry::new(MACHINE, rk, Some(japanese), None)
+        };
+        for rk in ["300", "400"] {
+            let value = movie(rk);
+            assert!(remember::<MovieTrackMemoryEntry>("", (MACHINE.to_string(), rk.to_string()), move |_| Some(value.clone())));
+        }
+        assert!(remember::<TrackMemoryEntry>("", (MACHINE.to_string(), "100".to_string()), move |_| Some(entry("100"))));
+        plx_base::storage_worker::drain_for_test();
+        let movies = |user: &str| recall_all::<MovieTrackMemoryEntry>(user).len();
+        let filed_movies = || session::load().prefs.movie_track_memory.iter().map(|list| list.items.len()).sum::<usize>();
+        assert_eq!((movies(""), filed_movies(), held("")), (2, 2, 1), "setup: two movies and a show remembered");
+
+        plx_base::devtrig::with_private_triggers(|| {
+            plx_base::devtrig::write_test_file("trackmemory", "clear");
+            arm_track_memory("kid");
+            assert_eq!(movies(""), 2, "a profile that is not the seated one clears nothing");
+
+            arm_track_memory("");
+            assert_eq!((movies(""), held("")), (0, 0), "armed with clear, the seated profile's movies and shows are forgotten");
+        });
+        plx_base::storage_worker::drain_for_test();
+        assert_eq!((filed_movies(), filed()), (0, 0), "and the file forgot them through the same queued update");
+        unseed_memory_for_test::<MovieTrackMemoryEntry>();
         unseed_memory_for_test::<TrackMemoryEntry>();
     }
 
