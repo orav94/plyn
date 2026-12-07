@@ -23,6 +23,15 @@
 //! Time is counted in frames (the wall gate forbids clocks here): [`Reread::step`] is called once
 //! per loop iteration. What is owed is committed as spent only when `allowed`, so a blocked frame
 //! retries on the next one.
+//!
+//! **A Home left on screen** (decision 5, a TV left on with nobody pressing anything) is not
+//! covered and not resumed, so neither rule above reaches it. Each frame it is the page on top,
+//! the app is in the foreground and re-reads are allowed, every Home source the hubs store lists
+//! as unread for [`plx_data::pms::HOME_STALE_S`] (about fifteen minutes of the store's own `dt`,
+//! restarted by any whole read of that source, whoever asked) is asked one quiet refetch. The cost
+//! is one quiet `/hubs` read per source per fifteen minutes of idle Home, and nothing on a source
+//! something else reads sooner (an owned server's notification feed). A source with a read out or
+//! owed is not listed, so asks never stack.
 
 use super::*;
 use plx_machine::machine::{Delivery, EntryId, Fx, MachineId};
@@ -153,7 +162,8 @@ pub(super) fn run(
     bridge: &mut bridge::Bridge,
 ) {
     let stack: Vec<EntryId> = pages.nav.tabs.stack.entries.iter().map(|e| e.id).collect();
-    let owed = reread.step(&stack, bridge.reread_allowed());
+    let allowed = bridge.reread_allowed();
+    let owed = reread.step(&stack, allowed);
     for item in owed {
         let (id, covered) = match item { Owed::Covered(id) => (id, true), Owed::Visible(id) => (id, false) };
         let Some(entry) = pages.nav.tabs.stack.entries.iter().find(|e| e.id == id) else { continue };
@@ -185,6 +195,13 @@ pub(super) fn run(
                 bridge.owe_page_read(vec![(*sid, rk.clone())]);
             },
             Action::Nothing => {}
+        }
+    }
+    // A Home left on screen: each source unread for the stale time owes one quiet read.
+    let home_on_top = pages.nav.tabs.stack.entries.last().is_some_and(|e| e.arg == AppArg::Home);
+    if allowed && home_on_top && !pages.nav.suspended {
+        for sid in bridge.hub_sources_stale(plx_data::pms::HOME_STALE_S) {
+            let _ = bridge.hubs_run(plx_data::stores::hubs::HubsCmd::RefetchSourceQuiet { sid });
         }
     }
 }

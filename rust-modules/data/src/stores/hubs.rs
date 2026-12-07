@@ -273,6 +273,11 @@ impl HubsStore {
     /// ([`HubsCmd::RefetchSourceQuiet`]).
     pub fn source_ids(&self) -> Vec<plx_plex::plex::ServerId> { crate::pms::source_ids(&self.state) }
 
+    /// The sources a Home left on screen should read again ([`crate::pms::stale_source_ids`]).
+    pub fn stale_source_ids(&self, older_than_s: f32) -> Vec<plx_plex::plex::ServerId> {
+        crate::pms::stale_source_ids(&self.state, older_than_s)
+    }
+
     /// Is a quiet read's answer waiting for [`HubsCmd::Publish`]?
     pub fn has_staged(&self) -> bool { crate::pms::has_staged(&self.state) }
 

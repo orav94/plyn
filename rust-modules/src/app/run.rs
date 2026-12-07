@@ -12284,9 +12284,10 @@ pub(in crate::app) mod lifecycle_regression_tests {
 
     // ---- Home is read again when the app comes back (`app/reread.rs`, `Reread::resume`) ---------
 
-    /// The Continue Watching reads the fixture has received so far.
+    /// The whole-source Continue Watching reads the fixture has received so far (not a deck window's
+    /// `/hubs/continueWatching/items` page read).
     fn cw_reads(rig: &Rig) -> usize {
-        rig.requests.lock().unwrap().iter().filter(|r| r.starts_with("GET /hubs/continueWatching")).count()
+        rig.requests.lock().unwrap().iter().filter(|r| r.starts_with("GET /hubs/continueWatching?")).count()
     }
 
     /// The WILL and DID edges of a background, then of a foreground, as the host delivers them.
@@ -12352,6 +12353,47 @@ pub(in crate::app) mod lifecycle_regression_tests {
         for _ in 0..3 { step(&mut rig.app, &mut t, vec![]); }
         poll_until("the foreground never read the covered Home again", || cw_reads(&rig) > reads);
         assert_eq!(cw_reads(&rig), reads + 1);
+    }
+
+    /// **A Home left on screen is read again, quietly, once per stale time** (decision 5: a TV left
+    /// on with nobody pressing anything). Fourteen minutes of an idle Home read nothing; the
+    /// fifteenth asks one quiet read of the source (`HOME_STALE_S` of the hubs store's own `dt`).
+    /// While that read is out, an hour more asks no second one. Once it is in, the count starts
+    /// again from zero. The prompted refetch generation never moves.
+    #[test]
+    fn a_home_left_on_screen_is_read_again_once_per_stale_time() {
+        let _serial = plx_base::testlock::serial();
+        let server = ReturnServer::new();
+        let Some(mut rig) = server.rig() else { return };
+        let mut t = product_transition(&mut rig.app);
+        settle(&mut rig.app, &mut t);
+        home_with_continue_watching(&mut rig, &mut t);
+        let (reads, gen) = (cw_reads(&rig), rig.app.runtime.bridge(&mut rig.app.bridge).hub_refetches_for_test());
+        let minute = |rig: &mut Rig, t: &mut u32| step_clock(&mut rig.app, t, 60_000);
+
+        for _ in 0..14 { minute(&mut rig, &mut t); }
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(cw_reads(&rig), reads, "fourteen idle minutes read nothing");
+
+        server.hold_hubs.store(true, Ordering::SeqCst);
+        minute(&mut rig, &mut t);
+        poll_until("the fifteenth minute never read Home again", || cw_reads(&rig) > reads);
+        for _ in 0..60 { minute(&mut rig, &mut t); }
+        assert_eq!(cw_reads(&rig), reads + 1, "an hour with the read out stacks no second read");
+        server.hold_hubs.store(false, Ordering::SeqCst);
+        poll_until("the stale read's answer never arrived", || {
+            step_clock(&mut rig.app, &mut t, 0);
+            rig.app.runtime.bridge(&mut rig.app.bridge).hub_source_settled(rig.sid)
+                && !rig.app.runtime.bridge(&mut rig.app.bridge).hubs_owed()
+        });
+
+        for _ in 0..14 { minute(&mut rig, &mut t); }
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(cw_reads(&rig), reads + 1, "the count started again when the read went out");
+        minute(&mut rig, &mut t);
+        poll_until("the next stale time never read Home again", || cw_reads(&rig) > reads + 1);
+        assert_eq!(rig.app.runtime.bridge(&mut rig.app.bridge).hub_refetches_for_test(), gen,
+            "every read was quiet: the prompted refetch generation did not move");
     }
 
     /// **10c, a key during the hold**: the dip is dark and waiting on a refetch that has not

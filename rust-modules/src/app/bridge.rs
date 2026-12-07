@@ -2885,6 +2885,12 @@ fn start_jobs(&mut self, jobs: Vec<plx_data::stores::StoreJob>) -> usize {
         self.stores.hubs.source_ids()
     }
 
+    /// The Home sources unread for `older_than_s` seconds of the hubs store's tick, with nothing in
+    /// flight or owed: what a Home left on screen asks one quiet refetch of (`app/reread.rs`).
+    pub(crate) fn hub_sources_stale(&self, older_than_s: f32) -> Vec<plx_plex::plex::ServerId> {
+        self.stores.hubs.stale_source_ids(older_than_s)
+    }
+
     /// The rows the read-back has landed since the last call (`Stores::take_landed_views`).
     pub(crate) fn take_landed_views(&mut self) -> Vec<(plx_plex::plex::ServerId, String)> {
         self.stores.take_landed_views()
