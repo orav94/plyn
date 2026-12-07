@@ -39,6 +39,23 @@ track. A long or large converted script is fed to libass a window at a time (`as
 lines and 8 MiB per window, except a single line larger than that, which the renderer refuses); only a script loaded whole is bound by 8 MiB. The one thing the sidecar still
 draws itself is the failure notice (`sidecar::notice()`, drawn by `draw_subtitle_message`).
 
+The background pick (Settings > Audio & subtitles > Look > Subtitle background, `SubtitleBackground`:
+None, Translucent, Solid) is a fourth input of that synthesized header and of nothing else. With None
+the header is byte for byte the one every earlier build wrote (`BorderStyle` 1, a transparent
+`BackColour`, `Shadow` 0; a test pins it). With a box every style is `BorderStyle` 4, libass's box behind
+the whole event: ONE rectangle around all the lines of a cue (so wrapped lines have no gap between
+them), drawn first, in `BackColour` (`text_style::box_colour`: black at alpha `60` or `00`), padded by
+the style's `Shadow` (`text_style::box_padding`, 10 px at Medium, scaled with the face; libass draws
+no shadow under this border style). The outline and every other field are unchanged, so the ink is laid
+out and drawn exactly where it is with no box (`ass::tests::synth`'s native goldens compare the ink
+pixel for pixel). The colour pick only rewrites `PrimaryColour`, so it never reaches the box; a gray
+tint multiplies the whole bitmap, box included, which keeps a black box black. A change of the pick
+restyles the selected track like the other picks (the background is part of `TextStyle::generation`).
+Authored ASS/SSA keeps its own `BorderStyle` and colours, and a picture subtitle is pixels: neither
+takes the pick. The box makes the libass images of a cue one opaque rectangle, so its region is the
+box rather than the glyphs' bounding box: a few padding pixels larger on each side, composited and
+uploaded whole when the cue changes, as before.
+
 `ci/build-libass.py` builds a pinned libass with private FreeType, FriBidi, HarfBuzz and
 libunibreak (Unicode line breaking, so a line with no spaces, as in Chinese or Japanese, can
 still wrap). libass carries one local patch, `ci/patches/libass-0001-grow-font-faces.patch`,
@@ -289,7 +306,8 @@ drawn by a private caption renderer and now go through libass, with these delibe
   covers, instead of the CJK default's missing-glyph boxes.
 
 Unchanged by design: the text size and the 48 px line pitch, the bottom baseline at every position and
-size, the lift of bottom-anchored cues clear of the transport (200 px), the Timing capsule's position,
+size, the lift of bottom-anchored cues clear of the transport (200 px; a cue with a background box rises
+by the box's reach below its line box as well, `text_style::box_reach`, so the box clears the control row), the Timing capsule's position,
 newest-wins for overlapping cues of the same alignment, the outline, tone (white and the grays) and the timing offset. Authored ASS is never
 lifted with the transport showing. Not done: dictionary line breaking for Thai, Lao, Khmer and Myanmar
 (they break at spaces, as before), stacking of overlapping cues, and WebVTT cue settings other than
