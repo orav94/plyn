@@ -24,9 +24,11 @@
 //! that would move it, and nothing in `make check` can see them. If it ever diverges, the fixture
 //! is target-scoped and the divergence named rather than the promise widened.
 //!
-//! Domain: the springs feed `exp` with `-ω·dt ∈ [-2, 0]` and `sin_cos` with `ω_d·dt ∈ [0, 2]`;
-//! both functions are correct well beyond that (`exp` over the whole finite range, `sin_cos` to
-//! |x| ≈ 1e4 with three-part Cody-Waite reduction) and say what they do past it.
+//! Domain: the springs feed `exp` with `-ω·dt ∈ [-2, 0]` and `sin_cos` with `ω_d·dt ∈ [0, 2]`
+//! for the usual stiffnesses at 60 Hz; the stiffest springs at the clamped `dt`, and every spring at
+//! a faster Animation speed ([`omega`] multiplies ω by up to 3), go further. Both functions are
+//! correct well beyond that (`exp` over the whole finite range, `sin_cos` to |x| ≈ 1e4 with
+//! three-part Cody-Waite reduction) and say what they do past it.
 #![allow(dead_code)] // phase 2: the reporting integrators gain callers as screens migrate
 
 pub mod report;
