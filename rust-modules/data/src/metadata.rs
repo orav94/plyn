@@ -2427,6 +2427,11 @@ pub struct NowPlaying {
     pub rating: String,
     pub thumb: String, // 16:9 still (episode) / poster (movie)
     pub detail_rk: String, // "Go to Show"/"Go to Movie" target
+    /// The playing leaf's watch facts AS ITS PLAY BEGAN (`viewCount >= 1`, and `viewOffset`): what the
+    /// Info section's Hide spoilers check reads (`plx_appkit::info_panel`), so an episode started
+    /// never-watched keeps its still and synopsis held back for the play. False and 0 for an extra.
+    pub watched: bool,
+    pub resume_ms: i64,
 }
 fn set_now_playing(state: &mut MetadataState, np: Option<NowPlaying>) {
     state.now = np;
@@ -2449,6 +2454,7 @@ fn sync_now_playing(state: &mut MetadataState) {
             rating: d.rating.clone(),
             thumb: d.thumb.clone(),
             detail_rk: d.show_rk.clone(),
+            watched: d.watched, resume_ms: d.resume_ms,
         }),
         "movie" => Some(NowPlaying {
             is_episode: false,
@@ -2468,6 +2474,7 @@ fn sync_now_playing(state: &mut MetadataState) {
                 d.art.clone()
             },
             detail_rk: d.rk.clone(),
+            watched: d.watched, resume_ms: d.resume_ms,
         }),
         _ => None, // show / season → not a playing leaf
     });
@@ -2508,6 +2515,7 @@ pub fn trailer_now_playing(
             d.art.clone()
         },
         detail_rk: d.rk.clone(),
+        watched: false, resume_ms: 0,
     })
 }
 

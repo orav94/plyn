@@ -86,6 +86,10 @@ pub struct HudModel {
     /// `plx_media::player::bitmap_by_key`: the lookup `draw_subtitle_bitmap` calls when the key
     /// changes. Injected so this module never names the player.
     pub bitmap_by_key: BitmapLookup,
+    /// The viewer's Hide spoilers setting (`plx_media::route::hide_spoilers()`, mapped by
+    /// `plx_screens::registry::tile_facts::guard_of`): what the Up Next still and the Info section's
+    /// still and synopsis are drawn under.
+    pub spoilers: plx_ui::spoiler::Guard,
 }
 
 /// The lookup an idle model carries: no cue.
@@ -120,6 +124,7 @@ impl Default for HudModel {
             stats: false,
             bitmap_key: None,
             bitmap_by_key: no_bitmap,
+            spoilers: plx_ui::spoiler::Guard::Off,
         }
     }
 }

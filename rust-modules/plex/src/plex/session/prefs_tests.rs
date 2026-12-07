@@ -119,6 +119,7 @@ fn every_marker_names_its_own_field() {
     check_row::<RemoteControlPref>(RemoteControl::Off);
     check_row::<super::SubtitleTimingScopePref>(super::SubtitleTimingScope::Show);
     check_row::<DeckPressPref>(DeckPress::Play);
+    check_row::<super::HideSpoilersPref>(super::HideSpoilers::BlurAndText);
     check_row::<UnderPostersPref>(UnderPosters { title: true, details: DetailParts::of(&[DetailPart::Genre]), show_details: DetailParts::of(&[DetailPart::Genre]), sort_value: false, count_badge: false });
     check_row::<AudioEnhancementsPref>(crate::plex::AudioEnhancements { boost_dialog: true, normalize_loudness: false });
     // A5: the remaining `Copy` rows.
@@ -129,7 +130,7 @@ fn every_marker_names_its_own_field() {
     check_row::<LastHeroBlurPref>(Some([[0.5, 0.25, 0.125]; 4]));
     check_row::<UiResolutionPref>(UiResolution::Hd720);
     check_row::<HoldHintTaughtPref>(HoldHintTaught { card: true, pill: false });
-    // The table lists these twenty-six `Setting` rows, the six list rows below, the five
+    // The table lists these twenty-seven `Setting` rows, the six list rows below, the five
     // memory-door rows (`TrackMemoryPref`, whose field check is
     // `track_memory_tests::the_list_row_names_its_own_field`, `MovieTrackMemoryPref`, checked by
     // `track_memory_tests::the_movie_row_names_its_own_field`, `RecentChannelsPref`, checked by
@@ -138,7 +139,7 @@ fn every_marker_names_its_own_field() {
     // `the_version_choices_row_names_its_own_field`) and the per-profile record list
     // (`ProfilePrefsPref`, `profile_prefs_tests::nothing_picked_serializes_to_no_key`): a row needs
     // its line in one of the four places.
-    assert_eq!(DESCRIPTORS.len(), 26 + 6 + 5 + 1 + 1, "plus `HudSelectionPref`, a `String` row checked by `profile_prefs_tests`");
+    assert_eq!(DESCRIPTORS.len(), 27 + 6 + 5 + 1 + 1, "plus `HudSelectionPref`, a `String` row checked by `profile_prefs_tests`");
 }
 
 /// The list rows do what `check_row` proves for the `Copy` ones: the marker names its own field
@@ -386,6 +387,7 @@ fn garbage_fixtures() -> Vec<(&'static str, Vec<Value>)> {
         ("remote_control", generic()),
         ("subtitle_timing_scope", generic()),
         ("deck_press", generic()),
+        ("hide_spoilers", generic()),
         ("under_posters", generic()),
         ("audio_enhancements", generic()),
         ("hud_selection", vec![Value::Null, json!(17), json!(true), json!([1, "x"]), json!({"unexpected": 1})]),

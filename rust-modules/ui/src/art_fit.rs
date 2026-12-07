@@ -72,6 +72,15 @@ pub const POSTER_FIT_TOLERANCE: f32 = 0.08;
 /// field with no recognisable shape, which is what a backdrop behind a contained picture should be.
 pub const POSTER_BACKDROP_SIDE: u8 = 16;
 
+/// Texels on the short side of a hidden episode still ([`CopySpec::SPOILER`]): 12, so a 16:9 still is
+/// 21 x 12 and the bilinear upscale spreads each texel over ~20 px of a 420 x 236 tile (~30 px of the
+/// detail strip's 640 x 360 cell, more of the player's 480 x 270): a field of colour in which no face,
+/// caption or scene can be read, coarser than a poster backdrop's [`POSTER_BACKDROP_SIDE`] on purpose.
+pub const SPOILER_SIDE: u8 = 12;
+
+/// The brightness a hidden still keeps, in percent ([`CopySpec::dim`]).
+pub const SPOILER_DIM: u8 = 85;
+
 /// How many times the short side the long side of a copy may be: a panorama is not given a wider
 /// copy than it can use.
 const LONG_SIDE_RATIO: usize = 4;
@@ -106,7 +115,8 @@ impl ArtFit {
 }
 
 /// **What a request for a picture asks the source to derive from it**: a blurred copy ([`CopySpec`]) or its ink
-/// box ([`Ink`]). The request declares it ([`crate::tex::Source::probe`]), so the producer never guesses from a
+/// box ([`Ink`]) delivered beside the picture, or a veil that REPLACES the picture with its blur
+/// ([`Derive::Veil`], Hide spoilers). The request declares it ([`crate::tex::Source::probe`]), so the producer never guesses from a
 /// size which consumers will draw it; it is part of the art's identity in the source (the same art asked for with
 /// and without is two entries), and `Copy`/`Eq` so it can be. A request that asks for nothing carries `None`
 /// instead of a `Derive`: there is no value of this type that asks for nothing.
@@ -117,6 +127,13 @@ pub enum Derive {
     /// The picture's [`Ink`] box ([`ink_of`]), carried in [`crate::tex::Decoded::ink`]: a Live TV channel plate's
     /// logo, which the plate sizes by its mark and not by the canvas it came on ([`crate::hero_logo::fit_ink`]).
     Ink,
+    /// **The picture REPLACED by its blurred copy** ([`veil_of`]): what an unwatched episode's still is
+    /// while the viewer's Hide spoilers setting asks for it ([`crate::spoiler`]). Unlike [`Derive::Copy`] the
+    /// sharp pixels are not kept beside the copy: the decoded picture IS the copy, so a veiled tile cannot
+    /// draw the sharp still by any path, uploads a few hundred bytes instead of the picture, and is ready
+    /// exactly when its texture is (`tex != 0`). Every decoded picture gets one: one too small for the
+    /// spec's copy is averaged to a single texel, and one with transparency is the spec's flat ground.
+    Veil(CopySpec),
 }
 
 impl Derive {
@@ -126,12 +143,14 @@ impl Derive {
     pub const STILL: Self = Self::Copy(CopySpec::STILL);
     /// A channel plate's logo asks for the ink box ([`Derive::Ink`]).
     pub const INK: Self = Self::Ink;
+    /// A hidden episode still ([`Derive::Veil`] of [`CopySpec::SPOILER`]).
+    pub const SPOILER: Self = Self::Veil(CopySpec::SPOILER);
 
     /// The copy this asks for, if it asks for one.
     pub const fn copy(self) -> Option<CopySpec> {
         match self {
             Self::Copy(spec) => Some(spec),
-            Self::Ink => None,
+            Self::Ink | Self::Veil(_) => None,
         }
     }
 }
@@ -182,6 +201,17 @@ impl CopySpec {
         skip_shape: Some((16, 9)),
         ground: Some(theme::CHANNEL_PLATE_RGB8),
         dim: percent(theme::ART_BACKDROP_DIM),
+    };
+
+    /// An unwatched episode's still under Hide spoilers ([`Derive::SPOILER`]): [`SPOILER_SIDE`] texels on the
+    /// short side, whatever the picture's shape (a still that is no still, a poster standing in, is veiled
+    /// too), a picture with transparency on the channel plate ground, and dimmed a little
+    /// ([`SPOILER_DIM`]) so the tile reads as held back rather than as a picture out of focus.
+    pub const SPOILER: Self = Self {
+        short_side: SPOILER_SIDE,
+        skip_shape: None,
+        ground: Some(theme::CHANNEL_PLATE_RGB8),
+        dim: SPOILER_DIM,
     };
 
     /// Does a `w` x `h` picture get a copy under this spec?
@@ -331,7 +361,8 @@ fn ground_copy(ground: [u8; 3]) -> Decoded {
 /// `picture` with what `derive` asks for. A copy ([`Derive::Copy`]), when the picture gets one
 /// ([`CopySpec::wanted_for`]): the blurred copy of an opaque picture ([`backdrop_of`]), and for one with transparency
 /// ([`is_see_through`]) the spec's flat [`ground`](CopySpec::ground), or nothing if it has none. Or the [`Ink`]
-/// ([`Derive::Ink`]). The producer's one call.
+/// ([`Derive::Ink`]). Or, for a [`Derive::Veil`], not `picture` at all: its [`veil_of`], which replaces it.
+/// The producer's one call.
 pub fn attach_derived(mut picture: Decoded, derive: Derive) -> Decoded {
     match derive {
         Derive::Ink => picture.ink = ink_of(&picture),
@@ -344,8 +375,35 @@ pub fn attach_derived(mut picture: Decoded, derive: Derive) -> Decoded {
             .map(Box::new);
         }
         Derive::Copy(_) => {}
+        Derive::Veil(spec) => return veil_of(&picture, spec),
     }
     picture
+}
+
+/// **The picture a [`Derive::Veil`] request is delivered as**: its blurred copy ([`backdrop_of`]) for an
+/// opaque picture, the spec's flat ground for one with transparency, and for a picture too small to blur
+/// (or a spec with no ground) the mean of its texels as one texel. Never the picture itself, and never
+/// nothing: a decoded picture always yields pixels, so the tile that asked is ready when its texture is.
+/// An empty or short buffer is one dark texel.
+pub fn veil_of(picture: &Decoded, spec: CopySpec) -> Decoded {
+    let copy = if is_see_through(picture) { spec.ground.map(ground_copy) } else { backdrop_of(picture, spec.short_side as usize, spec.dim) };
+    copy.unwrap_or_else(|| mean_texel(picture, spec.dim))
+}
+
+/// The mean colour of a picture as one opaque texel, dimmed to `dim` percent: what [`veil_of`] gives a
+/// picture too small for a copy.
+fn mean_texel(d: &Decoded, dim: u8) -> Decoded {
+    let n = d.w as usize * d.h as usize;
+    let mut sum = [0u64; 3];
+    if n > 0 && d.rgba.len() >= n * 4 {
+        for p in d.rgba[..n * 4].chunks_exact(4) {
+            for k in 0..3 {
+                sum[k] += u64::from(p[k]);
+            }
+        }
+    }
+    let k = |c: u64| if n == 0 { 0 } else { ((c as f32 / n as f32) * dim as f32 / 100.0).round().clamp(0.0, 255.0) as u8 };
+    Decoded { w: 1, h: 1, rgba: Box::new([k(sum[0]), k(sum[1]), k(sum[2]), 255]), backdrop: None, ink: None }
 }
 
 /// **The blurred copy of a decoded picture**, `short` texels on its short side, or `None` when it
@@ -422,6 +480,39 @@ mod tests {
         let mut v = Vec::with_capacity((w * h * 4) as usize);
         for y in 0..h { for x in 0..w { v.extend_from_slice(&f(x, y)); } }
         Decoded { w: w as u16, h: h as u16, rgba: v.into_boxed_slice(), backdrop: None, ink: None }
+    }
+
+    /// A veiled picture is REPLACED by its blur: the decoded result is the small copy, keeping the
+    /// picture's aspect, and no sharp pixel survives anywhere in it (no backdrop, no ink, no picture).
+    #[test]
+    fn a_veil_replaces_the_picture_with_its_blurred_copy() {
+        let sharp = px(420, 236, |x, y| if (x / 7 + y / 7) % 2 == 0 { [255, 255, 255, 255] } else { [0, 0, 0, 255] });
+        let veiled = attach_derived(sharp, Derive::SPOILER);
+        assert_eq!((veiled.w, veiled.h), (21, 12), "12 texels on the short side, the 16:9 aspect kept");
+        assert_eq!(veiled.rgba.len(), 21 * 12 * 4);
+        assert!(veiled.backdrop.is_none() && veiled.ink.is_none(), "the copy is the picture, nothing rides beside it");
+        // A 7 px checkerboard averages to a flat grey: no texel keeps the pattern's black or white.
+        for p in veiled.rgba.chunks_exact(4) {
+            assert!((60..=160).contains(&p[0]) && p[3] == 255, "every texel is a blurred, dimmed grey: {p:?}");
+        }
+    }
+
+    /// Every decoded picture is veiled to SOMETHING: a picture too small for a copy is its mean colour as
+    /// one texel, and one with transparency is the spec's flat ground. Never the picture, never nothing
+    /// (a tile that asked would otherwise wear a skeleton for ever).
+    #[test]
+    fn every_picture_veils_to_pixels_and_never_to_itself() {
+        let tiny = attach_derived(px(8, 8, |_, _| [200, 100, 0, 255]), Derive::SPOILER);
+        assert_eq!((tiny.w, tiny.h), (1, 1), "too small to blur: one texel");
+        assert_eq!(&tiny.rgba[..], &[170, 85, 0, 255], "its mean colour at the spoiler dim");
+        let logo = attach_derived(px(300, 300, |_, _| [250, 200, 0, 0]), Derive::SPOILER);
+        assert_eq!((logo.w, logo.h), (1, 1));
+        let [r, g, b] = theme::CHANNEL_PLATE_RGB8;
+        assert_eq!(&logo.rgba[..], &[r, g, b, 255], "a picture with transparency is the flat ground");
+        let empty = veil_of(&Decoded { w: 0, h: 0, rgba: Box::new([]), backdrop: None, ink: None }, CopySpec::SPOILER);
+        assert_eq!((empty.w, empty.h), (1, 1), "even an empty buffer yields one texel");
+        assert_eq!(Derive::SPOILER.copy(), None, "a veil is not a backdrop copy");
+        assert_ne!(Derive::SPOILER, Derive::STILL, "and a different request from a still's own copy");
     }
 
     #[test]

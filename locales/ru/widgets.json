@@ -23,6 +23,7 @@
   "widgets.tracks.decoded_in_app_stereo": "{track} · воспроизводится в стерео",
   "widgets.action.mark_watched": "Отметить просмотренным",
   "widgets.action.mark_unwatched": "Отметить непросмотренным",
+  "widgets.spoiler.summary_hidden": "Описание скрыто до просмотра",
   "widgets.action.play_start": "Смотреть с начала",
   "widgets.action.play_trailer": "Смотреть трейлер",
   "widgets.source.remote": "Удалённый",

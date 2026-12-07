@@ -12940,11 +12940,13 @@ pub fn cancel_play(ps: &mut PlaybackSession) {
 /// once at boot by `app` (`app::playback::warm_up_next_still`), because the texture cache it
 /// warms is `ui`'s and `route` sits below `ui`. Unset, the landing warms nothing — which is also
 /// what the host suite gets, where [`pump_play`] never calls it.
-static UP_NEXT_STILL_WARM: std::sync::OnceLock<fn(ServerId, &str)> = std::sync::OnceLock::new();
+/// The hook is handed the whole [`UpNext`] (not only its thumb) so the warm can name the key the offer
+/// will draw: the veiled one while the viewer's Hide spoilers setting holds an unwatched episode back.
+static UP_NEXT_STILL_WARM: std::sync::OnceLock<fn(ServerId, &UpNext)> = std::sync::OnceLock::new();
 
 /// Register the Up Next still prefetch ([`UP_NEXT_STILL_WARM`]). Called once, before the loop;
 /// a second registration is ignored.
-pub fn install_up_next_still_warm(warm: fn(ServerId, &str)) {
+pub fn install_up_next_still_warm(warm: fn(ServerId, &UpNext)) {
     let _ = UP_NEXT_STILL_WARM.set(warm);
 }
 
@@ -13129,7 +13131,7 @@ pub fn pump_play(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata
     #[cfg(not(any(test, feature = "test-support")))]
     if let Some(u) = up_next(ps) {
         if let Some(warm) = UP_NEXT_STILL_WARM.get() {
-            warm(item_sid(cur_sid(ps)), &u.thumb);
+            warm(item_sid(cur_sid(ps)), u);
         }
     }
     ok.then_some(ResolvedStart { resume_ns, route_start,

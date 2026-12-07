@@ -216,10 +216,11 @@ impl SampleRow {
                         (m.src, m.thumb, m.still, m.art, m.kind as u8, m.title),
                         (m.watched, m.unwatched, m.composite_thumb, m.child_count, m.season_index, m.ep_index),
                         m.resume.map(|r| r.frac.to_bits()),
+                        m.spoilers,
                     )
                 })
                 .hash(h),
-            Art::Thumb { sid, key, res } | Art::Person { sid, key, res } => (*sid, *key, res.0, res.1).hash(h),
+            Art::Thumb { sid, key, res } | Art::Veiled { sid, key, res } | Art::Person { sid, key, res } => (*sid, *key, res.0, res.1).hash(h),
             Art::Channel { sid, logo, number, name } => (*sid, *logo, *number, *name).hash(h),
         }
     }

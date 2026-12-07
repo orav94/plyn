@@ -404,9 +404,9 @@ pub(super) fn empty_pair(area: Rect, header_h: f32, statement_h: f32) -> (f32, f
 /// composite) and the shared neutral collection tile (`ui::collection_tile`, for a row with no
 /// thumb) — this screen draws no collection face of its own. A tag-shaped collection hit is
 /// already a thumb-less collection row by the time it lands (`search::CollectionHit::from_tag`).
-pub(super) fn tile_art(kind: Kind, item: &Item) -> Art<'_> {
+pub(super) fn tile_art(kind: Kind, item: &Item, spoilers: plx_ui::spoiler::Guard) -> Art<'_> {
     match (kind, item) {
-        (Kind::Episode, Item::Media(media)) => Art::Still(Some(tile_facts::of(media))),
+        (Kind::Episode, Item::Media(media)) => tile_facts::still(Some(tile_facts::of(media)), spoilers),
         (_, Item::Media(media)) => Art::Poster(Some(tile_facts::of(media))),
         (_, Item::Collection(hit)) => Art::Poster(Some(tile_facts::of(&hit.item))),
         (Kind::Person, Item::Tag(tag)) => Art::Person {
@@ -1209,7 +1209,7 @@ mod tests {
                 ..Default::default() },
             tag: 7,
         });
-        assert!(matches!(tile_art(Kind::Collection, &full),
+        assert!(matches!(tile_art(Kind::Collection, &full, Default::default()),
             Art::Poster(Some(m)) if m.kind == plx_ui::tile::TileKind::Collection && m.thumb.is_empty()
                 && m.title == "Shorts"));
         let with_art = Item::Collection(plx_data::search::CollectionHit {
@@ -1217,7 +1217,7 @@ mod tests {
                 kind: plx_data::pms::KIND_COLLECTION, ..Default::default() },
             tag: 7,
         });
-        assert!(matches!(tile_art(Kind::Collection, &with_art),
+        assert!(matches!(tile_art(Kind::Collection, &with_art, Default::default()),
             Art::Poster(Some(m)) if !m.thumb.is_empty()));
     }
 }

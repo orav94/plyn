@@ -616,7 +616,7 @@ fn walk<H: Host>(
                         let timer = if matches!(f.slot, ControlSlot::AutomaticUpNext(_)) {
                             up_next::CountdownView::automatic(f.model.skip_progress)
                         } else { f.up.view(f.now) };
-                        offer_drawn |= up_next::draw_over(f.ps, &layout, decor, look, row, timer, q, f.focus == GROUP_ROW, f.btn, f.measure, f.press);
+                        offer_drawn |= up_next::draw_over(f.ps, f.model.spoilers, &layout, decor, look, row, timer, q, f.focus == GROUP_ROW, f.btn, f.measure, f.press);
                     }
                 }
                 DrawOp::SkipPill { rects, watch } => {

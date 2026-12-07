@@ -23,6 +23,7 @@
   "widgets.tracks.decoded_in_app_stereo": "{track} · reproduït en estèreo",
   "widgets.action.mark_watched": "Marca com a vist",
   "widgets.action.mark_unwatched": "Marca com a no vist",
+  "widgets.spoiler.summary_hidden": "Descripció amagada fins que el vegis",
   "widgets.action.play_start": "Reprodueix des del principi",
   "widgets.action.play_trailer": "Mira el tràiler",
   "widgets.source.remote": "Remot",

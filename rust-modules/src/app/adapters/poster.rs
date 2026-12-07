@@ -26,7 +26,8 @@
 //!
 //! Rust port of the old src/posters.c; rewritten on std::sync (a `Mutex<Store>` + `Condvar` +
 //! two or three `task::spawn` workers, [`workers_for`]). Each slot holds an owned `Option<Decoded>`
-//! (with any derived copy already attached on the worker) so `Store` is `Send` with no raw-pointer cast.
+//! (with what its request derived already done on the worker: a blurred copy or an ink box attached
+//! beside the picture, or a Hide spoilers veil that replaced it) so `Store` is `Send` with no raw-pointer cast.
 //!
 //! ## Plex artwork names its server; public immutable content names its verified digest
 //!
@@ -1590,8 +1591,8 @@ pub(crate) fn begin_frame() -> Vec<ResourceOutcome> {
 }
 
 /// MAIN thread, once per frame (§3.3 step 3, the adapter's results): every slot a worker has
-/// DECODED hands its owned `Decoded` (with any derived copy already attached on the poster decode
-/// worker thread) to the render cache as one `PosterReady` and becomes READY. No GL here — the
+/// DECODED hands its owned `Decoded` (with what its request derived already done on the poster decode
+/// worker thread: a copy or ink attached, or the veil that replaced the picture) to the render cache as one `PosterReady` and becomes READY. No GL here — the
 /// cache uploads in PREPARE ([`prepare`]).
 pub(crate) fn drain_decoded() {
     loop {

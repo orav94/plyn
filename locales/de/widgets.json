@@ -23,6 +23,7 @@
   "widgets.tracks.decoded_in_app_stereo": "{track} · in Stereo wiedergegeben",
   "widgets.action.mark_watched": "Als gesehen markieren",
   "widgets.action.mark_unwatched": "Als ungesehen markieren",
+  "widgets.spoiler.summary_hidden": "Beschreibung bis zum Ansehen ausgeblendet",
   "widgets.action.play_start": "Von Anfang an abspielen",
   "widgets.action.play_trailer": "Trailer abspielen",
   "widgets.source.remote": "Remote",

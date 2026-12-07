@@ -225,7 +225,7 @@ Other subsystems the plan touches
 - F37. Widgets: `TransportButton` (`ui/src/widgets.rs:4881-4970`) has no bare-glyph rest face;
   `ControlStyle::{Accent, Custom { fill, ink }, Keyline, ..}` (`:7913-7940`); `widgets::hairline` is
   horizontal only (`:1895-1903`); `DottedRun` (`:1925`), `TextView::max_lines` (`ui/src/text_view.rs:203`),
-  `draw_card` (`widgets.rs:1400`), `HStack` `Align::{Leading, Trailing, Centre}` (`ui/src/hstack.rs:119-127`),
+  `draw_art_peaked` (the 16:9 still card), `HStack` `Align::{Leading, Trailing, Centre}` (`ui/src/hstack.rs:119-127`),
   `VStack` `Anchor::{Top, Bottom, Centre}` (`ui/src/vstack.rs:28-35`). The playbar fills with
   `TEXT_PRIMARY`, its knob is Focused, Held or a Tick, and elapsed follows the head
   (`player_hud.rs:1785-1792`, `:1863`, `:1926-1958`).
@@ -691,8 +691,9 @@ Up Next (`layout.up_next`): `replaces` (segment ids), `band`, `align`, `still` (
 `player.up_next.seconds_left`. The compiler reserves the widest localized label over seconds 0 through 10). While `slot.kind` is UpNext or Skip in the compact
 state, the named segments leave the frame and the focus map; the others stay. The block's INSIDE is app-owned and
 drawn by `up_next::draw_over` for every package: the caption is the one template `widgets_next_caption` (CAPTION, bold,
-`TEXT_PRIMARY`, in a 460 box, elided; `up_next.rs:290-298`, `:320-330`), the still a 16:9 `draw_card` at the primary's
-width, radius 10, the caption `CAP_GAP` 8 above the still's foot and `BTN_GAP` 24 above the buttons, the pills `PILL_GAP`
+`TEXT_PRIMARY`, in a 460 box, elided; `up_next.rs:290-298`, `:320-330`), the still a 16:9 card through `widgets::draw_art_peaked` at the primary's
+width (radius 10, at rest), whose art `Guard::still_art` answers: the plain `Thumb`, or the veiled blur while Hide
+spoilers holds an unwatched next episode back; the caption `CAP_GAP` 8 above the still's foot and `BTN_GAP` 24 above the buttons, the pills `PILL_GAP`
 apart (`up_next.rs:194-200`, `:226-258`), the primary floored at the floor width (below), Watch Credits at its own
 label's width (`:259-266`). The column overhangs its band upward from the replaced segment and adds nothing to the band's
 height; I4 refuses an overhang over any drawn interactive rect, and under `band: "block"` it counts as the compact

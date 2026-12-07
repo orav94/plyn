@@ -16,15 +16,18 @@
 //! - **what kind a row is** is the row's numeric `kind`, named here.
 //!
 //! Cheap by construction: every text field is a borrow of the row, so building one per tile per
-//! frame allocates nothing. Callers build it where they use it (`Art::Poster(Some(of(item)))`)
-//! and keep none.
+//! frame allocates nothing. Callers build it where they use it and keep none; a tile's ART is built
+//! through [`still`] / [`poster`] (`still(Some(of(item)), guard)`), which hand it the page's Hide spoilers
+//! guard, and no screen spells `Art::Still(` itself.
 
 use std::os::raw::c_int;
 
 use plx_data::pms::{PmsMovie, KIND_COLLECTION};
 use plx_ui::caption_policy::CaptionFacts;
 use plx_plex::plex::artwork;
+use plx_ui::spoiler::Guard;
 use plx_ui::tile::{DeckArt, Resume, TileFacts, TileKind};
+use plx_ui::widgets::Art;
 
 /// The facts of a catalog row a caption policy words its lines from: every poster shelf's captions
 /// (Home, Recommended, the Library grid, the Watchlist) and the Under posters preview's tiles read
@@ -119,6 +122,8 @@ pub fn of(m: &PmsMovie) -> TileFacts<'_> {
         added_at: m.added_at,
         // No surface opts in here: a deck builds its own keys and sets this itself.
         deck: None,
+        // Not the row's: an art builder that draws the row hands its page's guard ([`still`], [`poster`]).
+        spoilers: Guard::Off,
     }
 }
 
@@ -189,6 +194,63 @@ pub fn deck_overlay(
     plx_ui::widgets::still_overlay(p, facts, tile.rect, tile.radius, plx_ui::widgets::StillFooter::Continue { cue, pop: tile.pop }, measure);
 }
 
+/// **The viewer's Hide spoilers setting as the library reads it** (`plx_ui::spoiler::Guard`), from this
+/// frame's captured inputs: what a page holds (`registry::moved`, at the head of its `step`, like the
+/// Under posters policy) and hands the tiles and strips it draws. Never read from a registry.
+pub fn spoiler_guard(inputs: &crate::registry::ScreenInputs) -> Guard {
+    guard_of(inputs.preference::<plx_plex::plex::session::HideSpoilersPref>())
+}
+
+/// The setting's own value mapped to the library's [`Guard`], one arm per option.
+pub fn guard_of(mode: plx_plex::plex::session::HideSpoilers) -> Guard {
+    use plx_plex::plex::session::HideSpoilers;
+    match mode {
+        HideSpoilers::Off => Guard::Off,
+        HideSpoilers::Blur => Guard::Blur,
+        HideSpoilers::BlurAndText => Guard::BlurAndText,
+    }
+}
+
+/// **A landscape tile of a catalog row, under the viewer's Hide spoilers `guard`: the ONE builder of an
+/// `Art::Still` in the screens.** Every surface that draws an episode still from a row (Home's Continue
+/// Watching deck and its ghosts, Recommended's landscape shelves, the Library's Episodes grid, Search's
+/// Episodes row) builds it here, so none can forget the guard (`spoiler_tests` holds the screens to it);
+/// the shared art path decides from it and the row whether the still is held back
+/// (`plx_ui::spoiler::veils`).
+pub fn still(facts: Option<TileFacts<'_>>, guard: Guard) -> Art<'_> {
+    Art::Still(facts.map(|m| TileFacts { spoilers: guard, ..m }))
+}
+
+/// [`still`]'s twin for a POSTER tile of a row that can be an episode (Home's and Recommended's
+/// poster shelves, a collection's members): a poster tile draws the SHOW's poster and is never held
+/// back, except where the server sent no show poster and the episode's own still stands in
+/// (`PmsMovie::thumb` is then the still), which `veils` catches.
+pub fn poster(facts: Option<TileFacts<'_>>, guard: Guard) -> Art<'_> {
+    Art::Poster(facts.map(|m| TileFacts { spoilers: guard, ..m }))
+}
+
+/// **A loaded item's own synopsis under the viewer's Hide spoilers `guard`**: an EPISODE's page holds it
+/// back while the episode is unwatched (`Guard::summary`); a movie's, a show's or a season's never is.
+/// The one reading for every surface that shows a loaded item's synopsis: the Detail hero and its
+/// About card, and the About sheet opened over them.
+pub fn page_summary(d: &plx_data::metadata::Detail, guard: Guard) -> &str {
+    if d.kind == "episode" { guard.summary(TileKind::Episode, episode_page_mark(d), &d.summary) } else { &d.summary }
+}
+
+/// The watch state of an episode's own page: the Detail hero's rule for a leaf (`detail::hero::hero_mark`,
+/// whose watch discs read it; `detail`'s tests hold the two equal): in progress while it has a resume
+/// point the data layer counts (`metadata::resume_ns`), else watched, else never started.
+pub fn episode_page_mark(d: &plx_data::metadata::Detail) -> plx_ui::widgets::PosterMark {
+    use plx_ui::widgets::PosterMark;
+    if plx_data::metadata::resume_ns(d.resume_ms, d.dur_ms) > 0 {
+        PosterMark::InProgress
+    } else if d.watched {
+        PosterMark::Watched
+    } else {
+        PosterMark::None
+    }
+}
+
 /// Whether `thumb` is the server's generated composite of a collection
 /// (`/library/collections/{rk}/composite/{stamp}`), the thumb the poster store bakes into our fan
 /// and whose collection name the card then sets live. A custom poster, or no art at all, is not.
@@ -209,6 +271,10 @@ fn kind_of(kind: c_int) -> TileKind {
         _ => TileKind::Other,
     }
 }
+
+#[cfg(test)]
+#[path = "spoiler_surface_tests.rs"]
+mod spoiler_surface_tests;
 
 #[cfg(test)]
 mod tests {

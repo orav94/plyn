@@ -14,6 +14,8 @@ use plx_ui::Painter;
 /// card with no item.
 pub struct RowCards<'a> {
     pub(super) policy: plx_ui::caption_policy::CaptionPolicy,
+    /// The viewer's Hide spoilers setting the Episodes row's stills are drawn under.
+    pub(super) spoilers: plx_ui::spoiler::Guard,
     pub(super) kind: Kind,
     pub(super) elems: &'a [u32],
     pub(super) items: &'a [Item],
@@ -40,7 +42,7 @@ impl<H: SearchLike> CardSource<H> for RowCards<'_> {
         self.elems.iter().position(|elem| elem == e).filter(|&i| i < self.items.len())
     }
     fn art(&self, i: usize) -> Art<'_> {
-        self.items.get(i).map_or(Art::Poster(None), |item| render::tile_art(self.kind, item))
+        self.items.get(i).map_or(Art::Poster(None), |item| render::tile_art(self.kind, item, self.spoilers))
     }
     fn label(&self, i: usize) -> TileLabel {
         let Some(item) = self.items.get(i) else { return TileLabel::default() };

@@ -23,6 +23,7 @@
   "widgets.tracks.decoded_in_app_stereo": "{track} · sztereóban lejátszva",
   "widgets.action.mark_watched": "Megjelölés megnézettként",
   "widgets.action.mark_unwatched": "Megjelölés nem látottként",
+  "widgets.spoiler.summary_hidden": "A leírás a megnézésig rejtve marad",
   "widgets.action.play_start": "Lejátszás az elejéről",
   "widgets.action.play_trailer": "Előzetes lejátszása",
   "widgets.source.remote": "Távoli",

@@ -472,6 +472,44 @@ fn the_detail_autoplay_picker_lists_three_modes_and_saves_through_the_profile_do
     }
 }
 
+/// Settings > Libraries > Hide spoilers: opened from the root, three options in ladder order with Off
+/// first (the default and what a profile that never chose reads), and a pick goes out through the
+/// profile door as `Choice::HideSpoilers`, popping only on a durable receipt.
+#[test]
+fn the_hide_spoilers_picker_lists_three_modes_and_saves_through_the_profile_door() {
+    use plx_plex::plex::session::HideSpoilers;
+    let _serial = plx_base::testlock::serial();
+    let _session = plx_plex::plex::session::TempSession::new("picker-hide-spoilers");
+    assert_eq!(PickerKind::HideSpoilers.kind(), None, "listed by the Settings root, not a field list");
+    assert_eq!(PickerKind::HideSpoilers.parent(), SettingsPage::Root);
+    assert_eq!(PickerKind::HideSpoilers.parent_title(), plx_os::i18n::msg::settings_title());
+    let options = field_options(PickerKind::HideSpoilers, Quality::Original, DirectPlayMode::Auto, None);
+    assert_eq!(options, [
+        (plx_os::i18n::msg::settings_hide_spoilers_off().to_string(), Value::HideSpoilers(HideSpoilers::Off)),
+        (plx_os::i18n::msg::settings_hide_spoilers_blur().to_string(), Value::HideSpoilers(HideSpoilers::Blur)),
+        (plx_os::i18n::msg::settings_hide_spoilers_blur_and_text().to_string(), Value::HideSpoilers(HideSpoilers::BlurAndText)),
+    ]);
+    let page = PickerPage::new(EntryId(0), PickerKind::HideSpoilers, &crate::registry::capture_fixture());
+    assert_eq!(page.state.checked, 0, "a profile that never chose reads Off");
+    let blur = ProfilePrefs { hide_spoilers: Some(HideSpoilers::Blur), ..Default::default() };
+    for ok in [false, true] {
+        let inputs = crate::registry::ScreenInputs { preferences: Some(blur.clone()), ..crate::registry::capture_fixture() };
+        let mut page = PickerPage::new(EntryId(0), PickerKind::HideSpoilers, &inputs);
+        assert_eq!(page.state.checked, 1, "the profile's own pick is checked");
+        let other = key_of(&page, &Value::HideSpoilers(HideSpoilers::BlurAndText));
+        let emitted = drive_preferences(&mut page, ScreenEvent::Activate(other), other, blur.clone());
+        assert!(!popped(&emitted), "a Confirm write waits for its receipt");
+        let (mode, reply) = emitted.into_iter().find_map(|e| match e.fx {
+            Fx::App(AppFx::Preferences(PreferenceCmd::Choose(plx_media::route::Choice::HideSpoilers(mode), reply))) => Some((mode, reply)),
+            _ => None,
+        }).expect("the pick asks the app to save HideSpoilers");
+        assert_eq!(mode, HideSpoilers::BlurAndText);
+        reply.send(ok).unwrap();
+        let emitted = drive_preferences(&mut page, tick(), other, blur.clone());
+        assert_eq!(popped(&emitted), ok, "pops only on a durable receipt");
+    }
+}
+
 #[test]
 fn the_remote_control_picker_lists_on_and_off_and_saves_the_choice() {
     use plx_plex::plex::session::RemoteControl;

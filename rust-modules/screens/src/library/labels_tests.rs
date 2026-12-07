@@ -82,7 +82,7 @@ fn a_focused_grid_caption_stays_inside_the_rail_reserved_band() {
 fn episode_grid_art_and_focus_labels_use_the_landscape_card_contract() {
     let item = PmsMovie { kind: 3, still: "/episode/still".into(),
         thumb: "/show/poster".into(), ..Default::default() };
-    let plx_ui::widgets::Art::Still(Some(art)) = super::parts::grid_art(&item) else {
+    let plx_ui::widgets::Art::Still(Some(art)) = super::parts::grid_art(&item, Default::default()) else {
         panic!("episodes must use their own still, not the show poster");
     };
     assert_eq!(plx_ui::widgets::still_key(&art), "/episode/still");
@@ -92,7 +92,7 @@ fn episode_grid_art_and_focus_labels_use_the_landscape_card_contract() {
     let (x, width) = ui_cards::label_band(Painter::root(), rect, &layout.style());
     assert!(x + width <= GRID_RIGHT + 0.01, "episode focus label must keep the rail clear");
     let season = PmsMovie { kind: 2, ..item };
-    assert!(matches!(super::parts::grid_art(&season), plx_ui::widgets::Art::Poster(Some(_))));
+    assert!(matches!(super::parts::grid_art(&season, Default::default()), plx_ui::widgets::Art::Poster(Some(_))));
 }
 
 #[test]

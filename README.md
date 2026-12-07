@@ -54,6 +54,13 @@ episodes are left: TV show details can tick **Unwatched** ("3 unwatched" on the 
 that has episodes left to watch, including one nobody has started; a finished show keeps its check mark
 and no count.
 
+Settings → Libraries → **Hide spoilers** (Off by default, per profile) keeps an episode you have not
+started from giving itself away: **Blur thumbnails** blurs its still wherever it appears (the detail page's
+episode strip and the episode's own page, Continue Watching and episode shelves, the Episodes grid, Search, the
+player's Up Next and Info), and **Blur thumbnails and hide descriptions** also replaces its synopsis with
+*Description hidden until watched*. Titles stay; an episode in progress or watched, and movies and shows, are
+never hidden, and marking an episode watched shows it at once.
+
 ![Search](docs/screenshots/search.jpg)
 
 **Search** — one query across every server you can reach, results grouped by kind.

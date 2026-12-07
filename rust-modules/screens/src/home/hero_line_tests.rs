@@ -24,7 +24,7 @@ fn episode() -> PmsMovie {
 }
 
 fn premise(hero: &PmsMovie) -> &str {
-    match hero_line(hero) {
+    match hero_line(hero, Default::default()) {
         Some(HeroLine::Premise(premise)) => premise,
         _ => panic!("the premise was expected"),
     }
@@ -47,10 +47,10 @@ fn resume_pill_rounds_up_and_uses_the_existing_resume_rule() {
 #[test]
 fn unplayed_movies_and_shows_get_the_identity_band() {
     for hero in [movie(), PmsMovie { resume_ms: 9_000, ..movie() }] {
-        assert!(matches!(hero_line(&hero), Some(HeroLine::Metadata { .. })));
+        assert!(matches!(hero_line(&hero, Default::default()), Some(HeroLine::Metadata { .. })));
     }
     let show = PmsMovie { kind: plx_data::pms::KIND_SHOW, child_count: 2, ..movie() };
-    assert!(matches!(hero_line(&show), Some(HeroLine::Metadata { .. })));
+    assert!(matches!(hero_line(&show, Default::default()), Some(HeroLine::Metadata { .. })));
     // Owner, v0.10.0 rc1 ("why this movie has description instead of Movie • Year • Length?"): a
     // movie or show reads its identity band whether or not it has been played; the premise is for
     // the kinds that have no identity band (a season, a collection).
@@ -59,11 +59,11 @@ fn unplayed_movies_and_shows_get_the_identity_band() {
         PmsMovie { watched: true, ..show },
         PmsMovie { watched: true, ..movie() },
     ] {
-        assert!(matches!(hero_line(&played), Some(HeroLine::Metadata { .. })), "{:?}", played.kind);
+        assert!(matches!(hero_line(&played, Default::default()), Some(HeroLine::Metadata { .. })), "{:?}", played.kind);
     }
     assert_eq!(premise(&PmsMovie { kind: plx_data::pms::KIND_COLLECTION, ..movie() }), FIRST);
     let bare = PmsMovie::default();
-    assert!(matches!(hero_line(&bare), Some(HeroLine::Metadata { date, length, genres, rating, .. })
+    assert!(matches!(hero_line(&bare, Default::default()), Some(HeroLine::Metadata { date, length, genres, rating, .. })
         if date.is_empty() && length.is_empty() && genres.is_empty() && rating.is_empty()));
 }
 
@@ -85,7 +85,7 @@ fn the_ladder_keeps_its_anchor_for_every_line() {
     let long_label = episode();
     assert_eq!(home_synopsis(FIRST).measure_h(theme::hero::HOME_SYNOPSIS_W), HOME_LABEL_H, "the premise: the first sentence is one line");
     assert_eq!(home_synopsis(premise(&two)).measure_h(theme::hero::HOME_SYNOPSIS_W), 2.0 * HOME_LABEL_H, "…and the other is elided at two");
-    let stack = |hero: &PmsMovie| hero_ladder(hero).0;
+    let stack = |hero: &PmsMovie| hero_ladder(hero, Default::default()).0;
     let (s_two, s_one, s_resumed, s_label) = (stack(&two), stack(&one), stack(&resumed), stack(&long_label));
     for (what, s, h) in [
         ("two-line premise", &s_two, 2.0 * HOME_LABEL_H),
@@ -112,7 +112,7 @@ fn the_page_draws_episode_show_and_movie_metadata() {
     let _guard = plx_base::testlock::serial();
     let m = &plx_ui::fixture::FixtureMeasure;
     let drawn = |hero: &PmsMovie| {
-        plx_gfx::text::capture_text_runs_for_test(|| hero_content(hero, Painter::recording(), 0.0, m)).join("\n")
+        plx_gfx::text::capture_text_runs_for_test(|| hero_content(hero, Default::default(), Painter::recording(), 0.0, m)).join("\n")
     };
     let film = PmsMovie { year: 2010, rating: "PG-13".into(), video_resolution: Some("4k".into()), ..movie() };
     let fresh = drawn(&film);
@@ -143,7 +143,7 @@ fn the_page_draws_episode_show_and_movie_metadata() {
 /// SDR film do not.
 #[test]
 fn an_hdr_hero_names_its_dynamic_range_beside_the_resolution() {
-    let range = |hero: &PmsMovie| match hero_line(hero) {
+    let range = |hero: &PmsMovie| match hero_line(hero, Default::default()) {
         Some(HeroLine::Metadata { range, .. }) => range,
         _ => panic!("the identity band was expected"),
     };
@@ -157,9 +157,9 @@ fn an_hdr_hero_names_its_dynamic_range_beside_the_resolution() {
 #[test]
 fn sparse_episode_uses_its_title_or_omits_the_empty_row() {
     let mut ep = PmsMovie { kind: plx_data::pms::KIND_EPISODE, show_title: "Series".into(), title: "Pilot".into(), ..Default::default() };
-    assert!(matches!(hero_line(&ep), Some(HeroLine::Metadata { identity, .. }) if identity == "Pilot"));
+    assert!(matches!(hero_line(&ep, Default::default()), Some(HeroLine::Metadata { identity, .. }) if identity == "Pilot"));
     ep.show_title.clear();
-    assert!(hero_line(&ep).is_none(), "the logo rung already carries the episode's title");
+    assert!(hero_line(&ep, Default::default()).is_none(), "the logo rung already carries the episode's title");
 }
 
 /// **The gap from the title to the line under it is one rule for art and for type** (owner, v0.10.0
@@ -175,7 +175,7 @@ fn the_title_to_metadata_to_actions_gaps_are_the_same_for_art_and_for_type() {
     let m = plx_ui::fixture::FixtureMeasure;
     let long = "The Unbearably Long Name of the Last House at the Edge of the World";
     let hero = movie();
-    let (stack, line) = hero_ladder(&hero);
+    let (stack, line) = hero_ladder(&hero, Default::default());
     assert!(matches!(line, Some(HeroLine::Metadata { .. })));
     let block = stack.block.expect("the identity band");
     let band = hero_title_band(&stack);

@@ -194,6 +194,7 @@ fn episode_frame(compiled: &Compiled, open: u8) -> Census {
         is_episode: true, is_real_episode: true, is_movie: false, title: "A long show title that must wrap onto more than one line".into(),
         ep_title: "An episode with a long name".into(), season: 1, index: 2, summary: String::new(), year: 2001,
         dur_ms: 600_000, rating: String::new(), thumb: String::new(), detail_rk: "1".into(),
+        watched: false, resume_ms: 0,
     })));
     let ps = plx_media::route::PlaybackSession::IDLE;
     let model = HudModel { is_episode: true, duration_ns: 600_000_000_000, playpos_ns: 90_000_000_000, ..HudModel::default() };
@@ -318,6 +319,7 @@ fn chapter_frame_content(compiled: &Compiled, focused: bool, name: &str, episode
         store.run(plx_data::stores::metadata::MetadataCmd::SetNowPlaying(Some(plx_data::metadata::NowPlaying {
             is_episode: true, is_real_episode: true, is_movie: false, title: "Show".into(), ep_title: "Episode".into(), season: 1, index: 2,
             summary: String::new(), year: 2001, dur_ms: 600_000, rating: String::new(), thumb: String::new(), detail_rk: "1".into(),
+            watched: false, resume_ms: 0,
         })));
     }
     let ps = plx_media::route::PlaybackSession::IDLE;

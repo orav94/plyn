@@ -32,8 +32,11 @@ pub(super) const GRID_GROUP: GroupId = GroupId(0x4c49_4201);
 pub(super) const RAIL_GROUP: GroupId = GroupId(0x4c49_4202);
 const NO_HOLES: &[(usize, usize)] = &[];
 
-pub(super) fn grid_art(item: &plx_data::pms::PmsMovie) -> Art<'_> {
-    if item.kind == 3 { Art::Still(Some(tile_facts::of(item))) } else { Art::Poster(Some(tile_facts::of(item))) }
+/// A grid card's art: an episode is a landscape still and every other row a poster, both under the
+/// viewer's Hide spoilers `guard` (`tile_facts::still` / `poster`), so the lookahead warms the key the
+/// card draws.
+pub(super) fn grid_art(item: &plx_data::pms::PmsMovie, guard: plx_ui::spoiler::Guard) -> Art<'_> {
+    if item.kind == 3 { tile_facts::still(Some(tile_facts::of(item)), guard) } else { tile_facts::poster(Some(tile_facts::of(item)), guard) }
 }
 
 /// The standard focused caption policy; a grid sorted by a value draws its value line instead.
@@ -243,7 +246,7 @@ impl GridPart {
     pub(super) fn on<H: LibraryLike>(&mut self, ev: &ScreenEvent<H>, cx: &Cx<'_, H>,
         fx: &mut Effects<'_, H>, scroll: f32) -> f32 {
         self.grid.set_page(CONTENT_TOP + self.layout.grid_top(), scroll);
-        let src = GridSrc { total: self.total, windows: &self.windows, indexes: &self.indexes, view: H::listing(cx), policy: crate::registry::captions::policy_for(H::screen_inputs(cx)), values: self.layout.value_line(), today: H::today(cx), captions: &self.captions };
+        let src = GridSrc { total: self.total, windows: &self.windows, indexes: &self.indexes, view: H::listing(cx), policy: crate::registry::captions::policy_for(H::screen_inputs(cx)), spoilers: tile_facts::spoiler_guard(H::screen_inputs(cx)), values: self.layout.value_line(), today: H::today(cx), captions: &self.captions };
         let _ = self.grid.on(ev, cx, &src, fx);
         if !matches!(ev, ScreenEvent::Tick(_)) { return 0.0; }
         // The re-list's landing started on this tick or has ended: once it is no longer playing
@@ -482,12 +485,13 @@ impl GridPart {
         let resting = self.rest.observe(self.scroll, self.scroll_target);
         if !resting || self.total == 0 || !plx_ui::tex::source_idle() { return; }
         let view = H::listing(cx);
+        let guard = tile_facts::spoiler_guard(H::screen_inputs(cx));
         let (len, cols) = (self.total, self.layout.cols());
         let painted = self.painted();
         let rows = len.div_ceil(cols).min(self.layout.rows);
         for index in super::lookahead::candidates(painted, cols, rows, len, ahead, self.rest.forward()) {
             let Some(item) = view.item(index) else { continue };
-            let Some(q) = plx_ui::widgets::card_art_request_fitted(&grid_art(item), self.layout.style().fit) else { continue };
+            let Some(q) = plx_ui::widgets::card_art_request_fitted(&grid_art(item, guard), self.layout.style().fit) else { continue };
             if plx_ui::tex::warm_ahead_on(q.srv, q.path, q.w, q.h, q.png, q.derive) != Warm::Known { return; }
         }
     }
@@ -528,7 +532,7 @@ impl GridPart {
 
     /// The grid's content, read off the published items. O(1) to build: borrows, no copy.
     fn source<'a, 'v, H: LibraryLike>(&'a self, cx: &Cx<'v, H>) -> GridSrc<'a, 'v> {
-        GridSrc { total: self.total, windows: &self.windows, indexes: &self.indexes, view: H::listing(cx), policy: crate::registry::captions::policy_for(H::screen_inputs(cx)), values: self.layout.value_line(), today: H::today(cx), captions: &self.captions }
+        GridSrc { total: self.total, windows: &self.windows, indexes: &self.indexes, view: H::listing(cx), policy: crate::registry::captions::policy_for(H::screen_inputs(cx)), spoilers: tile_facts::spoiler_guard(H::screen_inputs(cx)), values: self.layout.value_line(), today: H::today(cx), captions: &self.captions }
     }
 
     /// The painter the grid draws and registers stops through: the page's alpha, and the stops
@@ -604,6 +608,8 @@ struct GridSrc<'a, 'v> {
     indexes: &'a GridIndexes,
     view: plx_data::stores::browse::ListingView<'v>,
     policy: CaptionPolicy,
+    /// The viewer's Hide spoilers setting, which an episode card's still is drawn under.
+    spoilers: plx_ui::spoiler::Guard,
     /// The grid draws a sort value line under every card rather than the Title/Details caption (an
     /// Episodes view's legacy two-line caption included).
     values: bool,
@@ -647,7 +653,7 @@ impl<H: Host<Elem = u32>> CardSource<H> for GridSrc<'_, '_> {
     fn elem(&self, i: usize) -> u32 { window_elem(self.windows, i).unwrap_or(0) }
     fn index_of(&self, e: &u32) -> Option<usize> { self.indexes.index_of(*e) }
     fn art(&self, i: usize) -> Art<'_> {
-        self.view.item(i).map_or(Art::Poster(None), grid_art)
+        self.view.item(i).map_or(Art::Poster(None), |item| grid_art(item, self.spoilers))
     }
     fn label(&self, i: usize) -> ui_cards::TileLabel { self.with_tile_label(i, Clone::clone) }
     fn with_label<R>(&self, i: usize, read: impl FnOnce(&ui_cards::TileLabel) -> R) -> R { self.with_tile_label(i, read) }
@@ -827,7 +833,7 @@ impl<H: LibraryLike> Part<H> for GridPart {
             // Under the cards that slide over their cells.
             let view = H::listing(f.cx);
             let sort = self.layout.value_line().then(|| sort_key(&view));
-            let ghosts = GhostSrc { items: self.grid.ghost_keys().map(|key| self.ghosts.get(&key)).collect(), policy: crate::registry::captions::policy_for(H::screen_inputs(f.cx)), sort, today: H::today(f.cx) };
+            let ghosts = GhostSrc { items: self.grid.ghost_keys().map(|key| self.ghosts.get(&key)).collect(), policy: crate::registry::captions::policy_for(H::screen_inputs(f.cx)), spoilers: tile_facts::spoiler_guard(H::screen_inputs(f.cx)), sort, today: H::today(f.cx) };
             self.grid.paint_ghosts(f, p, &ghosts);
         }
         let src = self.source(f.cx);
@@ -850,7 +856,7 @@ mod caption_cache_review_tests {
         let cache = std::cell::RefCell::new(CaptionCache::default());
         let indexes = GridIndexes::default();
         let mut src = GridSrc { total: 1, windows: &[], indexes: &indexes, view: listing.view(),
-            policy: CaptionPolicy::default(), values: true, today: Some([2026, 10, 30]), captions: &cache };
+            policy: CaptionPolicy::default(), spoilers: Default::default(), values: true, today: Some([2026, 10, 30]), captions: &cache };
         let pointer = |label: &ui_cards::TileLabel| label.value.as_ref().unwrap().text.as_ptr() as usize;
         let first = src.with_tile_label(0, pointer);
         assert_eq!(first, pointer(&cache.borrow().labels[&0].1), "read the cached CString itself");
@@ -887,7 +893,7 @@ mod caption_cache_review_tests {
         let _guard = plx_base::testlock::serial();
         let _locale = language_on_this_thread_for_test(Preference::En);
         let item = PmsMovie { title: "Gone".into(), year: 1997, rating: "PG-13".into(), ..Default::default() };
-        let label = |sort| GhostSrc { items: vec![Some(&item)], policy: CaptionPolicy::default(), sort, today: None }.ghost_label(0);
+        let label = |sort| GhostSrc { items: vec![Some(&item)], policy: CaptionPolicy::default(), spoilers: Default::default(), sort, today: None }.ghost_label(0);
         let sort_info = |l: ui_cards::TileLabel| l.value.map(|v| v.text);
         assert_eq!(sort_info(label(Some("contentRating"))).as_deref(), Some("PG-13"), "the value line every card wears");
         assert_eq!(sort_info(label(None)), None, "without value lines, the focused band's label");
@@ -899,6 +905,8 @@ mod caption_cache_review_tests {
 struct GhostSrc<'a> {
     items: Vec<Option<&'a plx_data::pms::PmsMovie>>,
     policy: CaptionPolicy,
+    /// The viewer's Hide spoilers setting, which a ghost's episode still keeps as its card did.
+    spoilers: plx_ui::spoiler::Guard,
     /// The listing's sort key while the grid shows value lines: every ghost then keeps
     /// its own line, as every card does.
     sort: Option<&'a str>,
@@ -922,7 +930,7 @@ impl<H: Host<Elem = u32>> CardSource<H> for GhostSrc<'_> {
     fn elem(&self, _i: usize) -> u32 { 0 }
     fn index_of(&self, _e: &u32) -> Option<usize> { None }
     fn art(&self, i: usize) -> Art<'_> {
-        self.item(i).map_or(Art::Poster(None), grid_art)
+        self.item(i).map_or(Art::Poster(None), |item| grid_art(item, self.spoilers))
     }
     /// The focused card's ghost keeps its caption until the landing steps; with value lines
     /// every ghost keeps its own.

@@ -1657,7 +1657,7 @@ fn no_landing_on_a_search_row_ever_moves_the_card_under_the_focus() {
 #[test]
 fn a_slid_row_names_its_cards_by_listing_position() {
     let window = plx_data::search::Window { start: 12, before: true, after: true };
-    let slid = cards::RowCards { policy: crate::registry::captions::policy(), kind: Kind::Movie, elems: &[], items: &[], sources: &[], window, epoch: 1 };
+    let slid = cards::RowCards { policy: crate::registry::captions::policy(), spoilers: Default::default(), kind: Kind::Movie, elems: &[], items: &[], sources: &[], window, epoch: 1 };
     assert_eq!(plx_ui::cards::CardSource::<HostFixture>::global(&slid, 11), 23);
     let opening = cards::RowCards { window: Default::default(), ..slid };
     assert_eq!(plx_ui::cards::CardSource::<HostFixture>::global(&opening, 11), 11);
@@ -1683,7 +1683,7 @@ fn a_poster_result_is_worded_by_the_under_posters_builder() {
     }];
     let label_of = |kind, item: Item, sources: &[ScopeSource]| {
         let items = [item];
-        let cards = cards::RowCards { policy: crate::registry::captions::policy(), kind, elems: &[7], items: &items, sources, window: Default::default(), epoch: 0 };
+        let cards = cards::RowCards { policy: crate::registry::captions::policy(), spoilers: Default::default(), kind, elems: &[7], items: &items, sources, window: Default::default(), epoch: 0 };
         plx_ui::cards::CardSource::<HostFixture>::label(&cards, 0)
     };
     let heat = || Item::Media(PmsMovie { title: "Heat".into(), year: 1995, genre: Some("Crime".into()), ..Default::default() });

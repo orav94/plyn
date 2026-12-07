@@ -54,9 +54,11 @@ pub struct DeckArt<'a> {
 /// Everything a poster or a still tile reads of one catalog row, as plain values borrowed from it.
 ///
 /// The application fills this (a screen, from its `PmsMovie`); the widgets take it where they used
-/// to take the row, which is what keeps `ui` free of the Plex types. Every field is the row's own
-/// fact copied across, never a decision: the resume rule, the composite-thumb test and the kind
-/// mapping stay with the layer that owns them, and arrive here already answered.
+/// to take the row, which is what keeps `ui` free of the Plex types. Every field but one is the row's
+/// own fact copied across, never a decision: the resume rule, the composite-thumb test and the kind
+/// mapping stay with the layer that owns them, and arrive here already answered. The one field that is
+/// not the row's is [`TileFacts::spoilers`]: the viewer's Hide spoilers setting, handed by the screen that
+/// builds the tile so the shared art path (`crate::spoiler::veils`) decides from it and the row together.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TileFacts<'a> {
     /// The identity of the row these facts were read from (its address, in practice). Opaque to
@@ -118,6 +120,11 @@ pub struct TileFacts<'a> {
     /// `widgets::still_key`'s chain exactly, so a surface that did not opt in draws what it did
     /// before. An opted-in card whose keys are both empty is still `Some`.
     pub deck: Option<DeckArt<'a>>,
+    /// The viewer's Hide spoilers setting as the screen was handed it (`screens::registry::tile_facts`'s art
+    /// builders fill it; `Off`, the default, for every tile no such builder made). Not a fact of the row
+    /// and not a decision: `crate::spoiler::veils` decides from it and the row's own kind and watch state
+    /// whether the art the tile draws is an unwatched episode's still to hold back.
+    pub spoilers: crate::spoiler::Guard,
 }
 
 impl Tile for TileFacts<'_> {

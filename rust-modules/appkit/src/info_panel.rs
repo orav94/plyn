@@ -99,26 +99,43 @@ pub(crate) struct InfoContent<'a> {
     pub rating: String,
     /// the 16:9 still (episode) or poster (movie)
     pub thumb: String,
+    /// The still is an unwatched episode's that the viewer's Hide spoilers setting holds back
+    /// ([`plx_ui::spoiler::Guard::hides_art`]): the image is requested veiled (`Derive::SPOILER`).
+    pub veiled: bool,
     pub genres: &'a [String],
     pub audio: &'a [metadata::Stream],
     pub subs: &'a [metadata::Stream],
 }
 
-/// The playing item's [`InfoContent`], or `None` when nothing playing has a name to show.
-pub(crate) fn info_content<'a>(meta: metadata::MetadataView<'a>) -> Option<InfoContent<'a>> {
+/// The playing leaf's watch state as its play began, in the app's one vocabulary
+/// (`plx_ui::widgets::leaf_mark`): only a real episode has one the Hide spoilers check reads, and an
+/// extra or a movie is never held back.
+fn playing_mark(np: &metadata::NowPlaying) -> plx_ui::widgets::PosterMark {
+    plx_ui::widgets::leaf_mark(np.watched, np.resume_ms, np.dur_ms)
+}
+
+/// The playing item's [`InfoContent`], or `None` when nothing playing has a name to show. `guard` is the
+/// viewer's Hide spoilers setting: a real episode that was never started when its play began has its
+/// synopsis replaced and its still veiled ([`plx_ui::spoiler`]); the fallback to the loaded page (a
+/// show's or a movie's summary and art) is never held back.
+pub(crate) fn info_content<'a>(meta: metadata::MetadataView<'a>, guard: plx_ui::spoiler::Guard) -> Option<InfoContent<'a>> {
     let np = meta.now_playing();
     let d = meta.current();
     if np.is_none() && d.is_none() {
         return None;
     }
+    // The playing leaf's own still and synopsis are an episode's only when it is a real episode.
+    let held = np.filter(|n| n.is_real_episode).map(|n| (plx_ui::tile::TileKind::Episode, playing_mark(n)));
     let is_ep = np.map(|n| n.is_episode).unwrap_or(false);
     let big_title = np.map(|n| n.title.clone()).or_else(|| d.map(|x| x.title.clone())).unwrap_or_default();
     let ep_name = np.map(|n| n.ep_title.clone()).unwrap_or_default();
     let summary = np
-        .map(|n| n.summary.clone())
+        .map(|n| held.map_or(n.summary.as_str(), |(kind, mark)| guard.summary(kind, mark, &n.summary)).to_owned())
         .filter(|s| !s.is_empty())
         .or_else(|| d.map(|x| x.summary.clone()))
         .unwrap_or_default();
+    let own_thumb = np.is_some_and(|n| !n.thumb.is_empty());
+    let veiled = own_thumb && held.is_some_and(|(kind, mark)| guard.hides_art(kind, mark));
     let thumb = np
         .map(|n| n.thumb.clone())
         .filter(|s| !s.is_empty())
@@ -135,6 +152,7 @@ pub(crate) fn info_content<'a>(meta: metadata::MetadataView<'a>) -> Option<InfoC
         dur_ms: np.map(|n| n.dur_ms).or_else(|| d.map(|x| x.dur_ms)).unwrap_or(0),
         rating: np.map(|n| n.rating.clone()).filter(|s| !s.is_empty()).or_else(|| d.map(|x| x.rating.clone())).unwrap_or_default(),
         thumb,
+        veiled,
         genres: d.map(|x| x.genres.as_slice()).unwrap_or(&[]),
         audio,
         subs,
@@ -460,7 +478,7 @@ mod detail_tests {
             art: "/background".into(),
             ..Default::default()
         }));
-        assert_eq!(info_content(test_store().view()).map(|c| c.thumb), Some("/poster".into()));
+        assert_eq!(info_content(test_store().view(), Default::default()).map(|c| c.thumb), Some("/poster".into()));
 
         plx_data::metadata::set_current_for_test(test_store().state_mut(), Some(plx_data::metadata::Detail {
             rk: "movie".into(),
@@ -470,7 +488,7 @@ mod detail_tests {
             art: "/background".into(),
             ..Default::default()
         }));
-        assert_eq!(info_content(test_store().view()).map(|c| c.thumb), Some("/background".into()));
+        assert_eq!(info_content(test_store().view(), Default::default()).map(|c| c.thumb), Some("/background".into()));
 
         plx_data::metadata::set_current_for_test(test_store().state_mut(), None);
     }

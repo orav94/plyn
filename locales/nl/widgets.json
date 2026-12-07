@@ -23,6 +23,7 @@
   "widgets.tracks.decoded_in_app_stereo": "{track} · afgespeeld in stereo",
   "widgets.action.mark_watched": "Markeren als bekeken",
   "widgets.action.mark_unwatched": "Markeren als niet bekeken",
+  "widgets.spoiler.summary_hidden": "Beschrijving verborgen tot je hebt gekeken",
   "widgets.action.play_start": "Afspelen vanaf begin",
   "widgets.action.play_trailer": "Trailer afspelen",
   "widgets.source.remote": "Extern",

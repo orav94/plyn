@@ -38,7 +38,7 @@
 //! [`RecentChannelEntry`]) are the other tenants of the door and are declared the same way
 //! ([`MovieTrackMemoryPref`], [`SubtitleOffsetsPref`], [`VersionChoicesPref`], [`RecentChannelsPref`]).
 use super::{
-    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, LastLibrary, LibraryOrder, LibraryViews, NativeAudioRefusal, NextEpisodeMode, OpaqueExtensions,
+    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, HideSpoilers, LastLibrary, LibraryOrder, LibraryViews, NativeAudioRefusal, NextEpisodeMode, OpaqueExtensions,
     PlaintextConsent, HoldHintTaught, PlaybackQuality, ServerKeyPin, Session, SkipInterval, SubtitleBackground, SubtitleOffsetEntry, SubtitleOffsets, SubtitlePosition,
     SubtitleSize, SubtitleTone, UiResolution, UnderPosters, VersionChoiceEntry, VersionChoices,
 };
@@ -173,6 +173,11 @@ pub struct Preferences {
     /// committed replay fixtures included — serializes exactly as it did before.
     #[serde(default, deserialize_with = "de_soft_under_posters", skip_serializing_if = "is_default_under_posters")]
     pub under_posters: UnderPosters,
+    /// **Hide spoilers** — see [`HideSpoilers`]. A frozen fallback like [`Preferences::deck_press`]:
+    /// each profile keeps its own pick in `profile_prefs`. Absence is Off, and Off is never written, so
+    /// a session predating this field (committed replay fixtures included) serializes exactly as before.
+    #[serde(default, deserialize_with = "de_soft_hide_spoilers", skip_serializing_if = "HideSpoilers::is_default")]
+    pub hide_spoilers: HideSpoilers,
     /// Plex Pass per-track transcoder DSP preference (issue #266): dialog boost / loudness
     /// normalization. `NONE` by default and skipped on write while `NONE`, so every session
     /// persisted before the field existed — and every viewer who never opted in — round-trips
@@ -630,6 +635,8 @@ setting!(DeckPressPref: DeckPress = deck_press, "deck_press", Profile fallback L
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
 setting!(UnderPostersPref: UnderPosters = under_posters, "under_posters", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
+setting!(HideSpoilersPref: HideSpoilers = hide_spoilers, "hide_spoilers", Profile fallback LegacyInstallKey,
+    account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
 setting!(SubtitleSizePref: SubtitleSize = subtitle_size, "subtitle_size", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Optimistic), parse Soft);
 setting!(SubtitlePositionPref: SubtitlePosition = subtitle_position, "subtitle_position", Profile fallback LegacyInstallKey,
@@ -813,6 +820,7 @@ pub const DESCRIPTORS: &[Descriptor] = &[
     Descriptor::of::<SubtitleTimingScopePref>(),
     Descriptor::of::<DeckPressPref>(),
     Descriptor::of::<UnderPostersPref>(),
+    Descriptor::of::<HideSpoilersPref>(),
     Descriptor::of::<AudioEnhancementsPref>(),
     Descriptor::of::<HudSelectionPref>(),
     // A5: the remaining keys.
@@ -1868,6 +1876,17 @@ where
         return Ok(DeckPress::default());
     };
     Ok(serde_json::from_value::<DeckPress>(v).unwrap_or_default())
+}
+
+/// Hide spoilers is a preference too: a spelling this build does not know degrades to Off.
+fn de_soft_hide_spoilers<'de, D>(d: D) -> Result<HideSpoilers, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Ok(v) = serde_json::Value::deserialize(d) else {
+        return Ok(HideSpoilers::default());
+    };
+    Ok(serde_json::from_value::<HideSpoilers>(v).unwrap_or_default())
 }
 
 /// `skip_serializing_if` needs a function, not just `PartialEq` with `Default::default()`.

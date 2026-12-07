@@ -113,6 +113,9 @@ pub enum PickerKind {
     RemoteControl,
     /// How far a subtitle timing correction reaches: the episode, or the show.
     SubtitleTimingScope,
+    /// Settings > Libraries > Hide spoilers (pushed from the Settings root). Last, so every existing
+    /// variant keeps its serialized discriminant.
+    HideSpoilers,
 }
 
 impl SettingsPage {
@@ -182,7 +185,7 @@ impl PickerKind {
         match self {
             PickerKind::Quality | PickerKind::DirectPlay | PickerKind::HdrOverlay | PickerKind::NextEpisode | PickerKind::DeckPress | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::UriEngine | PickerKind::DolbyVision | PickerKind::IntroSkip | PickerKind::CreditsSkip | PickerKind::RemoteControl => SettingsPage::Playback,
             PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::SubtitleColor | PickerKind::SubtitleTimingScope | PickerKind::SubtitleBackground => SettingsPage::AudioSubtitles,
-            PickerKind::UiResolution | PickerKind::DetailAutoplay => SettingsPage::Root,
+            PickerKind::UiResolution | PickerKind::DetailAutoplay | PickerKind::HideSpoilers => SettingsPage::Root,
         }
     }
 }

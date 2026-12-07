@@ -23,6 +23,7 @@
   "widgets.tracks.decoded_in_app_stereo": "{track} · riprodotto in stereo",
   "widgets.action.mark_watched": "Segna come già visto",
   "widgets.action.mark_unwatched": "Segna come da vedere",
+  "widgets.spoiler.summary_hidden": "Descrizione nascosta fino alla visione",
   "widgets.action.play_start": "Riproduci dall'inizio",
   "widgets.action.play_trailer": "Riproduci trailer",
   "widgets.source.remote": "Remoto",

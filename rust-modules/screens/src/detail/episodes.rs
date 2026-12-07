@@ -43,7 +43,7 @@ const CARD_RADIUS: f32 = 12.0;
 /// The platter's padding around the label block on every edge.
 const PLATTER_PAD: f32 = theme::space::MD;
 /// The label block's wrap width: the column inset by [`PLATTER_PAD`], focused or not.
-const TEXT_W: f32 = W - 2.0 * PLATTER_PAD;
+pub(super) const TEXT_W: f32 = W - 2.0 * PLATTER_PAD;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Row {
@@ -122,7 +122,16 @@ fn meta_items(title_h: f32, summary_h: Option<f32>, has_row: bool) -> [Item; 3] 
     ]
 }
 
-pub fn meta_layout(ep: &Episode, measure: &dyn plx_machine::machine::Measure) -> (f32, f32, f32) {
+/// **The synopsis a cell shows** under the viewer's Hide spoilers `guard`: the episode's own, or the
+/// neutral line while the guard holds an unwatched episode's text back ([`plx_ui::spoiler::Guard::summary`],
+/// from the same [`watch_state`] the still's footer and the item menu read). Measured and drawn from
+/// this one answer, so the block's height and its text cannot disagree.
+pub fn summary_of(ep: &Episode, guard: plx_ui::spoiler::Guard) -> &str {
+    guard.summary(plx_ui::tile::TileKind::Episode, watch_state(ep), &ep.summary)
+}
+
+pub fn meta_layout(ep: &Episode, guard: plx_ui::spoiler::Guard, measure: &dyn plx_machine::machine::Measure) -> (f32, f32, f32) {
+    let summary = summary_of(ep, guard);
     let title_h = TextView::new(&ep.title, theme::size::BODY, theme::TEXT_PRIMARY)
         .bold()
         .with_measure(measure)
@@ -130,16 +139,16 @@ pub fn meta_layout(ep: &Episode, measure: &dyn plx_machine::machine::Measure) ->
         .max_lines(2)
         .measure_h(TEXT_W)
         .max(TITLE_LEAD);
-    let summary_h = if ep.summary.is_empty() {
+    let summary_h = if summary.is_empty() {
         0.0
     } else {
-        TextView::new(&ep.summary, theme::size::CAPTION, theme::TEXT_SECONDARY)
+        TextView::new(summary, theme::size::CAPTION, theme::TEXT_SECONDARY)
             .with_measure(measure)
             .leading(SUMMARY_LEAD)
             .max_lines(SUMMARY_MAX_LINES)
             .measure_h(TEXT_W)
     };
-    let items = meta_items(title_h, (!ep.summary.is_empty()).then_some(summary_h), !(ep.aired.is_empty() && ep.rating.is_empty()));
+    let items = meta_items(title_h, (!summary.is_empty()).then_some(summary_h), !(ep.aired.is_empty() && ep.rating.is_empty()));
     let stack = VStack::new(&items, theme::space::MD, Anchor::Top(TITLE_DY));
     // Where a summary WOULD stand (unread when there is none: the draw skips an empty one): the
     // same stack with a zero-high summary present.
@@ -150,8 +159,8 @@ pub fn meta_layout(ep: &Episode, measure: &dyn plx_machine::machine::Measure) ->
     (date_y, summary_y, bottom + META_BOTTOM_PAD)
 }
 
-pub fn meta_rect(ep: &Episode, i: usize, top: f32, scroll: f32, measure: &dyn plx_machine::machine::Measure) -> Rect {
-    let (_, _, h) = meta_layout(ep, measure);
+pub fn meta_rect(ep: &Episode, i: usize, top: f32, scroll: f32, guard: plx_ui::spoiler::Guard, measure: &dyn plx_machine::machine::Measure) -> Rect {
+    let (_, _, h) = meta_layout(ep, guard, measure);
     Rect::new(
         strip_x(i) - scroll - TEXT_PAD_X,
         top + H + META_TOP - TEXT_PAD_Y,
@@ -168,14 +177,14 @@ fn reserved_text_h() -> f32 {
     TITLE_DY + VStack::new(&items, theme::space::MD, Anchor::Top(TITLE_DY)).height() + META_BOTTOM_PAD
 }
 
-pub fn block_h(d: &Detail, measure: &dyn plx_machine::machine::Measure) -> f32 {
+pub fn block_h(d: &Detail, guard: plx_ui::spoiler::Guard, measure: &dyn plx_machine::machine::Measure) -> f32 {
     if d.episodes.len() > plx_data::metadata::EPISODE_PAGE {
         return H + reserved_text_h() + META_TOP;
     }
     H + d
         .episodes
         .iter_loaded()
-        .map(|(_, e)| meta_layout(e, measure).2)
+        .map(|(_, e)| meta_layout(e, guard, measure).2)
         .fold(0.0, f32::max)
         + META_TOP
 }
@@ -330,6 +339,7 @@ pub fn draw(
     dip: impl Fn(usize) -> f32,
     left_out: impl Fn(usize) -> bool,
     lift: impl Fn(usize) -> TextLift,
+    guard: plx_ui::spoiler::Guard,
     measure: &dyn plx_machine::machine::Measure,
     meta: plx_data::metadata::MetadataView<'_>,
 ) {
@@ -356,7 +366,7 @@ pub fn draw(
         if left_out(i) {
             continue;
         }
-        draw_cell(p, d, i, ep, focused, scale(i), dip(i), &lift(i), cap_top, measure);
+        draw_cell(p, d, i, ep, focused, scale(i), dip(i), &lift(i), cap_top, guard, measure);
         if reloading {
             plx_ui::placeholder::note(p, plx_ui::placeholder::Reason::StaleEpisodes, &ep.rk);
             plx_ui::placeholder::stale_cover(p, cell_rect(x), CARD_RADIUS);
@@ -375,6 +385,7 @@ pub fn draw_focused(
     scale: f32,
     dip: f32,
     lift: &TextLift,
+    guard: plx_ui::spoiler::Guard,
     measure: &dyn plx_machine::machine::Measure,
     meta: plx_data::metadata::MetadataView<'_>,
 ) {
@@ -398,6 +409,7 @@ pub fn draw_focused(
         dip,
         lift,
         kicker_cap_top(),
+        guard,
         measure,
     );
     if reloading {
@@ -422,6 +434,7 @@ fn draw_cell(
     dip: f32,
     lift: &TextLift,
     kicker_cap_top: f32,
+    guard: plx_ui::spoiler::Guard,
     measure: &dyn plx_machine::machine::Measure,
 ) {
     let x = strip_x(i);
@@ -434,12 +447,13 @@ fn draw_cell(
     let card = Rect::new(x, -theme::EP_CARD_FOCUS_LIFT * widgets::pop_factor(drawn_scale, theme::EP_CARD_FOCUS_SCALE), W, H);
     #[cfg(feature = "devtriggers")]
     plx_ui::card_probe::begin_card();
-    widgets::draw_card_peaked(
+    // The episode's own still, held back while the viewer's Hide spoilers setting asks for it (the
+    // shared decision, `Guard::still_art`, from the cell's own watch state): `Off` draws the same
+    // `Thumb` at the same key it always did.
+    widgets::draw_art_peaked(
         p,
         card,
-        d.sid.raw(),
-        &ep.thumb,
-        (640, 360),
+        guard.still_art(plx_ui::tile::TileKind::Episode, watch_state(ep), d.sid.raw(), &ep.thumb, (640, 360)),
         CARD_RADIUS,
         focused_here,
         drawn_scale,
@@ -501,7 +515,8 @@ fn draw_cell(
     // `ui::text_lift` treatment. The plate shows while the still pops or the text is lifted; the
     // scale and shadow belong to the text stop alone, and the still above does not follow them.
     let text_top = H + META_TOP;
-    let (date_y, summary_y, content_h_with_pad) = meta_layout(ep, measure);
+    let (date_y, summary_y, content_h_with_pad) = meta_layout(ep, guard, measure);
+    let summary = summary_of(ep, guard);
     let text_x = x + PLATTER_PAD;
     let labels = |p: Painter| {
         if let Ok(kicker) = CString::new(plx_ui::fmt::episode_card_kicker(ep.index)) {
@@ -521,8 +536,8 @@ fn draw_cell(
         .leading(TITLE_LEAD)
         .max_lines(2)
         .draw(p, Rect::new(text_x, text_top + TITLE_DY, TEXT_W, 0.0));
-        if !ep.summary.is_empty() {
-            TextView::new(&ep.summary, theme::size::CAPTION, theme::EP_SUMMARY_INK)
+        if !summary.is_empty() {
+            TextView::new(summary, theme::size::CAPTION, theme::EP_SUMMARY_INK)
             .with_measure(measure)
             .leading(SUMMARY_LEAD)
             .max_lines(SUMMARY_MAX_LINES)
@@ -701,7 +716,7 @@ mod tests {
         let d = Detail::default();
         let ep = Episode { dur_ms: 100, ..Default::default() };
         plx_ui::draw_census::capture(|| {
-            draw_cell(Painter::recording(), &d, 0, &ep, None, scale, 1.0, lift, kicker_cap_top(), &measure)
+            draw_cell(Painter::recording(), &d, 0, &ep, None, scale, 1.0, lift, kicker_cap_top(), Default::default(), &measure)
         })
     }
 
@@ -710,7 +725,7 @@ mod tests {
         let measure = plx_ui::fixture::FixtureMeasure;
         let d = Detail::default();
         plx_ui::draw_census::capture_text(|| {
-            draw_cell(Painter::recording(), &d, 0, ep, None, 1.0, 1.0, &TextLift::new(), kicker_cap_top(), &measure)
+            draw_cell(Painter::recording(), &d, 0, ep, None, 1.0, 1.0, &TextLift::new(), kicker_cap_top(), Default::default(), &measure)
         })
         .into_iter()
         .map(|(text, _)| text)
@@ -731,7 +746,7 @@ mod tests {
         let numeral = |n: usize| -> Vec<(String, Rect)> {
             let ep = Episode { dur_ms: 0, versions: versions_of(n), ..Default::default() };
             plx_ui::draw_census::capture_text(|| {
-                draw_cell(Painter::recording(), &d, 0, &ep, None, 1.0, 1.0, &TextLift::new(), kicker_cap_top(), &measure)
+                draw_cell(Painter::recording(), &d, 0, &ep, None, 1.0, 1.0, &TextLift::new(), kicker_cap_top(), Default::default(), &measure)
             })
             .into_iter()
             .filter(|(w, _)| w.chars().all(|c| c.is_ascii_digit()) && !w.is_empty())
@@ -740,7 +755,7 @@ mod tests {
         let sheets = |n: usize| -> Vec<Rect> {
             let ep = Episode { dur_ms: 0, versions: versions_of(n), ..Default::default() };
             plx_ui::draw_census::capture_icons(|| {
-                draw_cell(Painter::recording(), &d, 0, &ep, None, 1.0, 1.0, &TextLift::new(), kicker_cap_top(), &measure)
+                draw_cell(Painter::recording(), &d, 0, &ep, None, 1.0, 1.0, &TextLift::new(), kicker_cap_top(), Default::default(), &measure)
             })
             .into_iter()
             .filter(|(icon, _)| *icon == plx_ui::icons::Icon::Collection)
@@ -772,7 +787,7 @@ mod tests {
         let census = |n: usize| {
             let ep = Episode { dur_ms: 100, versions: versions_of(n), ..Default::default() };
             plx_ui::draw_census::capture(|| {
-                draw_cell(Painter::recording(), &d, 0, &ep, None, 1.0, 1.0, &TextLift::new(), kicker_cap_top(), &measure)
+                draw_cell(Painter::recording(), &d, 0, &ep, None, 1.0, 1.0, &TextLift::new(), kicker_cap_top(), Default::default(), &measure)
             })
         };
         assert_eq!(census(0), census(1), "one file draws exactly what none does");
@@ -919,14 +934,14 @@ mod tests {
         let measure = plx_ui::fixture::FixtureMeasure;
         let md = theme::space::MD;
         let full = Episode { title: "Pilot".into(), summary: "word ".repeat(30), aired: "2020-01-01".into(), ..Default::default() };
-        let (date_y, summary_y, bottom) = meta_layout(&full, &measure);
+        let (date_y, summary_y, bottom) = meta_layout(&full, Default::default(), &measure);
         let title_h = summary_y - TITLE_DY - md;
         assert!(title_h >= TITLE_LEAD);
         assert!(date_y > summary_y + md, "a summary keeps its MD before the date");
         assert!((bottom - (date_y + theme::size::MICRO as f32 + META_BOTTOM_PAD)).abs() < 0.01);
         // (a) no summary, a date: one MD under the title.
         let dated = Episode { summary: String::new(), ..full.clone() };
-        let (date_y, _, bottom) = meta_layout(&dated, &measure);
+        let (date_y, _, bottom) = meta_layout(&dated, Default::default(), &measure);
         assert!((date_y - (TITLE_DY + title_h + md)).abs() < 0.01, "the date stands one MD under the title: {date_y}");
         assert!((bottom - (date_y + theme::size::MICRO as f32 + META_BOTTOM_PAD)).abs() < 0.01);
     }
@@ -936,9 +951,9 @@ mod tests {
     fn a_title_only_platter_has_no_trailing_md() {
         let measure = plx_ui::fixture::FixtureMeasure;
         let full = Episode { title: "Pilot".into(), summary: "word ".repeat(30), ..Default::default() };
-        let title_h = meta_layout(&full, &measure).1 - TITLE_DY - theme::space::MD;
+        let title_h = meta_layout(&full, Default::default(), &measure).1 - TITLE_DY - theme::space::MD;
         let title = Episode { title: "Pilot".into(), ..Default::default() };
-        let (_, _, bottom) = meta_layout(&title, &measure);
+        let (_, _, bottom) = meta_layout(&title, Default::default(), &measure);
         assert!((bottom - (TITLE_DY + title_h + META_BOTTOM_PAD)).abs() < 0.01, "no trailing MD: {bottom}");
     }
 
@@ -949,12 +964,12 @@ mod tests {
         let _g = plx_base::testlock::serial();
         let measure = plx_ui::fixture::FixtureMeasure;
         let ep = Episode { title: "Pilot".into(), rating: "TV-14".into(), ..Default::default() };
-        let (_, _, bottom) = meta_layout(&ep, &measure);
+        let (_, _, bottom) = meta_layout(&ep, Default::default(), &measure);
         let text_top = H + META_TOP;
         let platter_bottom = text_top + (bottom - META_BOTTOM_PAD) + PLATTER_PAD;
         let d = Detail::default();
         let runs = plx_ui::draw_census::capture_runs(|| {
-            draw_cell(Painter::recording(), &d, 0, &ep, None, 1.0, 1.0, &TextLift::new(), kicker_cap_top(), &measure)
+            draw_cell(Painter::recording(), &d, 0, &ep, None, 1.0, 1.0, &TextLift::new(), kicker_cap_top(), Default::default(), &measure)
         });
         let chip = runs.iter().find(|r| r.text == "TV-14").expect("the rating chip is drawn");
         assert!(chip.at.y + theme::size::MICRO as f32 <= platter_bottom + 0.5, "chip run at {} + MICRO past platter bottom {platter_bottom}", chip.at.y);
@@ -979,6 +994,6 @@ mod stack_tests {
         let measure = plx_ui::fixture::FixtureMeasure;
         let full = Episode { title: "Pilot".into(), summary: "word ".repeat(30), aired: "2020-01-01".into(), ..Default::default() };
         let none = Episode { summary: String::new(), ..full.clone() };
-        assert_eq!(meta_layout(&none, &measure).1, TITLE_DY + (meta_layout(&full, &measure).1 - TITLE_DY - theme::space::MD) + theme::space::MD);
+        assert_eq!(meta_layout(&none, Default::default(), &measure).1, TITLE_DY + (meta_layout(&full, Default::default(), &measure).1 - TITLE_DY - theme::space::MD) + theme::space::MD);
     }
 }

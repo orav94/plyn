@@ -79,12 +79,15 @@ pub(super) fn image(f: &Frame<'_>, q: Painter, rect: Rect, bind: &str, radius: f
     if bind != "info.still" {
         return;
     }
-    let Some(c) = info_content(f.meta) else { return };
+    let Some(c) = info_content(f.meta, f.model.spoilers) else { return };
     let sid = plx_media::route::item_sid(plx_media::route::cur_sid(f.ps)).raw();
+    // A held-back still is asked for veiled: its texture is the blur, so it covers the box like any
+    // 16:9 still (`place` contains only a picture with a backdrop, which a veil never carries).
+    let derive = if c.veiled { Some(plx_ui::art_fit::Derive::SPOILER) } else { Some(plx_ui::art_fit::Derive::STILL) };
     let art = if c.thumb.is_empty() {
         plx_ui::tex::ArtTex::default()
     } else {
-        plx_ui::tex::resolve_art_on(sid, &c.thumb, 480, 270, false, Some(plx_ui::art_fit::Derive::STILL))
+        plx_ui::tex::resolve_art_on(sid, &c.thumb, 480, 270, false, derive)
     };
     if art.id != 0 {
         match plx_ui::art_fit::place(
@@ -125,8 +128,8 @@ pub(super) fn text_of(f: &Frame<'_>, bind: &str) -> Option<String> {
     match bind {
         "title.main" => Some(f.meta.now_playing().filter(|n| n.is_real_episode).map_or_else(|| words(plx_media::route::title_cptr(f.ps)), |n| n.title.clone())),
         "title.kicker" => Some(f.meta.now_playing().filter(|n| n.is_real_episode).map_or_else(|| words(plx_media::route::ctxline_cptr(f.ps)), |n| plx_ui::fmt::episode_kicker(n.season, n.index, &n.ep_title))),
-        "info.title" => info_content(f.meta).map(|c| c.title),
-        "info.summary" => info_content(f.meta).map(|c| c.summary),
+        "info.title" => info_content(f.meta, f.model.spoilers).map(|c| c.title),
+        "info.summary" => info_content(f.meta, f.model.spoilers).map(|c| c.summary),
         "label.info" => tab_labels(false)[0].map(str::to_owned),
         "label.chapters" => tab_labels(true)[1].map(str::to_owned),
         _ => None,
@@ -196,7 +199,7 @@ pub(super) fn facts_run(
     bold: &Live<bool>,
     ink: &Live<Rgba>,
 ) -> Option<FactsRun> {
-    let c = info_content(f.meta)?;
+    let c = info_content(f.meta, f.model.spoilers)?;
     let (order, badges): (Vec<&str>, Vec<&str>) = (order.iter().map(String::as_str).collect(), badges.iter().map(String::as_str).collect());
     let shape = FactsShape {
         order: &order,

@@ -42,11 +42,11 @@
 //! * **No `extensions`**: a field a later build adds is not carried by this one.
 use super::{
     Fallback, Parse, ProfileKeyed, ProfileRecords, Preferences, Row, Scope, Setting, SettingsWrite,
-    IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, AudioEnhancementsPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref, SkipIntervalPref,
+    IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, AudioEnhancementsPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, HideSpoilersPref, NextEpisodeModePref, QualityPref, SkipIntervalPref,
     HudSelectionPref, SubtitleBackgroundPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPostersPref,
 };
 use crate::plex::session::{
-    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitleBackground, SubtitlePosition,
+    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, HideSpoilers, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitleBackground, SubtitlePosition,
     SubtitleSize, SubtitleTone, UnderPosters,
 };
 use crate::plex::AudioEnhancements;
@@ -180,6 +180,8 @@ pub struct ProfilePrefs {
     pub deck_press: Option<DeckPress>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub under_posters: Option<UnderPosters>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
+    pub hide_spoilers: Option<HideSpoilers>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub audio_enhancements: Option<AudioEnhancements>,
     /// Hero trailer autoplay (P1c). An absent value reads the legacy key, which itself reads ON when
@@ -298,6 +300,7 @@ profile_setting!(
     SubtitleTimingScopePref = subtitle_timing_scope,
     DeckPressPref = deck_press,
     UnderPostersPref = under_posters,
+    HideSpoilersPref = hide_spoilers,
     AudioEnhancementsPref = audio_enhancements,
     TrailerAutoplayPref = trailer_autoplay,
     HudEndTimePref = hud_end_time,
@@ -444,7 +447,7 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
     let ProfilePrefs {
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_background,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
-        dolby_vision_mode, intro_skip, credits_skip, remote_control, subtitle_timing_scope, deck_press, under_posters, audio_enhancements,
+        dolby_vision_mode, intro_skip, credits_skip, remote_control, subtitle_timing_scope, deck_press, under_posters, hide_spoilers, audio_enhancements,
         trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants,
         server_catalog,
     } = src;
@@ -456,7 +459,7 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
     keep!(
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_background,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
-        dolby_vision_mode, intro_skip, credits_skip, remote_control, subtitle_timing_scope, deck_press, under_posters, audio_enhancements,
+        dolby_vision_mode, intro_skip, credits_skip, remote_control, subtitle_timing_scope, deck_press, under_posters, hide_spoilers, audio_enhancements,
         trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants,
     );
     if dest.server_catalog.is_empty() && !server_catalog.is_empty() {

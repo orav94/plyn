@@ -640,6 +640,7 @@ fn metadata_reset_rotates_the_adapter_and_fences_a_late_old_worker() {
         is_episode: false, is_real_episode: false, is_movie: true, title: "Old Playing".into(), ep_title: String::new(),
         season: 0, index: 0, summary: String::new(), year: 0, dur_ms: 0, rating: String::new(),
         thumb: String::new(), detail_rk: "old-rk".into(),
+        watched: false, resume_ms: 0,
     }))));
     assert!(bridge.metadata_run(plx_data::stores::metadata::MetadataCmd::InstallPlaying(Some(plx_data::metadata::PlayingItem {
         sid, rk: "old-rk".into(), show_rk: String::new(), kind: String::new(), duration_ms: None, audio: Vec::new(), subs: Vec::new(), video_fps: 0.0,

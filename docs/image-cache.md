@@ -15,6 +15,14 @@ Source version queries, size, cover mode and format remain distinct. Only the re
 avatar roster's volatile `c=` stamp is ignored. No request URL or token is stored as metadata.
 Existing avatar files migrate on their first hit while preserving their original refresh time.
 
+What a request asks DERIVED from a picture (`ui::art_fit::Derive`: a blurred backdrop copy, a logo's ink
+box, or a Hide spoilers veil) is made on the decode worker and is part of the picture's identity in the
+source and the GPU cache (`tex::hash_art_key`), never of the disk entry: the disk keeps the server's bytes
+once, and the sharp and the veiled still of one episode are two source entries decoded from them. A veiled
+request (`Derive::Veil`, Settings → Libraries → Hide spoilers) REPLACES the decoded picture with its small
+blurred copy, so a held-back still is uploaded as a few hundred bytes and can never be drawn sharp from a
+texture cached before the setting changed (`ui/src/spoiler.rs`).
+
 The cache chooses a writable persistent directory through `paths::image_cache_candidates`,
 isolated by installation flavour (or simulator instance). It caps committed storage at **128 MiB**
 and **8,192 files**, with **4 MiB** maximum compressed image size. The byte cap is further limited

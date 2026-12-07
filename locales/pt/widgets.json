@@ -23,6 +23,7 @@
   "widgets.tracks.decoded_in_app_stereo": "{track} · reproduzido em estéreo",
   "widgets.action.mark_watched": "Marcar como visto",
   "widgets.action.mark_unwatched": "Marcar como não visto",
+  "widgets.spoiler.summary_hidden": "Descrição oculta até ver o episódio",
   "widgets.action.play_start": "Reproduzir do início",
   "widgets.action.play_trailer": "Ver trailer",
   "widgets.source.remote": "Remoto",
