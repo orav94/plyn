@@ -492,6 +492,10 @@ fn tile_facts<'a>(t: &'a WatchTile, c: &'a Cell) -> TileFacts<'a> {
         watched: c.watched,
         unwatched: !c.watched && c.resume.is_none(),
         blur: c.blur,
+        // The matched copy's episode counts: what a show's unwatched count badge says
+        // (`plx_ui::widgets::unwatched_badge`), as on every other poster.
+        leaf_count: c.listing.leaf_count,
+        viewed_leaf_count: c.listing.viewed_leaf_count,
         ..Default::default()
     }
 }

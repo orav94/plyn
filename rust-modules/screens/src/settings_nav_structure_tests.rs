@@ -557,10 +557,11 @@ fn the_under_posters_page_walks_title_both_details_reset_and_back_with_keys() {
     assert_eq!(w.elem(), Some(year), "the show picker opens on its first part");
     w.press(Key::Down);
     w.press(Key::Down);
-    assert_eq!(w.elem(), Some(genre), "a show offers Year, Seasons, Genre in that order");
+    w.press(Key::Down);
+    assert_eq!(w.elem(), Some(genre), "a show offers Year, Seasons, Unwatched, Genre in that order");
     w.press(Key::Ok);
     let show_with_genre = DetailParts::of(&[DetailPart::Year, DetailPart::Seasons, DetailPart::Genre]);
-    assert_eq!(w.answer(), [UnderPosters { title: false, details: with_genre, show_details: show_with_genre, sort_value: true }],
+    assert_eq!(w.answer(), [UnderPosters { title: false, details: with_genre, show_details: show_with_genre, sort_value: true, count_badge: false }],
         "the show tick writes the show parts only");
     w.press(Key::Back);
     assert!(w.on("under_posters sel=4 "), "BACK pops onto the TV show details row: {}", path(&w.d, w.id));
@@ -572,7 +573,11 @@ fn the_under_posters_page_walks_title_both_details_reset_and_back_with_keys() {
     w.press(Key::Ok);
     assert!(!w.answer()[0].sort_value, "the default is On, so OK asks for Off");
     w.press(Key::Down);
-    assert_eq!(w.elem(), Some(30), "Down from Sort value reaches Reset");
+    assert_eq!(w.elem(), Some(5), "Down from Sort value reaches the Unwatched count badge");
+    w.press(Key::Ok);
+    assert!(w.answer()[0].count_badge, "the default is Off, so OK asks for On");
+    w.press(Key::Down);
+    assert_eq!(w.elem(), Some(30), "Down from the Unwatched count badge reaches Reset");
     w.press(Key::Ok);
     assert_eq!(w.answer(), [UnderPosters::DEFAULT], "Reset asks for the default of both");
     assert_eq!(plx_media::route::under_posters(), UnderPosters::DEFAULT);

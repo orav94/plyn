@@ -1,11 +1,13 @@
 //! **Settings > Libraries > Under posters**: what the focused poster shows beneath it (Settings v2,
 //! composable details: Under posters v3).
 //!
-//! One setting, saved per profile (`plx_plex::plex::session::UnderPosters`). The page holds five
+//! One setting, saved per profile (`plx_plex::plex::session::UnderPosters`). The page holds six
 //! rows: a Title switch, two pickers (Movie details and TV show details, each a pushed page,
-//! [`DetailsPage`]), a Sort value switch and Reset. A picker is one section, "Show under posters",
+//! [`DetailsPage`]), a Sort value switch, an Unwatched count badge switch (Off by default: a show's or
+//! a season's poster wears the count of its episodes left in its corner, `plx_ui::widgets::unwatched_badge`)
+//! and Reset. A picker is one section, "Show under posters",
 //! with a row per **part** a line under that kind of poster can carry (a movie: Year, Length, Genre,
-//! Video quality, Age rating, Score; a TV show: Year, Seasons, Genre, Age rating, Score): a check
+//! Video quality, Age rating, Score; a TV show: Year, Seasons, Unwatched, Genre, Age rating, Score): a check
 //! mark on the ticked ones and, on the right, a sample of the part. OK ticks or unticks the row and
 //! STAYS on the page; Back returns to the Under posters page. The line under a poster is the ticked
 //! parts' values joined with " · " in the parts' fixed order, **at most four**
@@ -54,7 +56,7 @@ use crate::registry::tile_facts;
 /// The stored setting as the UI's caption policy. The mapping lives here, not in `plx_plex`: the
 /// data layer must not name the UI layer (the parts themselves are the one `plx_base` type both read).
 pub fn caption_policy_of(v: UnderPosters) -> CaptionPolicy {
-    CaptionPolicy { title: v.title, details: v.details, show_details: v.show_details }
+    CaptionPolicy { title: v.title, details: v.details, show_details: v.show_details, count_badge: v.count_badge }
 }
 
 impl PosterKind {
@@ -123,6 +125,7 @@ fn part_label(part: DetailPart) -> &'static str {
         DetailPart::Year => msg::under_posters_part_year(),
         DetailPart::Length => msg::under_posters_part_length(),
         DetailPart::Seasons => msg::under_posters_part_seasons(),
+        DetailPart::Unwatched => msg::under_posters_part_unwatched(),
         DetailPart::Genre => msg::under_posters_part_genre(),
         DetailPart::VideoQuality => msg::under_posters_part_video(),
         DetailPart::AgeRating => msg::under_posters_part_age_rating(),
@@ -166,6 +169,7 @@ enum UpId {
     MovieDetails,
     ShowDetails,
     SortValue,
+    CountBadge,
     Reset,
 }
 
@@ -176,6 +180,7 @@ impl FormId for UpId {
             UpId::MovieDetails => 2,
             UpId::SortValue => 3,
             UpId::ShowDetails => 4,
+            UpId::CountBadge => 5,
             UpId::Reset => 30,
         })
     }
@@ -185,6 +190,7 @@ impl FormId for UpId {
             UpId::MovieDetails => "movie_details",
             UpId::ShowDetails => "show_details",
             UpId::SortValue => "sort_value",
+            UpId::CountBadge => "count_badge",
             UpId::Reset => "reset",
         })
     }
@@ -196,6 +202,7 @@ enum UpAction {
     /// The details rows are pushes (`RowKind::Nav`): the form answers them with the page, never with this.
     Details,
     SortValue,
+    CountBadge,
     Reset,
 }
 
@@ -208,15 +215,17 @@ fn sentence_for(id: Option<&UpId>) -> &'static str {
         Some(UpId::MovieDetails) => PosterKind::Movie.row_sentence(),
         Some(UpId::ShowDetails) => PosterKind::Show.row_sentence(),
         Some(UpId::SortValue) => msg::under_posters_sort_value_detail(),
+        Some(UpId::CountBadge) => msg::under_posters_count_badge_detail(),
         Some(UpId::Reset) => msg::under_posters_reset_detail(),
         None => msg::under_posters_copy(),
     }
 }
 
 /// **Which column of the picture is dimmed for the focused row**: the kind whose details row is
-/// NOT focused (`[movie, show]`); both stay at full strength on Title, Sort value and Reset.
+/// NOT focused (`[movie, show]`), and the movie on the count badge's row (a movie never wears the
+/// badge); both stay at full strength on Title, Sort value and Reset.
 fn dimmed_columns_for(id: Option<&UpId>) -> [bool; 2] {
-    [matches!(id, Some(UpId::ShowDetails)), matches!(id, Some(UpId::MovieDetails))]
+    [matches!(id, Some(UpId::ShowDetails | UpId::CountBadge)), matches!(id, Some(UpId::MovieDetails))]
 }
 
 /// The page's rows from plain inputs (the text-fit tests call this directly).
@@ -234,6 +243,8 @@ fn under_posters_form(v: UnderPosters) -> Form<UpId, UpAction, SettingsPage> {
     });
     let rows = rows.item(UpId::SortValue, RowKind::Toggle, UpAction::SortValue,
         Row::new(msg::under_posters_sort_value()).toggle(v.sort_value));
+    let rows = rows.item(UpId::CountBadge, RowKind::Toggle, UpAction::CountBadge,
+        Row::new(msg::under_posters_count_badge()).toggle(v.count_badge));
     let reset = FormSection::new("").item(
         UpId::Reset,
         RowKind::Button,
@@ -270,8 +281,10 @@ impl LogicalState for UpState {
     }
     fn probe(&self, out: &mut String) {
         out.push_str(&format!(
-            "under_posters sel={} title={} details={} show_details={} busy={} sort_value={}",
-            self.sel.0, self.value.title, self.value.details.bits(), self.value.show_details.bits(), self.busy, self.value.sort_value
+            "under_posters sel={} title={} details={} show_details={} busy={} sort_value={}{}",
+            self.sel.0, self.value.title, self.value.details.bits(), self.value.show_details.bits(), self.busy, self.value.sort_value,
+            // Only while On, so every probe a recording or a test pinned before the switch reads the same.
+            if self.value.count_badge { " count_badge=true" } else { "" }
         ));
     }
 }
@@ -334,6 +347,7 @@ impl UnderPostersPage {
             UpAction::Title => UnderPosters { title: !v.title, ..v },
             UpAction::Details => return,
             UpAction::SortValue => UnderPosters { sort_value: !v.sort_value, ..v },
+            UpAction::CountBadge => UnderPosters { count_badge: !v.count_badge, ..v },
             UpAction::Reset => UnderPosters::DEFAULT,
         };
         self.send(next, fx);
@@ -381,6 +395,8 @@ impl UnderPostersPage {
 
 /// The year of the sample a picture with no poster behind it shows.
 const SAMPLE_YEAR: i32 = 2019;
+/// The sample show's episode count, none of them watched yet.
+const SAMPLE_LEAVES: u32 = 3;
 
 /// The sample facts a tile with no poster behind it is captioned from.
 fn sample_facts() -> CaptionFacts {
@@ -405,6 +421,9 @@ fn kind_sample(kind: PosterKind) -> CaptionFacts {
         PosterKind::Show => CaptionFacts {
             title: Some(plx_os::i18n::msg::browse_kind_show().to_string()),
             year: Some(SAMPLE_YEAR), duration_min: None, season_count: Some(6), is_show: true,
+            // "3 unwatched": a show nobody has started (so no "new episodes" stands in for its line),
+            // the Unwatched part's and the badge's example.
+            leaf_count: Some(SAMPLE_LEAVES), viewed_leaf_count: Some(0),
             content_rating: Some("TV-14".to_string()), audience_rating: Some(8.4), ..sample_facts()
         },
     }
@@ -511,6 +530,17 @@ impl plx_ui::follow_copy::PictureSlot for RootPicture<'_> {
             match arts[i] {
                 Some(art) => plx_ui::widgets::card(p, tile, plx_ui::follow_copy::PosterFan::stateless(art), theme::CARD_RING_RAD, false, 1.0, 0.0),
                 None => plx_ui::widgets::absent_card(p, tile, theme::CARD_RING_RAD),
+            }
+            if *kind == PosterKind::Show && self.value.count_badge {
+                // The badge the switch turns on, drawn by the one badge every poster wears: the
+                // poster's own count, else the sample's.
+                let badge = poster_of(*kind, self.posters).map(tile_facts::of)
+                    .filter(|f| plx_ui::widgets::unwatched_badge_count(f).is_some())
+                    .unwrap_or(plx_ui::tile::TileFacts {
+                        kind: plx_ui::tile::TileKind::Show, leaf_count: Some(SAMPLE_LEAVES), viewed_leaf_count: Some(0),
+                        ..Default::default()
+                    });
+                plx_ui::widgets::unwatched_badge(p, &Art::Poster(Some(badge)), tile, theme::CARD_RING_RAD, measure);
             }
             let lines = picture_lines(self.value, *kind, poster_of(*kind, self.posters), self.sorted);
             // Present lines stack from the first: a title (bold) over its details.
@@ -670,6 +700,7 @@ impl FormId for PartId {
             DetailPart::Year => "year",
             DetailPart::Length => "length",
             DetailPart::Seasons => "seasons",
+            DetailPart::Unwatched => "unwatched",
             DetailPart::Genre => "genre",
             DetailPart::VideoQuality => "video_quality",
             DetailPart::AgeRating => "age_rating",
@@ -697,6 +728,7 @@ fn picker_sentence(kind: PosterKind, parts: DetailParts, part: DetailPart, examp
             DetailPart::Year => msg::under_posters_blocked_year(),
             DetailPart::Length => msg::under_posters_blocked_length(),
             DetailPart::Seasons => msg::under_posters_blocked_seasons(),
+            DetailPart::Unwatched => msg::under_posters_blocked_unwatched(),
             DetailPart::Genre => msg::under_posters_blocked_genre(),
             DetailPart::VideoQuality => msg::under_posters_blocked_video(),
             DetailPart::AgeRating => msg::under_posters_blocked_age_rating(),
@@ -709,6 +741,7 @@ fn picker_sentence(kind: PosterKind, parts: DetailParts, part: DetailPart, examp
         (DetailPart::Year, PosterKind::Show) => msg::under_posters_sentence_year_show(example),
         (DetailPart::Length, _) => msg::under_posters_sentence_length(example),
         (DetailPart::Seasons, _) => msg::under_posters_sentence_seasons(example),
+        (DetailPart::Unwatched, _) => msg::under_posters_sentence_unwatched(example),
         (DetailPart::Genre, _) => msg::under_posters_sentence_genre(example),
         (DetailPart::VideoQuality, _) => msg::under_posters_sentence_video(example),
         (DetailPart::AgeRating, _) => msg::under_posters_sentence_age_rating(example),

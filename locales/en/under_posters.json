@@ -147,6 +147,10 @@
     "value": "Up to four details fit under a poster. Remove one to add the seasons.",
     "description": "Sentence beside a picker row that cannot be ticked because four details are already ticked (the row is disabled): say that four is the most and which part to remove first, ending with the part named in the accusative or object form. One full sentence per part so each language can decline the part name. Part: seasons."
   },
+  "under_posters.blocked_unwatched": {
+    "value": "Up to four details fit under a poster. Remove one to add the unwatched count.",
+    "description": "Sentence beside the Unwatched row of the TV show details picker when four details are already ticked: why it cannot be ticked, and what to do."
+  },
   "under_posters.blocked_genre": {
     "value": "Up to four details fit under a poster. Remove one to add the genre.",
     "description": "Sentence beside a picker row that cannot be ticked because four details are already ticked (the row is disabled): say that four is the most and which part to remove first, ending with the part named in the accusative or object form. One full sentence per part so each language can decline the part name. Part: genre."

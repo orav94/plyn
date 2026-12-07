@@ -13,7 +13,7 @@ use super::cards_harness::{row, tile, Harness};
 use super::page::WatchlistScreen;
 
 fn set(title: bool, details: UnderPostersLadder) {
-    TEST_UNDER_POSTERS.with(|c| c.set(Some(UnderPosters { title, details: details.movie_parts(), show_details: details.show_parts(), sort_value: false })));
+    TEST_UNDER_POSTERS.with(|c| c.set(Some(UnderPosters { title, details: details.movie_parts(), show_details: details.show_parts(), sort_value: false, count_badge: false })));
 }
 
 fn lines(state: TileState) -> (Option<String>, Option<String>) {

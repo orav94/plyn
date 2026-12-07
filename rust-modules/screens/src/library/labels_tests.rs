@@ -280,7 +280,7 @@ fn a_focused_poster_tile_always_fills_the_caption_rung_it_reserves() {
         poster.landscape = false;
         assert_eq!(title(&shelf_label(&poster, 0)), "", "the default setting wears no title");
         crate::registry::captions::TEST_UNDER_POSTERS.with(|cell| cell.set(Some(
-            plx_plex::plex::session::UnderPosters { title: true, details: plx_plex::plex::session::UnderPostersLadder::YearLength.movie_parts(), show_details: plx_plex::plex::session::UnderPostersLadder::YearLength.show_parts(), sort_value: false })));
+            plx_plex::plex::session::UnderPosters { title: true, details: plx_plex::plex::session::UnderPostersLadder::YearLength.movie_parts(), show_details: plx_plex::plex::session::UnderPostersLadder::YearLength.show_parts(), sort_value: false, count_badge: false })));
         let l = shelf_label(&poster, 0);
         crate::registry::captions::TEST_UNDER_POSTERS.with(|cell| cell.set(None));
         assert_eq!((title(&l).as_str(), caption(&l).as_str()), ("Violet", "S3 \u{b7} E4"));

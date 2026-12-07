@@ -15,7 +15,7 @@ fn parts(ps: &[DetailPart]) -> DetailParts {
 
 /// A value from plain parts (the sort value Off, so the pages draw the caption).
 fn up(title: bool, details: &[DetailPart], show_details: &[DetailPart]) -> UnderPosters {
-    UnderPosters { title, details: parts(details), show_details: parts(show_details), sort_value: false }
+    UnderPosters { title, details: parts(details), show_details: parts(show_details), sort_value: false, count_badge: false }
 }
 
 /// Every set of up to four of the parts a kind offers (what the picker can produce): 57 for a
@@ -37,7 +37,7 @@ fn every_value() -> Vec<UnderPosters> {
     let mut all = Vec::new();
     for title in [false, true] {
         for i in 0..movies.len().max(shows.len()) {
-            all.push(UnderPosters { title, details: movies[i % movies.len()], show_details: shows[i % shows.len()], sort_value: false });
+            all.push(UnderPosters { title, details: movies[i % movies.len()], show_details: shows[i % shows.len()], sort_value: false, count_badge: false });
         }
     }
     all
@@ -141,15 +141,15 @@ fn the_page_has_a_title_switch_two_details_rows_a_sort_value_switch_and_reset_wi
     let _guard = plx_base::testlock::serial();
     let _live = Live::set(UnderPosters::DEFAULT);
     let page = UnderPostersPage::new(EntryId(0));
-    let ids = [UpId::Title, UpId::MovieDetails, UpId::ShowDetails, UpId::SortValue, UpId::Reset];
+    let ids = [UpId::Title, UpId::MovieDetails, UpId::ShowDetails, UpId::SortValue, UpId::CountBadge, UpId::Reset];
     let keys: Vec<u32> = ids.iter().map(|id| id.key().0).collect();
     let mut unique = keys.clone();
     unique.sort_unstable();
     unique.dedup();
-    assert_eq!(unique.len(), 5, "each row has its own key");
+    assert_eq!(unique.len(), 6, "each row has its own key");
     assert!(keys.iter().all(|k| *k < crate::registry::BAND));
     let rows: Vec<usize> = keys.iter().map(|k| page.form.index_of_key(RowKey(*k)).expect("the row is in the form")).collect();
-    assert_eq!(rows, vec![0, 1, 2, 3, 4], "Title, Movie details, TV show details, Sort value, Reset in that order");
+    assert_eq!(rows, vec![0, 1, 2, 3, 4, 5], "Title, Movie details, TV show details, Sort value, Unwatched count badge, Reset in that order");
 }
 
 /// The left column's sentence for each row of the page, as the design words it.
@@ -287,6 +287,7 @@ fn the_show_picker_lists_five_parts_with_seasons_and_no_length_or_video_quality(
     assert_eq!(rows_of(&page), vec![
         ("Year".to_string(), Some("2019".to_string())),
         ("Seasons".to_string(), Some("6 seasons".to_string())),
+        ("Unwatched".to_string(), Some("3 unwatched".to_string())),
         ("Genre".to_string(), Some("Drama".to_string())),
         ("Age rating".to_string(), Some("TV-14".to_string())),
         ("Score".to_string(), Some("8.4".to_string())),
@@ -343,7 +344,7 @@ fn each_pickers_samples_are_worded_from_the_first_poster_of_its_own_kind() {
 #[test]
 fn ok_ticks_a_part_writes_once_keeps_the_rest_and_stays() {
     let _guard = plx_base::testlock::serial();
-    let start = UnderPosters { title: true, details: parts(&[P::Genre]), show_details: parts(&[P::AgeRating, P::Score]), sort_value: false };
+    let start = UnderPosters { title: true, details: parts(&[P::Genre]), show_details: parts(&[P::AgeRating, P::Score]), sort_value: false, count_badge: false };
     let _live = Live::set(start);
     let mut page = DetailsPage::new(EntryId(0), PosterKind::Movie);
     let effects = pick(&mut page, P::Length);
@@ -411,10 +412,10 @@ fn with_four_ticked_the_other_rows_are_disabled_by_the_shared_state_and_ok_does_
     let (asked, _reply) = write_request(pick(&mut page, P::Genre)).expect("an untick");
     assert_eq!(asked.details, parts(&[P::Year, P::Length, P::VideoQuality]));
     assert!(disabled_rows(&page).iter().all(|(_, d)| !d), "three ticked: every row is usable again");
-    // a show offers four of five: the same rule
+    // a show offers four of six: the same rule
     let _live = Live::set(UnderPosters { show_details: parts(&[P::Year, P::Seasons, P::Genre, P::AgeRating]), ..UnderPosters::DEFAULT });
     let shows = DetailsPage::new(EntryId(0), PosterKind::Show);
-    assert_eq!(disabled_rows(&shows).iter().filter(|(_, d)| *d).map(|(p, _)| *p).collect::<Vec<_>>(), vec![P::Score]);
+    assert_eq!(disabled_rows(&shows).iter().filter(|(_, d)| *d).map(|(p, _)| *p).collect::<Vec<_>>(), vec![P::Unwatched, P::Score]);
 }
 
 /// **The unfocused kind's whole column is the design's `dim` (0.45), the focused one (or both) 1**:
@@ -534,7 +535,7 @@ fn every_part_has_its_own_sentence_with_a_real_example_and_its_own_blocked_one()
 #[test]
 fn a_picker_opens_on_its_first_part_with_the_stored_ticks() {
     let _guard = plx_base::testlock::serial();
-    let _live = Live::set(UnderPosters { title: true, details: parts(&[P::AgeRating, P::Score]), show_details: parts(&[P::Genre]), sort_value: false });
+    let _live = Live::set(UnderPosters { title: true, details: parts(&[P::AgeRating, P::Score]), show_details: parts(&[P::Genre]), sort_value: false, count_badge: false });
     let movies = DetailsPage::new(EntryId(0), PosterKind::Movie);
     assert_eq!(checked(&movies), vec![P::AgeRating, P::Score]);
     assert_eq!(movies.state.sel, PartId(P::Year).key(), "a list of switches opens on its first row");
@@ -569,7 +570,7 @@ fn drawn_texts<S: Screen<InnerHost>>(page: &mut S) -> Vec<String> {
 fn a_pickers_picture_shows_both_kinds_and_words_the_ticks_of_its_own() {
     let _guard = plx_base::testlock::serial();
     let _en = language_on_this_thread_for_test(plx_os::i18n::Preference::En);
-    let _live = Live::set(UnderPosters { title: true, details: parts(&[P::Genre]), show_details: parts(&[P::Genre]), sort_value: true });
+    let _live = Live::set(UnderPosters { title: true, details: parts(&[P::Genre]), show_details: parts(&[P::Genre]), sort_value: true, count_badge: false });
     let mut movies = DetailsPage::new(EntryId(0), PosterKind::Movie);
     let texts = drawn_texts(&mut movies);
     for want in ["MOVIE", "TV SHOW", "Alpha", "Noir", "Sitcom", "Comedy"] {
@@ -589,7 +590,7 @@ fn a_pickers_picture_shows_both_kinds_and_words_the_ticks_of_its_own() {
 fn the_pages_picture_draws_a_tile_of_each_kind_from_the_library() {
     let _guard = plx_base::testlock::serial();
     let _en = language_on_this_thread_for_test(plx_os::i18n::Preference::En);
-    let _live = Live::set(UnderPosters { title: true, details: parts(&[P::Genre]), show_details: parts(&[P::Genre]), sort_value: true });
+    let _live = Live::set(UnderPosters { title: true, details: parts(&[P::Genre]), show_details: parts(&[P::Genre]), sort_value: true, count_badge: false });
     let mut page = UnderPostersPage::new(EntryId(0));
     for row in [UpId::Title, UpId::MovieDetails, UpId::ShowDetails, UpId::Reset] {
         page.state.sel = row.key();
@@ -622,7 +623,7 @@ fn reset_restores_the_default_and_is_inert_at_the_default() {
     let _guard = plx_base::testlock::serial();
     let reset_disabled = |page: &UnderPostersPage| page.form.table.sections.last().unwrap().rows[0].disabled;
     {
-        let _live = Live::set(UnderPosters { title: true, details: parts(&[P::Genre]), show_details: DetailParts::NONE, sort_value: false });
+        let _live = Live::set(UnderPosters { title: true, details: parts(&[P::Genre]), show_details: DetailParts::NONE, sort_value: false, count_badge: false });
         let mut page = UnderPostersPage::new(EntryId(0));
         assert!(!reset_disabled(&page), "a changed value can be reset");
         let (asked, _reply) = write_request(activate(&mut page, UpId::Reset)).expect("reset writes");
@@ -656,7 +657,7 @@ fn the_show_preview_supplies_examples_for_missing_facts() {
 fn the_policy_mapping_is_total_and_keeps_the_default() {
     assert_eq!(caption_policy_of(UnderPosters::DEFAULT), CaptionPolicy::DEFAULT);
     for v in every_value() {
-        assert_eq!(caption_policy_of(v), CaptionPolicy { title: v.title, details: v.details, show_details: v.show_details });
+        assert_eq!(caption_policy_of(v), CaptionPolicy { title: v.title, details: v.details, show_details: v.show_details, count_badge: v.count_badge });
     }
 }
 
@@ -765,7 +766,7 @@ fn the_root_page_reads_the_stored_setting_into_its_row() {
     let _guard = plx_base::testlock::serial();
     let _sess = seated_scratch_session("root-reads-under-posters");
     let _en = language_on_this_thread_for_test(plx_os::i18n::Preference::En);
-    let stored = UnderPosters { title: true, details: parts(&[P::Genre]), show_details: DetailParts::NONE, sort_value: false };
+    let stored = UnderPosters { title: true, details: parts(&[P::Genre]), show_details: DetailParts::NONE, sort_value: false, count_badge: false };
     let _live = Live::set(stored);
     let mut inputs = crate::registry::capture_fixture();
     inputs.preferences = Some(plx_plex::plex::session::ProfilePrefs { under_posters: Some(stored), ..Default::default() });
@@ -1167,6 +1168,57 @@ fn the_sort_value_switch_uses_the_existing_confirmed_profile_write_and_reset() {
     page.poll();
     let (reset, _) = write_request(activate(&mut page, UpId::Reset)).unwrap();
     assert_eq!(reset, UnderPosters::DEFAULT);
+}
+
+/// **The Unwatched count badge switch** is Off by default, asks the one write door for On and changes
+/// nothing else, keeps Off when the save is refused, states its own sentence, dims the movie column (a
+/// movie never wears it), and Reset turns it Off with the rest.
+#[test]
+fn the_count_badge_switch_writes_through_the_door_and_reset_turns_it_off() {
+    let _guard = plx_base::testlock::serial();
+    let _en = language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+    let _live = Live::set(UnderPosters::DEFAULT);
+    let mut page = UnderPostersPage::new(EntryId(0));
+    assert!(!page.state.value.count_badge, "Off by default");
+    let (asked, reply) = write_request(activate(&mut page, UpId::CountBadge)).unwrap();
+    assert!(asked.count_badge, "the default is Off, so OK on the row asks for On");
+    assert_eq!(UnderPosters { count_badge: false, ..asked }, UnderPosters::DEFAULT, "nothing else changes");
+    reply.send(false).unwrap(); page.poll();
+    assert_eq!(page.state.value, UnderPosters::DEFAULT, "a refused save must not turn it on");
+    plx_media::route::restore_under_posters(asked);
+    page.poll();
+    assert!(page.state.value.count_badge, "the stored value reads back On");
+    assert_eq!(caption_policy_of(page.state.value).count_badge, true, "the policy every poster shelf and grid reads carries it");
+    assert_eq!(sentence_for(Some(&UpId::CountBadge)), "Shows on TV show and season posters how many episodes are left to watch.");
+    assert_eq!(dimmed_columns_for(Some(&UpId::CountBadge)), [true, false], "the movie column is dimmed");
+    let (reset, _) = write_request(activate(&mut page, UpId::Reset)).unwrap();
+    assert_eq!(reset, UnderPosters::DEFAULT);
+    assert!(!reset.count_badge);
+}
+
+/// With the badge On the picture's TV show tile wears it (its poster's own count, else the sample's),
+/// and the movie tile never does; Off, neither does.
+#[test]
+fn the_picture_shows_the_badge_on_the_show_tile_only_while_it_is_on() {
+    use plx_data::pms::KIND_SHOW;
+    let _guard = plx_base::testlock::serial();
+    let _en = language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+    let drawn = |value: UnderPosters, posters: &[&PmsMovie]| -> Vec<String> {
+        let picture = RootPicture { value, posters, sorted: false, opacity: [1.0, 1.0] };
+        plx_ui::draw_census::capture_text(|| {
+            plx_gfx::gfx::without_frame_clear(|| plx_ui::follow_copy::PictureSlot::draw(&picture, plx_ui::Painter::recording(), RouteLayout::screen().picture_slot(), &ShippedMeasure));
+        }).into_iter().map(|(t, _)| t).collect()
+    };
+    let off = up(false, &[], &[]);
+    let on = UnderPosters { count_badge: true, ..off };
+    let movie = PmsMovie { leaf_count: Some(9), viewed_leaf_count: Some(0), ..poster("A", 1999, "Noir") };
+    let tv = PmsMovie { kind: KIND_SHOW, leaf_count: Some(24), viewed_leaf_count: Some(11), ..poster("B", 2004, "Noir") };
+    let numerals = |texts: Vec<String>| texts.into_iter().filter(|t| t.chars().all(|c| c.is_ascii_digit())).collect::<Vec<_>>();
+    assert!(numerals(drawn(off, &[&movie, &tv])).is_empty(), "Off: no badge");
+    assert_eq!(numerals(drawn(on, &[&movie, &tv])), ["13"], "the show's own count, never the movie's");
+    let finished = PmsMovie { viewed_leaf_count: Some(24), watched: true, ..tv.clone() };
+    assert_eq!(numerals(drawn(on, &[&movie, &finished])), ["3"], "a finished show shows the sample's count");
+    assert_eq!(numerals(drawn(on, &[])), ["3"], "no show at all: the sample's");
 }
 
 /// With the Sort value row focused the picture words each tile's own year (a library grid sorted by
