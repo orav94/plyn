@@ -2595,14 +2595,14 @@ impl HomeScreen {
         if let Some((out_x, in_x)) = self.slide_offsets() {
             if let Some(old) = self.outgoing_hero(view) {
                 let po = p.translate(out_x, 0.0);
-                hero_content(old.item, po, out_x, measure);
+                hero_content(old.item, self.spoilers, po, out_x, measure);
                 self.draw_hero_actions(old.item, env, po, out_x, false, page_alpha, focus, measure, press_scale);
             }
             let pi = p.translate(in_x, 0.0);
-            hero_content(hero.item, pi, in_x, measure);
+            hero_content(hero.item, self.spoilers, pi, in_x, measure);
             self.draw_hero_actions(hero.item, env, pi, in_x, true, page_alpha, focus, measure, press_scale);
         } else {
-            hero_content(hero.item, p, 0.0, measure);
+            hero_content(hero.item, self.spoilers, p, 0.0, measure);
             self.draw_hero_actions(hero.item, env, p, 0.0, true, page_alpha, focus, measure, press_scale);
         }
         self.draw_pagers(view, hero.item, env, p, measure);
@@ -4614,7 +4614,7 @@ fn hero_action(hero: &PmsMovie) -> (std::borrow::Cow<'static, std::ffi::CStr>, O
     (Cow::Borrowed(plx_appkit::hero_layout::play_label(resumes)), None)
 }
 
-fn hero_line(hero: &PmsMovie) -> Option<HeroLine<'_>> {
+fn hero_line(hero: &PmsMovie, guard: plx_ui::spoiler::Guard) -> Option<HeroLine<'_>> {
     use plx_data::pms::{KIND_EPISODE, KIND_MOVIE, KIND_SHOW};
     use plx_os::i18n::msg;
     use plx_ui::fmt;
@@ -4661,12 +4661,15 @@ fn hero_line(hero: &PmsMovie) -> Option<HeroLine<'_>> {
             return Some(HeroLine::Metadata { identity, date, length, genres, quality, range, rating });
         }
     }
-    Some(first_sentence(&hero.summary)).filter(|s| !s.is_empty()).map(HeroLine::Premise)
+    // The premise of an unwatched episode is held back like its synopsis everywhere else (Hide spoilers).
+    let facts = tile_facts::of(hero);
+    let summary = guard.summary(facts.kind, plx_ui::widgets::poster_mark(&facts), &hero.summary);
+    Some(first_sentence(summary)).filter(|s| !s.is_empty()).map(HeroLine::Premise)
 }
 
 /// **Home's hero text** (owner's board CW-13 v2): the title (clearLogo, or its typed fallback) and ONE
 /// metadata block beneath it. The identity band is one line in reading ink. A premise can wrap.
-fn hero_content(hero: &PmsMovie, p: Painter, dx: f32, measure: &dyn Measure) {
+fn hero_content(hero: &PmsMovie, guard: plx_ui::spoiler::Guard, p: Painter, dx: f32, measure: &dyn Measure) {
     if !on_axis(
         MARGIN_X + dx,
         HERO_COL_W,
@@ -4675,7 +4678,7 @@ fn hero_content(hero: &PmsMovie, p: Painter, dx: f32, measure: &dyn Measure) {
     ) {
         return;
     }
-    let (stack, line) = hero_ladder(hero);
+    let (stack, line) = hero_ladder(hero, guard);
     HeroLogo::new(hero.sid.raw(), hero_logo_source(hero), hero_title(hero), LogoRung::Hero)
         .draw(p, hero_title_band(&stack), measure);
     let Some(block) = stack.block else { return };
@@ -4700,8 +4703,8 @@ fn hero_title(hero: &PmsMovie) -> &str {
 /// block's height is decided, which [`hero_content`] draws on. A label
 /// is one [`HOME_LABEL_H`]; a premise is as tall as its lines (one or two), so a one-line premise
 /// brings the title down a line.
-fn hero_ladder(hero: &PmsMovie) -> (plx_ui::landing_hero::HomeStack, Option<HeroLine<'_>>) {
-    let line = hero_line(hero);
+fn hero_ladder(hero: &PmsMovie, guard: plx_ui::spoiler::Guard) -> (plx_ui::landing_hero::HomeStack, Option<HeroLine<'_>>) {
+    let line = hero_line(hero, guard);
     let block_h = match &line {
         Some(HeroLine::Metadata { .. }) => Some(HOME_LABEL_H),
         Some(HeroLine::Premise(premise)) => Some(home_synopsis(premise).measure_h(theme::hero::HOME_SYNOPSIS_W)),
