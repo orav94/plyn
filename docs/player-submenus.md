@@ -29,6 +29,18 @@ because the overlay's state shape changed on purpose.
   server lists the new stream the panel selects it and closes (`docs/pms-api.md` §8). A result
   the playing item already carries as a sidecar (same release name and language) reads "Added"
   and OK is inert, since adding it again would list one subtitle twice.
+- **Timing capsule:** LEFT/RIGHT move the subtitles 100 ms earlier or later (500 ms once a hold has
+  repeated a while), DOWN resets to the file's own timing, OK or BACK closes. Every subtitle the app
+  draws can be delayed by up to 60 s. How far it can be moved EARLIER depends on where its lines come
+  from, because an earlier line has to have been read already (`player::offset_range_for`, the one rule
+  the capsule and the player's clamp share): a separate subtitle file is read whole, so 60 s; an embedded
+  track the app reads beside a remux (the side reader) about 9 s; an embedded track on a direct play
+  what the demuxer reads ahead of the picture, which depends on the file's bitrate (about 5.8 s for a
+  typical 2 to 8 Mbit/s episode, 3.1 s at 20 Mbit/s, 2.1 s at 40 Mbit/s); and not at all on the
+  Experimental (URI) engine, whose player hands each line over only when it is due. At the limit the
+  capsule shakes. The correction is remembered for the item (and, under Settings > Audio & subtitles >
+  Subtitle timing > Whole show, offered to the show's other episodes); a carried or remembered value is
+  held to the limit of the subtitle that lands.
 - **Keys:** UP/DOWN move; OK or RIGHT on a Nav row pushes; on a sub-page LEFT/BACK pops and focus
   returns to the opener by semantic id; on the root LEFT/RIGHT switch tabs as before (RIGHT on a
   Nav row pushes instead); BACK on the root dismisses; clicking the "< TITLE" band pops. A track

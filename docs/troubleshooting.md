@@ -222,6 +222,23 @@ Through** instead of **PCM**, then start the title again. With PCM the TV decode
 itself and sends PCM over (e)ARC; that path is LG's, and the app cannot change it. The report this
 comes from is [issue #1351](https://github.com/plyn-tv/plyn/issues/1351).
 
+## Subtitles can't be moved earlier far enough, or arrive late after moving them earlier
+
+The Timing control moves a subtitle earlier only as far as its lines have been read ahead of the
+picture. A separate subtitle file (`.srt` beside the video, or one downloaded through Plex's subtitle
+search) is read whole and goes 60 s either way. A subtitle inside the video file is read together with
+the picture, so how far it goes depends on the file's bitrate: about 5.8 s for a typical episode, about
+2 s for a 40 Mbit/s remux, 9 s when the server remuxes the film and the app reads the subtitle beside it,
+and not at all on the Experimental playback engine. These limits come from a model of how far the player
+reads ahead (`player::demuxer_lead_ms`); on a busy scene the player may read less, and then a line moved
+earlier appears as soon as it is read, a moment late, instead of disappearing.
+
+If you need more than the limit, use a separate subtitle file for that video (Plex Web's subtitle search,
+or extract the embedded track to an `.srt` next to the file). If lines arrive late or flicker after you
+moved them earlier, report it with the video's bitrate, the subtitle type (text or picture), the offset
+you chose and the event log (see "Collecting logs"); the log line `subtitles: timing ... held to ...`
+says when the app narrowed an offset to the limit.
+
 ## Other playback failures
 
 Try the current release first, then photograph the failure screen and [collect the

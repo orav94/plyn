@@ -2530,10 +2530,12 @@ pub fn subtitle_tone() -> plx_plex::plex::session::SubtitleTone {
 /// The viewer's subtitle timing offset in MILLISECONDS — positive draws every client-rendered cue
 /// later, negative earlier. **It belongs to ONE playback of ONE subtitle track**, unlike
 /// [`SUBTITLE_TONE`]: a timing error is a property of a track against a media file, so the next
-/// film, or another track of this one, must never inherit it. It is remembered per item (never per
-/// track) by [`persist_subtitle_offset`], through the memory door, and recalled at that item's next
-/// play; [`reset_subtitle`]
-/// (a new item) and `route::commit_subtitle_selection` (a different track) put it back to 0. A
+/// film, or another track of this one, must never inherit it. It is remembered per item (with a
+/// description of the track it was tuned against) by `route::persist_subtitle_offset`, through the
+/// memory door, and recalled at that item's next play; [`reset_subtitle`]
+/// (a new item) and `route::commit_subtitle_selection` (a different track) put it back to 0, or,
+/// under the profile's Whole show scope, to the correction another episode of the show was tuned
+/// with for a matching track (`route::inherited_subtitle_offset`). A
 /// retry of the same item with the same subtitle carries it ([`restore_subtitle_offset`]).
 /// `AtomicI32` rather than `I64`: the range fits trivially, and the 32-bit target gets a plain
 /// word load on the per-frame lookups.
