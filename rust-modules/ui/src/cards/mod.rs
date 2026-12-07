@@ -612,6 +612,21 @@ pub(crate) fn press_scale<H: Host>(pop: f32, i: usize, pressed: Option<usize>, c
 /// painted at, with the press dip taken back out for the pressed card. A held OK dips the card
 /// from its pop to about 1.0 (`press_scale`), and a mark that opens with the pop (the still
 /// footer's cue slot) must not close under the thumb at the moment of the press.
+/// **A poster's unwatched count badge, where the section's caption policy turns it on**
+/// ([`CaptionPolicy::count_badge`](crate::caption_policy::CaptionPolicy::count_badge), the Under posters
+/// switch): drawn over the tile `card_row::draw_tile*` has just painted from the same `art`, and under the
+/// source's overlay. Every place a shelf or a grid paints a card's tile asks this (its resting and
+/// focused draw, a landing's ghosts and leaving copies), so the badge rides every move the tile makes.
+/// A section with no policy (a still row, a headshot row, the Episodes listing) never wears it, and
+/// what the badge says is the tile's own ([`crate::widgets::unwatched_badge`]).
+pub(crate) fn count_badge(
+    p: Painter, art: &Art<'_>, policy: Option<crate::caption_policy::CaptionPolicy>, rect: Rect, radius: f32, measure: &dyn Measure,
+) {
+    if policy.is_some_and(|c| c.count_badge) {
+        crate::widgets::unwatched_badge(p, art, rect, radius, measure);
+    }
+}
+
 pub(crate) fn pop_progress<H: Host, S: CardSource<H>>(
     s: f32, i: usize, entry: EntryId, src: &S, cx: &Cx<'_, H>, focus_scale: f32,
 ) -> f32 {

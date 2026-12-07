@@ -1555,6 +1555,25 @@ pub fn versions_mark(
     if count < VERSIONS_MARK_MIN {
         return false;
     }
+    corner_count(p, card, rad, unit_w, Some(crate::icons::Icon::Collection), &count.to_string(), measure);
+    true
+}
+
+/// **A count in a tile's TOP-LEFT corner**: the watched tick's object mirrored (the same veil texture
+/// flipped to the left corner, the same inset, glyph box and soft shadow, [`tick_box`]), an optional
+/// glyph and `text` as a numeral in the caption face, all in [`theme::TILE_MARK_INK`]. The one object
+/// [`versions_mark`] (a still's files) and [`unwatched_badge`] (a poster's episodes left) both draw,
+/// so every corner count shares one veil, one inset, one size and one shadow. `unit_w` is the width
+/// the ratios are taken on (see [`versions_mark`]).
+fn corner_count(
+    p: Painter,
+    card: Rect,
+    rad: f32,
+    unit_w: f32,
+    icon: Option<crate::icons::Icon>,
+    text: &str,
+    measure: &dyn plx_machine::machine::Measure,
+) {
     let v = unit_w * VEIL_RATIO;
     // The tick's veil mirrored, its peak at the TOP-LEFT corner. A recording painter submits
     // nothing, so it must not upload the texture either (no GL context).
@@ -1568,16 +1587,59 @@ pub fn versions_mark(
     let (d, ins) = tick_box(unit_w);
     let glyph = Rect::new(card.x + ins, card.y + ins, d, d);
     let sz = theme::size::CAPTION;
-    let text = count.to_string();
-    let (run, w) = measure.fit_line_measured(&text, v, sz, false);
+    let (run, w) = measure.fit_line_measured(text, v, sz, false);
     let gap = theme::space::XS * 0.5;
+    let numeral_x = if icon.is_some() { glyph.x + d + gap } else { glyph.x };
     // One shadow under glyph and numeral together, the tick's own (`corner_mark`).
-    let pill = Rect::new(glyph.x, glyph.y, d + gap + w, d);
+    let pill = Rect::new(glyph.x, glyph.y, numeral_x - glyph.x + w, d);
     p.shadow(pill, d * 0.5, d * TICK_SHADOW_BLUR, d * TICK_SHADOW_DY, theme::TILE_MARK_SHADOW);
-    crate::icons::draw(p, crate::icons::Icon::Collection, glyph, theme::TILE_MARK_INK);
+    if let Some(icon) = icon {
+        crate::icons::draw(p, icon, glyph, theme::TILE_MARK_INK);
+    }
     let (cap_t, cap_b) = plx_gfx::text::text_cap_band(sz, 0);
     let y = glyph.y + d * 0.5 - (cap_t + cap_b) * 0.5;
-    p.text(run.as_ptr(), glyph.x + d + gap, y, sz, theme::TILE_MARK_INK, 0, 0);
+    p.text(run.as_ptr(), numeral_x, y, sz, theme::TILE_MARK_INK, 0, 0);
+}
+
+/// The largest count [`unwatched_badge`] spells in digits; a larger one reads "99+".
+pub const BADGE_DIGITS_CEILING: u32 = 99;
+
+/// **How many episodes a poster's unwatched count badge says**, or `None` for a tile that wears none:
+/// only a TV show or a season (never a movie, an episode, a collection, a person or a channel), never
+/// one that wears the watched tick ([`poster_mark`]: the tick and the count are never on one tile), and
+/// only while the server's counts leave episodes to watch
+/// ([`plx_base::detail_parts::unwatched_leaves`], the details line's Unwatched part's rule too). A
+/// show nobody has started counts every episode: a newly added season is what the badge is for.
+pub fn unwatched_badge_count(m: &TileFacts<'_>) -> Option<u32> {
+    if !matches!(m.kind, TileKind::Show | TileKind::Season) || poster_mark(m) == PosterMark::Watched {
+        return None;
+    }
+    plx_base::detail_parts::unwatched_leaves(m.leaf_count, m.viewed_leaf_count)
+}
+
+/// The badge's words for `n`: the numeral, or "99+" past [`BADGE_DIGITS_CEILING`].
+pub fn badge_text(n: u32) -> String {
+    if n > BADGE_DIGITS_CEILING { format!("{BADGE_DIGITS_CEILING}+") } else { n.to_string() }
+}
+
+/// **The unwatched count badge** (Settings > Under posters > Unwatched count badge, opt-in): a show's
+/// or a season's poster with episodes left to watch says how many in its TOP-LEFT corner, the
+/// [`corner_count`] object with no glyph. Not amber: amber is "you have watched this" (`card`'s
+/// state language), and this is a count, in the corner marks' own ink. Top-left because nothing else
+/// a poster wears is there (the tick and the Watchlist's marks are top-right, a collection member's
+/// address label and the resume bar at the bottom, the caption's chips under the tile).
+///
+/// `art` is the tile's own art: only an [`Art::Poster`] carrying its row can wear it
+/// ([`unwatched_badge_count`]). `card` is the rect actually drawn (scaled while popped) and `rad` its
+/// corner radius; the mark's ratios are taken on `card`'s width, so it rides the pop like the tick.
+/// The caller decides whether the setting is on (`crate::cards`, from its [`CaptionPolicy`]). Returns
+/// whether it drew.
+///
+/// [`CaptionPolicy`]: crate::caption_policy::CaptionPolicy
+pub fn unwatched_badge(p: Painter, art: &Art<'_>, card: Rect, rad: f32, measure: &dyn plx_machine::machine::Measure) -> bool {
+    let Art::Poster(Some(m)) = art else { return false };
+    let Some(n) = unwatched_badge_count(m) else { return false };
+    corner_count(p, card, rad, card.w, None, &badge_text(n), measure);
     true
 }
 

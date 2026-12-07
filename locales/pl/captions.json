@@ -4,5 +4,11 @@
     "few": "{count} nowe odcinki",
     "many": "{count} nowych odcinków",
     "other": "{count} nowego odcinka"
+  },
+  "captions.unwatched": {
+    "one": "{count} nieobejrzany",
+    "few": "{count} nieobejrzane",
+    "many": "{count} nieobejrzanych",
+    "other": "{count} nieobejrzanego"
   }
 }

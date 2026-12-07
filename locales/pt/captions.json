@@ -3,5 +3,10 @@
     "one": "{count} novo episódio",
     "many": "{count} de novos episódios",
     "other": "{count} novos episódios"
+  },
+  "captions.unwatched": {
+    "one": "{count} por ver",
+    "many": "{count} por ver",
+    "other": "{count} por ver"
   }
 }

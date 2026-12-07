@@ -1,8 +1,11 @@
 //! **Under posters** — what a focused poster's caption band shows and how tall that band is.
 //!
 //! Settings > Libraries > Under posters: a Title switch (default Off) and, per kind of title, a SET
-//! of detail parts ([`DetailParts`]: year, length, seasons, genre, video quality, age rating, score;
-//! at most four, shown in a fixed order and joined with " · "). Only the FOCUSED row opens its band: 80 px for one line, 112 px for two,
+//! of detail parts ([`DetailParts`]: year, length, seasons, unwatched, genre, video quality, age rating,
+//! score; at most four, shown in a fixed order and joined with " · "). The page's Unwatched count badge
+//! switch rides the same policy ([`CaptionPolicy::count_badge`]) because it reaches exactly the same
+//! tiles: every poster on a shelf or grid that was handed a policy, and nothing else
+//! (`crate::widgets::unwatched_badge`, drawn by `crate::cards::Shelf` / `crate::cards::Grid`). Only the FOCUSED row opens its band: 80 px for one line, 112 px for two,
 //! nothing when the policy shows nothing; non-focused rows keep their 40 px spacing. (Recommended's Continue Watching
 //! poster deck is one shelf handed a different policy: its progress line is always shown, so under Nothing
 //! it is handed `registry::captions::deck_policy` and keeps its one line; the Watchlist is the other:
@@ -60,6 +63,10 @@ pub struct CaptionPolicy {
     /// The parts of the details line under a TV show ([`CaptionFacts::is_show`]): a show has seasons
     /// and no length or video quality.
     pub show_details: DetailParts,
+    /// A TV show's or a season's POSTER with episodes left to watch wears their count in its corner
+    /// (`crate::widgets::unwatched_badge`). Not a caption line: it sizes no band ([`band_h`]). Off by
+    /// default and in every policy built from parts alone ([`Self::same`]).
+    pub count_badge: bool,
 }
 
 impl Default for CaptionPolicy {
@@ -70,11 +77,11 @@ impl Default for CaptionPolicy {
 
 impl CaptionPolicy {
     pub const DEFAULT: CaptionPolicy =
-        CaptionPolicy { title: false, details: DetailParts::MOVIE_DEFAULT, show_details: DetailParts::SHOW_DEFAULT };
+        CaptionPolicy { title: false, details: DetailParts::MOVIE_DEFAULT, show_details: DetailParts::SHOW_DEFAULT, count_badge: false };
 
-    /// The same parts under every kind of tile.
+    /// The same parts under every kind of tile, with no count badge.
     pub const fn same(title: bool, details: DetailParts) -> CaptionPolicy {
-        CaptionPolicy { title, details, show_details: details }
+        CaptionPolicy { title, details, show_details: details, count_badge: false }
     }
 
     /// The parts a tile is worded by: the show set for a TV show, the movie set for the rest.
@@ -87,7 +94,7 @@ impl CaptionPolicy {
     /// not for the other kind's line ([`Self::max_lines`] holds the room for either kind, which only a
     /// mixed shelf needs).
     pub fn only(&self, is_show: bool) -> CaptionPolicy {
-        CaptionPolicy::same(self.title, self.details_for(is_show))
+        CaptionPolicy { count_badge: self.count_badge, ..CaptionPolicy::same(self.title, self.details_for(is_show)) }
     }
 
     /// How many lines this policy can show at most (a tile with no name, or no fact and no identity,
@@ -191,10 +198,10 @@ pub fn caption_lines(policy: &CaptionPolicy, facts: &CaptionFacts, locale: &Loca
     // What matters more than the year, length and seasons (a season's own title, an episode's
     // address, a show's new episodes, a started movie's time left) stands in for the line when the
     // viewer ticked any of those three parts; a line of genre, video, age rating or score alone has
-    // no such stand-in.
-    let status = [DetailPart::Year, DetailPart::Length, DetailPart::Seasons]
-        .iter()
-        .any(|p| parts.contains(*p))
+    // no such stand-in. A SHOW whose set ticks Unwatched has none either: its "N new episodes" says the
+    // count the ticked part already says, so the line is the parts, and says the count once.
+    let counted = facts.is_show && parts.contains(DetailPart::Unwatched);
+    let status = (!counted && [DetailPart::Year, DetailPart::Length, DetailPart::Seasons].iter().any(|p| parts.contains(*p)))
         .then(|| status_line(facts, locale))
         .flatten();
     let picked = status.or_else(|| join(parts.iter().filter_map(|part| part_value(part, facts, locale)).collect()));
@@ -206,8 +213,9 @@ pub fn caption_lines(policy: &CaptionPolicy, facts: &CaptionFacts, locale: &Loca
 }
 
 /// **One part's value for `facts`**, as the line says it: the year, the length ("1h 52m"), the season
-/// count ("6 seasons"), the first genre, the video quality ("4K · HDR"), the age rating, the audience
-/// score ("8.1"). `None` when the tile has no such fact. The Under posters picker words each row's
+/// count ("6 seasons"), the episodes not watched yet ("3 unwatched", none when every one is: the rule
+/// is [`plx_base::detail_parts::unwatched_leaves`], the badge's too), the first genre, the video quality
+/// ("4K · HDR"), the age rating, the audience score ("8.1"). `None` when the tile has no such fact. The Under posters picker words each row's
 /// sample through this, so a row and the line it ticks can never word a fact differently.
 pub fn part_value(part: DetailPart, facts: &CaptionFacts, locale: &LocaleContext) -> Option<String> {
     use plx_os::i18n::msg;
@@ -216,6 +224,8 @@ pub fn part_value(part: DetailPart, facts: &CaptionFacts, locale: &LocaleContext
         DetailPart::Length => facts.duration_min.filter(|m| *m > 0).map(|d| crate::fmt::duration_minutes_in(locale, i64::from(d))),
         DetailPart::Seasons => facts.season_count.or(facts.child_count).filter(|n| *n > 0)
             .map(|n| msg::browse_detail_seasons_in(locale, i64::from(n))),
+        DetailPart::Unwatched => plx_base::detail_parts::unwatched_leaves(facts.leaf_count, facts.viewed_leaf_count)
+            .map(|n| msg::captions_unwatched_in(locale, i64::from(n))),
         DetailPart::Genre => facts.genre.clone().filter(|g| !g.is_empty()),
         DetailPart::VideoQuality => join(
             facts.video_resolution.as_deref().and_then(resolution_mark).into_iter()
@@ -364,7 +374,7 @@ mod tests {
     /// for either.
     #[test]
     fn a_single_kind_surface_is_sized_by_its_own_line_and_a_mixed_one_by_either() {
-        let movies_nothing = CaptionPolicy { title: false, details: DetailParts::NONE, show_details: DetailParts::SHOW_DEFAULT };
+        let movies_nothing = CaptionPolicy { title: false, details: DetailParts::NONE, show_details: DetailParts::SHOW_DEFAULT, count_badge: false };
         assert_eq!(band_h(&movies_nothing), BAND_ONE_LINE, "a mixed shelf holds the room for the show line");
         assert_eq!(band_h(&movies_nothing.only(false)), BAND_NONE, "a Movies grid with Movie details Nothing opens nothing");
         assert_eq!(band_h(&movies_nothing.only(true)), BAND_ONE_LINE, "a Shows grid still has its line");

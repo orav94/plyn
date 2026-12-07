@@ -6234,3 +6234,6 @@ fn heading_visible_culls_outside_cull_rect_and_keeps_recording_and_discovering()
         assert!(super::heading_visible(Painter::root(), 200.0));
     });
 }
+
+#[path = "count_badge_tests.rs"]
+mod count_badge_tests;
