@@ -560,6 +560,51 @@ fn tier1_the_real_profile_prefs_shape_rides_through_the_previous_build() {
     assert_eq!(back.prefs.profile_prefs, original.prefs.profile_prefs);
 }
 
+/// **The real shape of a movie's remembered tracks (WP6) rides through the previous build.** The list
+/// this build writes (`movie_track_memory`, a record per profile and stamp, each entry a movie's
+/// `rating_key` and its two halves), through the os layer's codec and the PREVIOUS build's frozen
+/// parse: credentials and today's keys intact, the key opaque and rewritten byte for byte, and this
+/// build reads back exactly what it wrote.
+#[test]
+fn tier1_the_real_movie_track_memory_shape_rides_through_the_previous_build() {
+    use super::prefs::{AudioMemo, MovieTrackMemoryEntry, ProfileMemory, SubtitleMemo};
+    let mut original = rich();
+    let audio = AudioMemo { lang: "jpn".into(), codec: "eac3".into(), channels: 6, ..Default::default() };
+    let entry = MovieTrackMemoryEntry::new(MACHINE, "77", Some(audio), Some(SubtitleMemo::Off));
+    let key = (MACHINE.to_string(), "77".to_string());
+    assert!(original.prefs.movie_track_memory.upsert_with("u-7", STAMP, &key, |_| Some(entry.clone())));
+    let (public, auth) = split_canonical(&original).unwrap();
+    let real = public.preferences["movie_track_memory"].clone();
+    assert_eq!(real, serde_json::json!([{"user": "u-7", "account": STAMP, "items": [{
+        "machine_id": MACHINE, "rating_key": "77",
+        "audio": {"lang": "jpn", "tag": "", "commentary": false, "ad": false, "codec": "eac3", "channels": 6, "title": ""},
+        "subtitle": {"mode": "off"}}]}]));
+
+    let bytes = canonical_state(&public, public.preferences.clone()).encode().expect("encode validates");
+    let decoded = state::CanonicalState::decode(&bytes, state::Flavor::Stable).expect("decode validates");
+    assert_eq!(decoded.public.preferences, public.preferences, "the codec keeps it byte for byte");
+
+    // The previous build.
+    let baseline = todays_keys(&v0::CanonicalSessionPreferences::parse(&split_canonical(&rich()).unwrap().0.preferences));
+    let old = v0::CanonicalSessionPreferences::parse(&decoded.public.preferences);
+    assert_eq!(todays_keys(&old), baseline, "today's keys parse as before");
+    assert_eq!(old.extensions.keys().collect::<Vec<_>>(), ["movie_track_memory"], "exactly the new key is opaque");
+    assert_eq!(serde_json::to_value(&old).unwrap()["movie_track_memory"], real, "its own rewrite keeps the value");
+
+    // This build.
+    let joined = join_canonical(&decoded.public, &auth).expect("the credentials still open");
+    assert_credentials_intact(&joined, &original, "movie track memory");
+    assert_eq!(joined.prefs.movie_track_memory, original.prefs.movie_track_memory);
+
+    // The legacy file: the previous build's frozen `Session` carries it opaque and keeps the credentials.
+    let file = serde_json::to_value(&original).unwrap();
+    let old: v0::Session = serde_json::from_value(file.clone()).expect("the previous build still reads the file");
+    assert_eq!(old.extensions.0.get("movie_track_memory"), Some(&real));
+    assert_eq!(old.account_token, original.account_token);
+    let back: Session = serde_json::from_value(file).unwrap();
+    assert_eq!(back.prefs.movie_track_memory, original.prefs.movie_track_memory);
+}
+
 /// **Negative control.** The two structural traps the tier-1 rule forbids both FAIL `decode`: an
 /// extra field in `public` (a new `PublicPayload` slot) and an extra top-level field of the
 /// state. A new build must therefore carry new data inside `public.preferences`, never beside it.

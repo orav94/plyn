@@ -1,5 +1,7 @@
 //! **Per-show track memory — the data layer.** What a profile picked for a show's audio and
-//! subtitles, remembered so the next episode can start on the same pick. This file is only the
+//! subtitles, remembered so the next episode can start on the same pick; and, in a list of its own
+//! with the same halves and bounds ([`MovieTrackMemoryEntry`], `Preferences::movie_track_memory`),
+//! what it picked for a movie, so the next play of that movie starts on it. This file is only the
 //! DATA: the row, the entry, the bounds and the budget. Read at resolve time by `route::recall_all`
 //! and `route/track_memory.rs`, and written by the track menu's explicit pick on an episode
 //! (`route::commit_audio_pick` / `commit_subtitle_pick`, through `route::remember`), so the key is
@@ -290,6 +292,137 @@ impl MemoryEntry for TrackMemoryEntry {
     fn slot_mut(session: &mut Session) -> &mut Vec<ProfileList<Self>> {
         &mut session.prefs.track_memory
     }
+}
+
+/// **One movie's remembered picks for one profile**, keyed by `(machine_id, rating_key)`: the same
+/// two halves as a show's [`TrackMemoryEntry`], with the same bounds and the same matching (by
+/// descriptor, so a pick made on one version of the movie is found in another), kept in a list of
+/// its own (`Preferences::movie_track_memory`) so that movies, which a household tunes one by one,
+/// never evict the memory of a show it is still watching, nor the other way round.
+///
+/// Read and normalised exactly as a show's entry is (through [`MovieTrackMemoryEntryWire`] and
+/// [`normalized`](Self::normalized), and an entry that [`is_blank`](Self::is_blank) is refused, so
+/// `de_soft_vec` drops it). The wire shape is a show entry's with `rating_key` for `show_rk`:
+///
+/// ```json
+/// { "machine_id": "…", "rating_key": "…", "audio": { … }, "subtitle": { "mode": "off" } }
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "MovieTrackMemoryEntryWire")]
+pub struct MovieTrackMemoryEntry {
+    pub machine_id: String,
+    /// The movie's own `ratingKey` (every version of it shares the one key).
+    pub rating_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio: Option<AudioMemo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<SubtitleMemo>,
+}
+
+/// The tolerant read shape of a [`MovieTrackMemoryEntry`], as [`TrackMemoryEntryWire`] is a show's.
+#[derive(Deserialize)]
+struct MovieTrackMemoryEntryWire {
+    machine_id: String,
+    rating_key: String,
+    #[serde(default, deserialize_with = "super::de_soft_opt")]
+    audio: Option<AudioMemo>,
+    #[serde(default, deserialize_with = "super::de_soft_opt")]
+    subtitle: Option<SubtitleMemo>,
+}
+
+impl TryFrom<MovieTrackMemoryEntryWire> for MovieTrackMemoryEntry {
+    type Error = &'static str;
+    fn try_from(wire: MovieTrackMemoryEntryWire) -> Result<Self, Self::Error> {
+        let entry = MovieTrackMemoryEntry {
+            machine_id: wire.machine_id,
+            rating_key: wire.rating_key,
+            audio: wire.audio,
+            subtitle: wire.subtitle,
+        }
+        .normalized();
+        if entry.is_blank() {
+            Err("a movie track-memory entry needs a server, a movie and at least one remembered pick")
+        } else {
+            Ok(entry)
+        }
+    }
+}
+
+impl MovieTrackMemoryEntry {
+    /// An entry as the list may hold it: every string within its bound.
+    pub fn new(machine_id: &str, rating_key: &str, audio: Option<AudioMemo>, subtitle: Option<SubtitleMemo>) -> Self {
+        MovieTrackMemoryEntry { machine_id: machine_id.to_string(), rating_key: rating_key.to_string(), audio, subtitle }
+            .normalized()
+    }
+
+    /// The largest entry the list can hold, the `n`th of its profile: a show's
+    /// [`TrackMemoryEntry::worst_case`] under a movie's key. Sixty-four of them for one profile fit
+    /// the household budget ([`MOVIE_BUDGET_BYTES`]).
+    pub fn worst_case(n: u32) -> Self {
+        let show = TrackMemoryEntry::worst_case(n);
+        MovieTrackMemoryEntry::new(&show.machine_id, &show.show_rk, show.audio, show.subtitle)
+    }
+
+    /// The one normaliser, as [`TrackMemoryEntry::normalized`]: a movie's key is a `ratingKey` like
+    /// a show's, so it has the show key's bound ([`SHOW_RK_MAX`]).
+    pub fn normalized(mut self) -> Self {
+        drop_if_longer(&mut self.machine_id, MACHINE_ID_MAX);
+        drop_if_longer(&mut self.rating_key, SHOW_RK_MAX);
+        self.audio = self.audio.map(AudioMemo::normalized);
+        self.subtitle = self.subtitle.map(SubtitleMemo::normalized);
+        self
+    }
+
+    /// No key, or nothing remembered: not worth a record.
+    pub fn is_blank(&self) -> bool {
+        self.machine_id.is_empty() || self.rating_key.is_empty() || (self.audio.is_none() && self.subtitle.is_none())
+    }
+}
+
+/// The most movies one profile keeps (the oldest are dropped first): as many as shows.
+pub const MOVIE_CAP: usize = CAP;
+/// The household budget for the whole movie list, in logical bytes: a show list's and one KiB, the
+/// room a movie's longer key name (`rating_key` for `show_rk`) takes over 64 entries, so one viewer
+/// always keeps the full [`MOVIE_CAP`] of worst-case entries
+/// (`one_profile_keeps_64_worst_case_movies`).
+pub const MOVIE_BUDGET_BYTES: usize = 33 * 1024;
+
+impl MemoryEntry for MovieTrackMemoryEntry {
+    type Key = (String, String);
+    const CAP: usize = MOVIE_CAP;
+    const ACCOUNT_BOUND: bool = true;
+    const BUDGET: Option<usize> = Some(MOVIE_BUDGET_BYTES);
+    fn key(&self) -> Self::Key {
+        (self.machine_id.clone(), self.rating_key.clone())
+    }
+    fn matches(&self, key: &Self::Key) -> bool {
+        self.machine_id == key.0 && self.rating_key == key.1
+    }
+    fn forgets(&self) -> bool {
+        self.is_blank()
+    }
+    fn normalized(self) -> Self {
+        MovieTrackMemoryEntry::normalized(self)
+    }
+    fn slot(session: &Session) -> &Vec<ProfileList<Self>> {
+        &session.prefs.movie_track_memory
+    }
+    fn slot_mut(session: &mut Session) -> &mut Vec<ProfileList<Self>> {
+        &mut session.prefs.movie_track_memory
+    }
+}
+
+/// The `movie_track_memory` row: one movie, one profile, bound to the account, applied by the
+/// player's track selection, with no Settings row; written only through the memory door, like
+/// [`TrackMemoryPref`].
+pub struct MovieTrackMemoryPref;
+impl Row for MovieTrackMemoryPref {
+    const KEY: &'static str = "movie_track_memory";
+    const SCOPE: Scope = Scope::PerItem;
+    const ACCOUNT_BOUND: bool = true;
+    const LIVE: bool = false;
+    const SETTINGS: Option<SettingsWrite> = None;
+    const PARSE: Parse = Parse::SoftVec;
 }
 
 /// The `track_memory` row: one show, one profile, bound to the account, applied by the player's

@@ -74,6 +74,77 @@ fn the_list_row_names_its_own_field() {
     assert_eq!(row.parse, Parse::SoftVec);
 }
 
+// ---- the movie list ---------------------------------------------------------------------------
+
+fn put_movie(list: &mut Vec<ProfileList<MovieTrackMemoryEntry>>, user: &str, entry: MovieTrackMemoryEntry) -> bool {
+    let key = entry.key();
+    list.upsert_with(user, STAMP, &key, |_| Some(entry.clone()))
+}
+
+/// The movie list is a `Preferences` field under its own key, written only while non-empty, a
+/// per-ITEM memory bound to the account like the show list.
+#[test]
+fn the_movie_row_names_its_own_field() {
+    let default_json = serde_json::to_value(Preferences::default()).unwrap();
+    assert!(default_json.get("movie_track_memory").is_none(), "an empty list writes no key: {default_json}");
+    let mut p = Preferences::default();
+    let mut list = Vec::new();
+    assert!(put_movie(&mut list, "", MovieTrackMemoryEntry::new(MACHINE, "77", Some(audio_pick()), None)));
+    p.movie_track_memory = list;
+    let body = serde_json::to_value(&p).unwrap();
+    assert!(body["movie_track_memory"].is_array(), "{body}");
+    assert!(body.get("track_memory").is_none(), "a movie's pick is not a show's: {body}");
+    let back: Preferences = serde_json::from_value(body).unwrap();
+    assert_eq!(back, p);
+    let row = DESCRIPTORS.iter().find(|d| d.key == "movie_track_memory").expect("the row is in the table");
+    assert_eq!(row.scope, Scope::PerItem);
+    assert!(row.account_bound && !row.live && row.settings.is_none());
+    assert_eq!(row.parse, Parse::SoftVec);
+}
+
+/// A movie's entry is a show entry's halves under `rating_key`; a keyless, an over-long-keyed or an
+/// empty entry is dropped on read, alone.
+#[test]
+fn the_movie_entry_serializes_the_documented_shape_and_reads_softly() {
+    let entry = MovieTrackMemoryEntry::new("m1", "77", Some(audio_pick()), Some(SubtitleMemo::Off));
+    assert_eq!(
+        serde_json::to_value(&entry).unwrap(),
+        json!({
+            "machine_id": "m1", "rating_key": "77",
+            "audio": {"lang": "eng", "tag": "en-US", "commentary": false, "ad": false, "codec": "eac3", "channels": 6, "title": "English"},
+            "subtitle": {"mode": "off"},
+        })
+    );
+    let list: Vec<ProfileList<MovieTrackMemoryEntry>> = serde_json::from_value(json!([{
+        "user": "", "account": STAMP, "items": [
+            {"machine_id": "m1", "rating_key": "77", "subtitle": {"mode": "off"}},
+            {"machine_id": "m1", "rating_key": "", "subtitle": {"mode": "off"}},
+            {"machine_id": "m1", "rating_key": "12345678901234567", "subtitle": {"mode": "off"}},
+            {"machine_id": "m1", "rating_key": "78"},
+            {"machine_id": "m1", "show_rk": "79", "subtitle": {"mode": "off"}},
+        ],
+    }]))
+    .unwrap();
+    assert_eq!(list[0].items, vec![MovieTrackMemoryEntry::new("m1", "77", None, Some(SubtitleMemo::Off))]);
+}
+
+/// **One profile keeps 64 worst-case movies**, the movie budget's arithmetic: the 65th is drained by
+/// the cap, never by the budget.
+#[test]
+fn one_profile_keeps_64_worst_case_movies() {
+    let mut list = Vec::new();
+    for n in 0..64 {
+        assert!(put_movie(&mut list, LONG_USER, MovieTrackMemoryEntry::worst_case(n)));
+    }
+    let size = list_size(&list);
+    assert_eq!(list[0].items.len(), 64, "the budget evicted a lone viewer's movies ({size} of {MOVIE_BUDGET_BYTES} bytes)");
+    assert!(size <= MOVIE_BUDGET_BYTES, "{size} > {MOVIE_BUDGET_BYTES}");
+    assert_eq!(MovieTrackMemoryEntry::worst_case(0).rating_key.len(), SHOW_RK_MAX, "the fixture's key is at its bound");
+    assert!(put_movie(&mut list, LONG_USER, MovieTrackMemoryEntry::worst_case(64)));
+    assert_eq!(list[0].items.len(), 64);
+    assert_eq!(list[0].items[0].rating_key, show(1), "the oldest movie went");
+}
+
 // ---- the wire shape and the soft parse --------------------------------------------------------
 
 #[test]

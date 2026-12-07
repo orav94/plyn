@@ -168,7 +168,8 @@ pub struct AuthContext {
 /// (`plex::session::Preferences::plaintext_consent`), which carries an account fingerprint and a
 /// `machineIdentifier`; `track_memory` is each profile's remembered audio and subtitle picks per
 /// show (`plex::session::prefs::TrackMemoryEntry`), which name a `machineIdentifier` and a show
-/// and belong to the account that watched it.
+/// and belong to the account that watched it; `movie_track_memory` is the same per movie
+/// (`plex::session::prefs::MovieTrackMemoryEntry`), naming a `machineIdentifier` and a ratingKey.
 ///
 /// `profile_prefs` is each profile's own value of the ten player settings and of hero trailer autoplay
 /// (`plex::session::prefs::ProfilePrefsRecord`); a record carries the stamp of the account that
@@ -189,6 +190,7 @@ pub const ACCOUNT_BOUND_PREFERENCES: &[&str] = &[
     "server_key_pins",
     "plaintext_consent",
     "track_memory",
+    "movie_track_memory",
     "recent_channels",
     "profile_prefs",
     "subtitle_offsets",
