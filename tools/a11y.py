@@ -119,14 +119,16 @@ def valid_subject(text):
 #   home.hero.play       screens/src/home/mod.rs: `hero.play|info|watchlist`, the hero item's ratingKey (three
 #   home.hero.info       explicit ids, not a glob: `home.hero.action`, the failure read-out's retry, is not a title's
 #   home.hero.watchlist  control and stays pressable)
-#   detail.hero.play            screens/src/detail/mod.rs `hero_control_subject`: the Detail hero's six controls that
+#   detail.hero.play            screens/src/detail/mod.rs `hero_control_subject`: the Detail hero's seven controls that
 #   detail.hero.restart         PLAY or WRITE, each named by the ratingKey it acts on and not by the route's: Play and
 #   detail.hero.trailer         Restart the episode (a show) or the picked version's movie, Mark watched / unwatched
 #   detail.hero.mark_watched    the ON-DECK episode of a started show (`hero::hero_episode`, so a chain `press
 #   detail.hero.mark_unwatched  detail.episodes.text.0 --rk E`, `press detail.hero.go_to_show`, `press
 #   detail.hero.watchlist       detail.hero.mark_watched` cannot mark an episode nobody named), Watchlist and Trailer
-#                               the page's own title. Explicit ids, not a glob: `go_to_show`, `alt`, `version` and
-#                               `more` only navigate or open a menu and stay pressable bare
+#   detail.hero.shuffle         the page's own title, and Shuffle (a show page's … row only, pressed as
+#                               `itemmenu.hero.shuffle`, so this id is never drawn) the page's show. Explicit ids, not
+#                               a glob: `go_to_show`, `alt`, `version` and `more` only navigate or open a menu and stay
+#                               pressable bare
 #   versions.row.*       screens/src/versions_panel.rs: the Play Version panel's `row.<n>` (OK plays the hero's title
 #                        in that version): the Play pill's own key (`registry::versions_subject`)
 #   itemmenu.*           screens/src/item_menu.rs: `<row>` and `version.<n>`, the menu's item's ratingKey
@@ -175,7 +177,7 @@ def valid_subject(text):
 SUBJECT_BEARING = ("*.card.*", "detail.episodes.*", "detail.season.*", "filmography.row.*", "livetv.guide.*", "catalog.primary",
                    "home.hero.play", "home.hero.info", "home.hero.watchlist",
                    "detail.hero.play", "detail.hero.restart", "detail.hero.trailer", "detail.hero.mark_watched",
-                   "detail.hero.mark_unwatched", "detail.hero.watchlist", "itemmenu.*", "versions.row.*",
+                   "detail.hero.mark_unwatched", "detail.hero.watchlist", "detail.hero.shuffle", "itemmenu.*", "versions.row.*",
                    "player.control.previous", "player.control.next", "player.control.next_episode",
                    "player.control.from_beginning", "player.control.skip", "player.control.[0-9]*",
                    "player.section.*", "player.failure.try_again", "player.failure.play_automatically",
