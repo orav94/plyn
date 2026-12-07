@@ -3038,7 +3038,8 @@ fn shadow_bands(quad: [f32; 4], inner: Option<[f32; 4]>, scale: f32) -> ([[f32; 
 }
 
 /// Critically-damped spring step — the **exact analytic** solution of `x'' + 2ω·x' + ω²·x = 0`
-/// (ω = √k, offset `x = pos − target`) integrated over `dt`.
+/// (ω = √k times the frame's animation speed, [`plx_machine::motion::omega`]; offset
+/// `x = pos − target`) integrated over `dt`.
 ///
 /// Because it is the closed form, it is unconditionally stable at any `dt` *and* never overshoots
 /// (critical damping does not ring, by definition). It replaces two flawed discretizations:
@@ -3051,7 +3052,8 @@ fn shadow_bands(quad: [f32; 4], inner: Option<[f32; 4]>, scale: f32) -> ([[f32; 
 /// `x(t) = (x₀ + (v₀ + ω·x₀)·t)·e^(−ω·t)`, and its derivative for the velocity.
 pub fn spring(pos: *mut f32, vel: *mut f32, target: f32, k: f32, dt: f32) {
     unsafe {
-        let w = k.sqrt(); // natural frequency; critical damping is c = 2ω
+        // natural frequency at this frame's animation speed (`motion::omega`); critical damping is c = 2ω
+        let w = plx_machine::motion::omega(k);
         let e = plx_machine::motion::exp(-w * dt); // this crate's exp: what a recording can replay
         let x = *pos - target; // offset from target
         let b = *vel + w * x;
@@ -3063,7 +3065,7 @@ pub fn spring(pos: *mut f32, vel: *mut f32, target: f32, k: f32, dt: f32) {
     }
 }
 
-/// **Under**damped spring step — the closed-form solution of `x'' + 2ζω·x' + ω²·x = 0` (ω = √k) for a
+/// **Under**damped spring step — the closed-form solution of `x'' + 2ζω·x' + ω²·x = 0` (ω from [`plx_machine::motion::omega`]) for a
 /// damping ratio `zeta < 1`, so unlike [`spring`] (ζ = 1, critical, never overshoots) it **rings**:
 /// it swings past the target and settles back. That overshoot is the tvOS "click" pop — the press
 /// spring-back in `ui::press` uses it (ζ ≈ 0.55) so a released card bounces a hair past its focus
@@ -3074,7 +3076,7 @@ pub fn spring(pos: *mut f32, vel: *mut f32, target: f32, k: f32, dt: f32) {
 /// `x(t) = e^(−ζω·t)·(A·cos(ω_d·t) + B·sin(ω_d·t))`, ω_d = ω·√(1−ζ²), A = x₀, B = (v₀ + ζω·x₀)/ω_d.
 pub fn spring_zeta(pos: *mut f32, vel: *mut f32, target: f32, k: f32, zeta: f32, dt: f32) {
     unsafe {
-        let w = k.sqrt();
+        let w = plx_machine::motion::omega(k); // at this frame's animation speed, like `spring`
         let z = zeta.clamp(0.0, 0.999); // guard the ω_d = 0 singularity at critical/over-damping
         let wd = w * (1.0 - z * z).sqrt(); // damped natural frequency
         let x0 = *pos - target; // offset from target
@@ -13437,6 +13439,65 @@ mod tests {
         assert!(!mask.contains("rclip"), "draw_mask_inked's gate stays on the ink clip alone");
         let bind = body("unsafe fn bind_ink(");
         assert!(bind.contains("rclip()") && bind.contains("TLI_C") && bind.contains("TLI_Q"), "the slot is uploaded from the live record");
+    }
+
+    /// Steps `pos`/`vel` once with the closed form at speed `speed` (set through the frame report the
+    /// way the runner sets it), resetting the speed afterwards.
+    fn step_at(speed: f32, crit: bool, pos: f32, vel: f32, dt: f32) -> (f32, f32) {
+        struct Reset;
+        impl Drop for Reset { fn drop(&mut self) { plx_machine::motion::report::set_speed(1.0); } }
+        let _reset = Reset;
+        plx_machine::motion::report::set_speed(speed);
+        let (mut p, mut v) = (pos, vel);
+        if crit { spring(&mut p, &mut v, 100.0, 170.0, dt) } else { spring_zeta(&mut p, &mut v, 100.0, 320.0, 0.55, dt) }
+        (p, v)
+    }
+
+    /// **Animation speed `s` over `dt` is the same spring at 1x over `s·dt`**, for the critical and the
+    /// underdamped form: the position is the same, and the velocity (real units) is `s` times the 1x
+    /// velocity of the state whose velocity was `v/s` (`x(t) = y(s·t)`, so `x' = s·y'`). That is what
+    /// "faster with identical curves" means, and it holds through overshoot because ζ is untouched.
+    #[test]
+    fn a_spring_at_speed_s_over_dt_is_the_1x_spring_over_s_dt() {
+        for crit in [true, false] {
+            for s in [1.5f32, 2.0, 3.0] {
+                for (pos, vel) in [(0.0f32, 0.0f32), (40.0, -300.0), (130.0, 900.0)] {
+                    for dt in [1.0f32 / 60.0, 0.016, 0.033] {
+                        let fast = step_at(s, crit, pos, vel, dt);
+                        let slow = step_at(1.0, crit, pos, vel / s, s * dt);
+                        let tol = |a: f32, b: f32| (a - b).abs() <= 1e-4 * (1.0 + a.abs().max(b.abs()));
+                        assert!(tol(fast.0, slow.0), "pos crit={crit} s={s} dt={dt}: {fast:?} vs {slow:?}");
+                        assert!(tol(fast.1, s * slow.1), "vel crit={crit} s={s} dt={dt}: {fast:?} vs {slow:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// **At 1x the integrators are the pre-setting arithmetic bit for bit** (replay fixtures hash
+    /// spring state): the same closed form spelled with `k.sqrt()`, compared as bits.
+    #[test]
+    fn a_spring_at_1x_is_bit_identical_to_the_unscaled_closed_form() {
+        for (pos, vel, dt) in [(0.0f32, 0.0f32, 1.0f32 / 60.0), (40.0, -300.0, 0.05), (130.0, 900.0, 0.003)] {
+            let (k, target) = (170.0f32, 100.0f32);
+            let w = k.sqrt();
+            let e = plx_machine::motion::exp(-w * dt);
+            let x = pos - target;
+            let b = vel + w * x;
+            let want = (target + (x + b * dt) * e, (vel - w * b * dt) * e);
+            let got = step_at(1.0, true, pos, vel, dt);
+            assert_eq!((got.0.to_bits(), got.1.to_bits()), (want.0.to_bits(), want.1.to_bits()));
+            let (k, z) = (320.0f32, 0.55f32);
+            let w = k.sqrt();
+            let wd = w * (1.0 - z * z).sqrt();
+            let e = plx_machine::motion::exp(-z * w * dt);
+            let (sn, cs) = plx_machine::motion::sin_cos(wd * dt);
+            let a = pos - target;
+            let b = (vel + z * w * a) / wd;
+            let want = (target + e * (a * cs + b * sn), e * ((b * wd - z * w * a) * cs - (a * wd + z * w * b) * sn));
+            let got = step_at(1.0, false, pos, vel, dt);
+            assert_eq!((got.0.to_bits(), got.1.to_bits()), (want.0.to_bits(), want.1.to_bits()));
+        }
     }
 }
 

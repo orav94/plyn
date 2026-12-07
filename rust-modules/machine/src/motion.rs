@@ -120,8 +120,66 @@ pub fn moving(pos: f32, target: f32, vel: f32, dt: f32) -> bool {
     (pos - target).abs() > t || (vel * dt).abs() > t
 }
 
+// --- animation speed ------------------------------------------------------------------------------
+
+/// **The frame's animation speed factor** (Settings > System > Animation speed; 1.0 is the
+/// interface as authored), which [`report::set_speed`] captured at frame begin. Every spring in the
+/// app runs through [`omega`], so one factor speeds them all with the same curves; the helpers below
+/// carry the same factor to the motion that is timed rather than sprung. Each is the identity at 1.0
+/// bit for bit (`x * 1.0` and `x / 1.0` are exact), which is what keeps a replay's hashes.
+#[inline]
+pub fn speed() -> f32 {
+    report::speed()
+}
+
+/// **The natural frequency a spring of stiffness `k` runs at this frame**: `√k · speed`. Scaling ω
+/// (rather than the step's `dt`) leaves the damping ratio, and so the overshoot, alone and keeps the
+/// velocity in real units, so the rest test ([`moving`]: travel this frame) still judges real
+/// travel. It is the one place the four integrators (`gfx::spring`, `gfx::spring_zeta`,
+/// [`spring`], [`spring_zeta`]) take ω from, and the one a caller that reasons about a spring's own
+/// rate uses too.
+#[inline]
+pub fn omega(k: f32) -> f32 {
+    k.sqrt() * speed()
+}
+
+/// How much ANIMATION time passes in `dt` of real time: `dt · speed`. For a timed ramp that advances
+/// by the frame's `dt` and drives a move or a fade tied to one (a dip, a dissolve, a slide's fade).
+/// Never for a wait on the viewer: that runs on the real `dt`.
+#[inline]
+pub fn anim_dt(dt: f32) -> f32 {
+    dt * speed()
+}
+
+/// The real duration, in seconds, of `secs` of animation time: `secs / speed`. For a lag that
+/// choreographs against a spring (the glass morph's width lag).
+#[inline]
+pub fn anim_secs(secs: f32) -> f32 {
+    secs / speed()
+}
+
+/// The real duration, in ms, of a ramp authored at `ms`: `ms / speed`, rounded, at least 1. Exactly
+/// `ms` at 1.0.
+#[inline]
+pub fn anim_ms(ms: u32) -> u32 {
+    let s = speed();
+    if s == 1.0 {
+        return ms;
+    }
+    ((ms as f32 / s).round() as u32).max(1)
+}
+
+/// A velocity authored for the interface at 1.0 (a kick a spring is given, a "moving fast" threshold
+/// a spring's velocity is compared with), at this frame's speed: `v · speed`. A spring whose ω is
+/// scaled by `s` covers the same curve in `1/s` the time, so every velocity on it is `s` times larger.
+#[inline]
+pub fn anim_vel(v: f32) -> f32 {
+    v * speed()
+}
+
 /// Critically-damped spring step — the exact analytic solution of `x'' + 2ω·x' + ω²·x = 0`
-/// (`gfx::spring`'s form, on this module's `exp`), reporting `Motion` while it moves.
+/// (`gfx::spring`'s form, on this module's `exp`), reporting `Motion` while it moves. ω is
+/// [`omega`]'s, so the frame's animation speed applies.
 pub fn spring(
     pos: &mut f32,
     vel: &mut f32,
@@ -131,7 +189,7 @@ pub fn spring(
     present: &mut PresentHandle<'_>,
 ) {
     let dt = t.dt();
-    let w = k.sqrt();
+    let w = omega(k);
     let e = exp(-w * dt);
     let x = *pos - target;
     let b = *vel + w * x;
@@ -142,7 +200,8 @@ pub fn spring(
     }
 }
 
-/// Underdamped spring step (`gfx::spring_zeta`'s form, on this module's `exp` and `sin_cos`).
+/// Underdamped spring step (`gfx::spring_zeta`'s form, on this module's `exp` and `sin_cos`). ω is
+/// [`omega`]'s, so the frame's animation speed applies and the damping ratio does not change.
 pub fn spring_zeta(
     pos: &mut f32,
     vel: &mut f32,
@@ -153,7 +212,7 @@ pub fn spring_zeta(
     present: &mut PresentHandle<'_>,
 ) {
     let dt = t.dt();
-    let w = k.sqrt();
+    let w = omega(k);
     let z = zeta.clamp(0.0, 0.999);
     let wd = w * (1.0 - z * z).sqrt();
     let x0 = *pos - target;
@@ -462,6 +521,93 @@ mod tests {
             assert!(frames < 600, "never rested");
         }
         assert!((pos - 100.0).abs() < 0.25 && frames > 5, "pos={pos} frames={frames}");
+    }
+
+    /// Sets the frame's speed for one test and puts 1.0 back however it ends.
+    struct AtSpeed;
+    impl AtSpeed {
+        fn set(s: f32) -> Self { report::set_speed(s); AtSpeed }
+    }
+    impl Drop for AtSpeed {
+        fn drop(&mut self) { report::set_speed(1.0); }
+    }
+
+    fn step_at(speed: f32, crit: bool, pos: f32, vel: f32, dt_us: u32) -> (f32, f32) {
+        let _s = AtSpeed::set(speed);
+        let mut present = Present::new();
+        let mut ph = PresentHandle(&mut present);
+        let t = Tick { ms: 1_000, dt_us };
+        let (mut p, mut v) = (pos, vel);
+        if crit { spring(&mut p, &mut v, 100.0, 170.0, t, &mut ph) } else { spring_zeta(&mut p, &mut v, 100.0, 320.0, 0.55, t, &mut ph) }
+        (p, v)
+    }
+
+    /// **Animation speed `s` over `dt` is the same spring at 1x over `s·dt`** (`gfx::spring`'s twin
+    /// test, on this crate's integrators): equal position, and `s` times the velocity of the 1x state
+    /// that started at `v/s`, for the critical and the underdamped form.
+    #[test]
+    fn a_spring_at_speed_s_over_dt_is_the_1x_spring_over_s_dt() {
+        for crit in [true, false] {
+            for (s, dt_us, scaled_us) in [(1.5f32, 16_000u32, 24_000u32), (2.0, 16_000, 32_000), (3.0, 16_000, 48_000), (3.0, 11_000, 33_000)] {
+                for (pos, vel) in [(0.0f32, 0.0f32), (40.0, -300.0), (130.0, 900.0)] {
+                    let fast = step_at(s, crit, pos, vel, dt_us);
+                    let slow = step_at(1.0, crit, pos, vel / s, scaled_us);
+                    let tol = |a: f32, b: f32| (a - b).abs() <= 1e-4 * (1.0 + a.abs().max(b.abs()));
+                    assert!(tol(fast.0, slow.0), "pos crit={crit} s={s}: {fast:?} vs {slow:?}");
+                    assert!(tol(fast.1, s * slow.1), "vel crit={crit} s={s}: {fast:?} vs {slow:?}");
+                }
+            }
+        }
+    }
+
+    /// At 1x the factor is invisible bit for bit, and a value that is not a finite positive number
+    /// reads as 1x rather than freezing or reversing every spring.
+    #[test]
+    fn the_speed_is_exactly_identity_at_1x_and_refuses_garbage() {
+        let _s = AtSpeed::set(1.0);
+        assert_eq!(omega(170.0).to_bits(), 170.0f32.sqrt().to_bits());
+        assert_eq!(anim_dt(0.016_667).to_bits(), 0.016_667f32.to_bits());
+        assert_eq!(anim_secs(0.026).to_bits(), 0.026f32.to_bits());
+        assert_eq!((anim_ms(70), anim_ms(1), anim_ms(0)), (70, 1, 0));
+        for bad in [0.0, -2.0, f32::NAN, f32::INFINITY] {
+            report::set_speed(bad);
+            assert_eq!(speed(), 1.0, "{bad}");
+        }
+        report::set_speed(3.0);
+        assert_eq!((anim_ms(70), anim_ms(140), anim_ms(1)), (23, 47, 1));
+        assert_eq!(anim_vel(5.0), 15.0);
+        assert!((anim_secs(0.026) - 0.026 / 3.0).abs() < 1e-9);
+    }
+
+    /// **A faster spring goes quiet sooner, and never a frame early.** The rest test judges real travel
+    /// per frame (`vel · dt`, real units because ω, not `dt`, is scaled), so at 3x the loop stops asking
+    /// for frames in about a third of the frames, and on every frame it still reports `Motion` the
+    /// spring is visibly short of rest by the same test.
+    #[test]
+    fn a_faster_spring_rests_in_fewer_frames_and_never_early() {
+        let frames_to_rest = |s: f32| {
+            let _s = AtSpeed::set(s);
+            let mut present = Present::new();
+            let _ = present.take(0);
+            present.acknowledge(0);
+            let (mut pos, mut vel) = (0.0f32, 0.0f32);
+            let t = Tick { ms: 0, dt_us: 16_667 };
+            let mut frames = 0;
+            loop {
+                let mut ph = PresentHandle(&mut present);
+                spring(&mut pos, &mut vel, 280.0, 170.0, t, &mut ph);
+                frames += 1;
+                let reported = present.take(frames * 16);
+                assert_eq!(reported, moving(pos, 280.0, vel, t.dt()), "s={s} frame {frames}");
+                if !reported { break; }
+                present.acknowledge(frames * 16);
+                assert!(frames < 600, "never rested");
+            }
+            assert!((pos - 280.0).abs() <= 0.25, "s={s} pos={pos}");
+            frames
+        };
+        let (one, three) = (frames_to_rest(1.0), frames_to_rest(3.0));
+        assert!(three * 2 < one && three * 4 > one, "1x {one} frames, 3x {three}");
     }
 
     #[test]
