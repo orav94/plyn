@@ -1,6 +1,6 @@
 //! Which season a show's page opens on: the server's on-deck season on a first open, the season
-//! the viewer has selected on a re-read of the same page, the first season when nothing says
-//! otherwise — and the episodes of THAT season in the same fetch.
+//! the viewer has selected on a re-read of the same page, the first numbered season (not Specials)
+//! when nothing says otherwise — and the episodes of THAT season in the same fetch.
 
 use super::*;
 #[allow(unused_imports)]
@@ -23,7 +23,7 @@ fn the_opening_season_follows_the_on_deck_episode() {
     let seasons: Vec<Season> = (1..=20).map(season).collect();
     assert_eq!(initial_season(&seasons, Some(&on_deck(12, 14)), None), 11, "season 12 of 20 is position 11");
     assert_eq!(initial_season(&seasons, Some(&on_deck(1, 1)), None), 0, "an untouched show's S1E1 is the first tab anyway");
-    assert_eq!(initial_season(&seasons, None, None), 0, "no on-deck (never started, finished, omitted): the first season");
+    assert_eq!(initial_season(&seasons, None, None), 0, "no on-deck (never started, finished, omitted): the first numbered season");
 }
 
 #[test]
@@ -42,6 +42,28 @@ fn seasons_are_matched_by_number_never_by_position() {
     assert_eq!(initial_season(&seasons, None, Some(5)), 4);
 }
 
+/// A show nobody has started, with a Specials season 0 listed first (most anime with OVAs): it
+/// opens on season 1, not on Specials, so its Play starts S1E1 rather than the first special. Only
+/// a show that has nothing but specials opens on them.
+#[test]
+fn a_show_with_nothing_to_go_on_opens_on_season_one_not_specials() {
+    let seasons: Vec<Season> = [0, 1, 2].into_iter().map(season).collect();
+    assert_eq!(initial_season(&seasons, None, None), 1, "Specials is position 0, season 1 position 1");
+    let skips: Vec<Season> = [0, 2, 3].into_iter().map(season).collect();
+    assert_eq!(initial_season(&skips, None, None), 1, "no season 1: the first numbered season");
+    assert_eq!(initial_season(&[season(0)], None, None), 0, "a show of specials alone opens on them");
+    assert_eq!(initial_season(&seasons, Some(&on_deck(9, 2)), Some(40)), 1,
+        "a lost preference and a lost on-deck season fall through to season 1 too");
+}
+
+/// The rules above the fallback still name Specials when they name season 0.
+#[test]
+fn specials_still_open_when_the_viewer_or_the_on_deck_names_them() {
+    let seasons: Vec<Season> = [0, 1, 2].into_iter().map(season).collect();
+    assert_eq!(initial_season(&seasons, Some(&on_deck(0, 3)), None), 0, "an on-deck special opens Specials");
+    assert_eq!(initial_season(&seasons, Some(&on_deck(2, 1)), Some(0)), 0, "a re-read keeps Specials selected");
+}
+
 #[test]
 fn the_selected_season_outranks_the_on_deck_episode() {
     let seasons: Vec<Season> = (1..=6).map(season).collect();
@@ -52,8 +74,9 @@ fn the_selected_season_outranks_the_on_deck_episode() {
 
 // ---- the fetch, against a loopback PMS ---------------------------------------------------------
 
-/// A PMS that answers a show page with seasons 1..=4, an on-deck episode in season 3 (episode 14 of
-/// 20) and a season's `/children` for each `sk`. Everything else is an empty container.
+/// A PMS that answers a show page (`show-1`) with seasons 1..=4, an on-deck episode in season 3 (episode 14 of
+/// 20) and a season's `/children` for each `sk`. A second show, `anime`, lists a Specials season 0
+/// before seasons 1 and 2 and has no on-deck episode. Everything else is an empty container.
 struct Pms {
     port: i32,
     stop: Arc<AtomicBool>,
@@ -80,6 +103,13 @@ fn route(path: &str) -> String {
             )
             .to_string()
         }
+        // `anime`: never started (no OnDeck), Specials listed first, then seasons 1 and 2.
+        "/library/metadata/anime" => {
+            return r#"{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"anime","type":"show","title":"Anime"}]}}"#.to_string()
+        }
+        "/library/metadata/anime/children" => (0..=2)
+            .map(|n| format!(r#"{{"ratingKey":"sk{n}","type":"season","index":{n},"title":"Season {n}"}}"#))
+            .collect::<Vec<_>>(),
         "/library/metadata/show-1/children" => (1..=4)
             .map(|n| format!(r#"{{"ratingKey":"sk{n}","type":"season","index":{n},"title":"Season {n}"}}"#))
             .collect::<Vec<_>>(),
@@ -226,4 +256,20 @@ fn another_shows_selected_season_does_not_steer_this_shows_first_open() {
     assert_eq!(selected_season_number(test_state(), sid, "show-1"), None);
     read_show(sid);
     assert_eq!(current(test_state()).map(|d| d.cur_season), Some(2));
+}
+
+/// The fetch end to end: an unstarted show with Specials listed first opens on season 1, loads
+/// season 1's episodes, and its Play starts S1E1. The Specials tab is still listed, first.
+#[test]
+fn an_unstarted_show_with_specials_opens_on_season_one_and_plays_s1e1() {
+    let _serial = plx_base::testlock::serial();
+    let server = serve();
+    let sid = open(&server);
+    let d = fetch_full(client_of(sid), sid, "anime", None, None).expect("the show page answers");
+    assert!(d.on_deck.is_none() && !d.show_started(), "premise: nobody has started it");
+    assert_eq!(d.seasons.iter().map(|s| s.index).collect::<Vec<_>>(), [0, 1, 2], "the Specials tab is still listed, first");
+    assert_eq!(d.cur_season, 1, "the page opens on season 1");
+    assert_eq!(first_episode_rk(&d).as_deref(), Some("s1e1"), "and season 1's episodes are the ones loaded");
+    assert_eq!(d.play_episode().map(|e| e.rk.as_str()), Some("s1e1"), "Play starts S1E1, not the first special");
+    assert_eq!(d.play_rk(), "s1e1");
 }
