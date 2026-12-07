@@ -155,6 +155,13 @@ arguments, and its time is the `dt` it is handed.
      plan_names, names_row}` (`names_row` is the ONE assembly: labels at room, visit slot, right cluster, ⋯ per `MoreOpener`; `joined_name` and `fit_name` are the shared name fit); never re-pack names by hand.
    - **Springs**: `Spring` (`lib.rs`) stepped at the shared stiffness (`consts::K_SCALE`,
      `K_SCROLL`, `K_SNAP`; `popover::K_APPEAR`), not a new constant or a hand-made easing.
+     Settings → System → Animation speed scales every spring's ω in the integrators
+     (`plx_machine::motion::omega`), so a spring needs nothing. Motion that is TIMED rather than
+     sprung and drives a move or a fade tied to one runs on animation time: a `dt` accumulator takes
+     `motion::anim_dt(dt)`, a ramp length `motion::anim_ms`, a lag `motion::anim_secs`, a kick or a
+     velocity threshold `motion::anim_vel` (all exact at 1x). A wait on the viewer (a hold, a dwell,
+     a countdown, a linger), the marquee and a spinner stay on real time. Never scale the frame's
+     `dt` or the `Tick` itself, and never add a per-screen multiplier.
 
 ## Card shelves and grids: `cards::Shelf` / `cards::Grid`
 
