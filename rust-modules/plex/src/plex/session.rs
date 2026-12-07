@@ -61,7 +61,7 @@ mod playback_options;
 pub use playback_options::{DetailAutoplay, DolbyVisionMode, InstantDpadSeeking, MarkerSkipMode, RemoteControl, UriEngine};
 
 pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, UriEnginePref, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, put_own, stored_marker_grants, stored_server_catalog, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
-    DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsPref,
+    DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, HideSpoilersPref, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsPref,
     ProfilePrefsRecord, ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipIntervalPref,
     SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, UnderPostersPref};
 use prefs::ProfileMemory;
@@ -1270,6 +1270,42 @@ impl DeckPress {
     /// triangle, its press and its menu's Play row are all derived from.
     pub fn press_plays(self) -> bool {
         self == DeckPress::Play
+    }
+}
+
+/// **Hide spoilers** (Settings > Libraries): what an UNWATCHED episode shows of itself. Per profile,
+/// like [`DeckPress`]. "Unwatched" is the app's one watch-state vocabulary's never-started state
+/// (`ui::widgets::PosterMark::None`): an episode in progress or watched is shown as it always was, and
+/// movies and shows are never hidden. The title always stays. `Off` (the default, and absence on disk)
+/// is every build before this setting.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HideSpoilers {
+    #[default]
+    #[serde(rename = "off")]
+    Off,
+    /// The episode's own still is drawn blurred.
+    #[serde(rename = "blur")]
+    Blur,
+    /// The still is blurred and the synopsis is replaced by a neutral line.
+    #[serde(rename = "blur_and_text")]
+    BlurAndText,
+}
+
+impl HideSpoilers {
+    /// Every option, the order the picker lists them in.
+    pub const LADDER: [HideSpoilers; 3] = [HideSpoilers::Off, HideSpoilers::Blur, HideSpoilers::BlurAndText];
+
+    /// An in-memory index back to an option; out of range is the default.
+    pub fn from_index(i: u8) -> HideSpoilers {
+        Self::LADDER.get(i as usize).copied().unwrap_or_default()
+    }
+
+    pub fn index(self) -> u8 {
+        Self::LADDER.iter().position(|&m| m == self).unwrap_or(0) as u8
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::Off
     }
 }
 
@@ -6197,6 +6233,51 @@ mod deck_press_tests {
         for mode in DeckPress::LADDER {
             assert_eq!(DeckPress::from_index(mode.index()), mode);
         }
+    }
+}
+
+/// [`HideSpoilers`]: soft-parse to Off, never written at Off (so committed replay fixtures and every
+/// session written before the field serialize unchanged), per profile, and the ladder round-trips.
+#[cfg(test)]
+mod hide_spoilers_tests {
+    use super::*;
+
+    #[test]
+    fn absent_or_malformed_is_off_and_off_is_never_written() {
+        for json in ["{}", r#"{"hide_spoilers":"future"}"#, r#"{"hide_spoilers":null}"#, r#"{"hide_spoilers":3}"#] {
+            let prefs: Preferences = serde_json::from_str(json).unwrap_or_else(|e| panic!("{json}: {e}"));
+            assert_eq!(prefs.hide_spoilers, HideSpoilers::Off, "{json}");
+            let encoded = serde_json::to_value(&prefs).unwrap();
+            assert!(encoded.get("hide_spoilers").is_none(), "the default is never written: {encoded}");
+        }
+        let session = Session::default();
+        assert!(!serde_json::to_string(&session).unwrap().contains("hide_spoilers"));
+    }
+
+    #[test]
+    fn a_pick_is_per_profile_and_round_trips() {
+        let prefs = Preferences::default();
+        let mut records = Vec::new();
+        assert!(put_own::<HideSpoilersPref>(&mut records, "alice", "account", HideSpoilers::BlurAndText));
+        assert_eq!(effective::<HideSpoilersPref>(&prefs, own_prefs(&records, "alice", "account")), HideSpoilers::BlurAndText);
+        for (user, account) in [("bob", "account"), ("alice", "other")] {
+            assert_eq!(effective::<HideSpoilersPref>(&prefs, own_prefs(&records, user, account)), HideSpoilers::Off);
+        }
+        let encoded = serde_json::to_string(&records[0].prefs).unwrap();
+        assert!(encoded.contains(r#""hide_spoilers":"blur_and_text""#), "{encoded}");
+        assert_eq!(serde_json::from_str::<ProfilePrefs>(&encoded).unwrap(), records[0].prefs);
+        let session = Session::default().with_pref::<HideSpoilersPref>(HideSpoilers::Blur);
+        let round: Session = serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+        assert_eq!(round.prefs.hide_spoilers, HideSpoilers::Blur);
+    }
+
+    #[test]
+    fn the_ladder_round_trips_and_out_of_range_is_off() {
+        assert_eq!(HideSpoilers::LADDER.map(HideSpoilers::index), [0, 1, 2]);
+        for mode in HideSpoilers::LADDER {
+            assert_eq!(HideSpoilers::from_index(mode.index()), mode);
+        }
+        assert_eq!(HideSpoilers::from_index(99), HideSpoilers::Off);
     }
 }
 

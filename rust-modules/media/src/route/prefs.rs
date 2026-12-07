@@ -40,7 +40,7 @@ use plx_plex::plex::session::{
     DirectPlayModePref, HdrOverlayBrightness, HdrOverlayBrightnessPref, NextEpisodeMode, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsRecord,
     ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipInterval, SkipIntervalPref, SubtitlePosition,
     SubtitlePositionPref, SubtitleSize, SubtitleSizePref, SubtitleTone, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPosters,
-    UnderPostersPref,
+    UnderPostersPref, HideSpoilers, HideSpoilersPref,
 };
 use plx_plex::plex::session::prefs::{
     MemoryEntry, ProfileKeyed, ProfileList, ProfileMemory, ProfileRecords, RecentChannelEntry, SettingsWrite, TrackMemoryEntry,
@@ -143,7 +143,7 @@ macro_rules! packed_by_index {
         }
     )*};
 }
-packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleSize = 1, SubtitlePosition = 0, SubtitleTone = 0, HdrOverlayBrightness = 1);
+packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, HideSpoilers = 0, SubtitleSize = 1, SubtitlePosition = 0, SubtitleTone = 0, HdrOverlayBrightness = 1);
 
 impl Packed for DirectPlayMode {
     const SEED: u16 = 0;
@@ -268,6 +268,12 @@ live_cell!(
     pub(super) UNDER_POSTERS: UnderPosters, "under posters preference"
 );
 live_cell!(
+    /// What an unwatched episode shows of itself (Settings > Libraries > Hide spoilers). Captured once
+    /// a frame into the screens' inputs (`Bridge::capture_screen_inputs_with`) and into the player's
+    /// HUD model, through `route::hide_spoilers`.
+    pub(super) HIDE_SPOILERS: HideSpoilers, "hide spoilers preference"
+);
+live_cell!(
     /// The client-rendered subtitle caption's text size.
     pub(super) SUBTITLE_SIZE: SubtitleSize, "subtitle size preference"
 );
@@ -361,6 +367,7 @@ live_setting!(CreditsSkipPref, CREDITS_SKIP, "credits skip");
 live_setting!(DolbyVisionModePref, DOLBY_VISION_MODE, "Dolby Vision mode");
 live_setting!(DeckPressPref, DECK_PRESS, "deck press");
 live_setting!(UnderPostersPref, UNDER_POSTERS, "under posters");
+live_setting!(HideSpoilersPref, HIDE_SPOILERS, "hide spoilers");
 live_setting!(SubtitleSizePref, SUBTITLE_SIZE, "subtitle size");
 live_setting!(SubtitlePositionPref, SUBTITLE_POSITION, "subtitle position");
 live_setting!(HdrOverlayBrightnessPref, HDR_OVERLAY_BRIGHTNESS, "HDR overlay brightness");
@@ -439,6 +446,7 @@ pub const LIVE_ROWS: &[LiveRow] = &[
     LiveRow::of::<CreditsSkipPref>(),
     LiveRow::of::<DeckPressPref>(),
     LiveRow::of::<UnderPostersPref>(),
+    LiveRow::of::<HideSpoilersPref>(),
     LiveRow::of::<AudioEnhancementsPref>(),
     LiveRow::of::<TrailerAutoplayPref>(),
     LiveRow::of::<HudEndTimePref>(),
@@ -879,6 +887,7 @@ choices! {
     CreditsSkip => CreditsSkipPref,
     DeckPress => DeckPressPref,
     UnderPosters => UnderPostersPref,
+    HideSpoilers => HideSpoilersPref,
     DetailAutoplay => DetailAutoplayPref,
     HudEndTime => HudEndTimePref,
     SubtitleSize => SubtitleSizePref,
@@ -1035,6 +1044,10 @@ pub fn restore_detail_autoplay(v: DetailAutoplay) { restore_live::<DetailAutopla
 /// What sits under the focused poster, for the seated profile. Safe from any thread; a reader takes
 /// no lock.
 pub fn under_posters() -> UnderPosters { UnderPostersPref::live() }
+/// The seated profile's Hide spoilers pick. Read only at the app's boundaries (the screens' input
+/// capture, the HUD model, the Up Next warm); a screen reads `ScreenInputs::preference`.
+pub fn hide_spoilers() -> HideSpoilers { HideSpoilersPref::live() }
+pub fn restore_hide_spoilers(v: HideSpoilers) { restore_live::<HideSpoilersPref>(v) }
 pub fn restore_under_posters(v: UnderPosters) { restore_live::<UnderPostersPref>(v) }
 /// Blocking persistence seam, as [`set_next_episode_mode`].
 pub fn set_under_posters(v: UnderPosters) -> bool { confirm::<UnderPostersPref>(v) }
