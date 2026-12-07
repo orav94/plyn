@@ -54,7 +54,23 @@ restyles the selected track like the other picks (the background is part of `Tex
 Authored ASS/SSA keeps its own `BorderStyle` and colours, and a picture subtitle is pixels: neither
 takes the pick. The box makes the libass images of a cue one opaque rectangle, so its region is the
 box rather than the glyphs' bounding box: a few padding pixels larger on each side, composited and
-uploaded whole when the cue changes, as before.
+uploaded whole when the cue changes, as before. A cue of only hard spaces (SAMI's `&nbsp;` clear
+packets, an event that draws nothing) carries `{\4a&HFF&}`, so its box is transparent too.
+
+Two costs a box adds, both at a cue boundary and none between boundaries (a still cue costs no job
+then, boxed or not). libass 0.17.5 allocates the box's bitmap afresh on every `ass_render_frame`
+(`add_background`), and both its own change detection and the facade's retained regions (`src/ass.c`,
+`same_image`) compare bitmap pointers, so a frame with a box is never "unchanged" to libass and a boxed
+cue that stays up while another cue changes (a top sign over changing dialogue) is composited again
+instead of retained. Its pixels are the same, so the screen still reuses its GL texture
+(`shared_region` matches the bytes): the cost is the CPU composite of that region, not an upload.
+
+Under the HUD a boxed block is one region whose top can stand above the frame's midline (three lines at
+a tall size at Middle or High), which the lift's mixed-alignment rule (a region reaching the bottom edge
+and starting above the midline is a merged top+bottom one, `lift_dys` in `screens/src/player/ass_subtitles.rs`)
+would read as merged and not lift. With a box that rule's line is where a block of three boxed lines
+starts, when that is higher than the midline; a boxed block of four lines or more beside a top or middle
+cue is not lifted. The box's own extra rise stops at the safe area's top.
 
 `ci/build-libass.py` builds a pinned libass with private FreeType, FriBidi, HarfBuzz and
 libunibreak (Unicode line breaking, so a line with no spaces, as in Chinese or Japanese, can
