@@ -18,7 +18,7 @@ use crate::viewstate::{ViewAt, ViewEdit};
 use plx_plex::plex::SectionTotal;
 use std::cell::{Cell, RefCell};
 
-const WATCHED_FACTS: ViewEdit = ViewEdit::Facts { watched: true, unwatched: false, resume_ms: 0, sort: None };
+const WATCHED_FACTS: ViewEdit = ViewEdit::Facts { watched: true, unwatched: false, resume_ms: 0, sort: None, leaves: None };
 
 // ---- the server model --------------------------------------------------------------------------
 

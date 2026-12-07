@@ -178,6 +178,50 @@ fn a_season_row_and_a_show_row_in_search_update_the_same_way() {
     assert!(search_row(&stores, sid, "1"), "the show row");
 }
 
+fn search_counts(stores: &Stores, sid: ServerId, rk: &str) -> (Option<u32>, Option<u32>) {
+    let directory = DirectorySnapshot::default();
+    let snap = stores.search_snapshot_for_test(directory.view(), &[]);
+    snap.view().shelves().iter().flat_map(|s| &s.items).find_map(|it| match it {
+        Item::Media(m) if m.sid == sid && m.rk == rk => Some((m.leaf_count, m.viewed_leaf_count)),
+        _ => None,
+    }).expect("the row is on a shelf")
+}
+
+/// **The episode counts step with the read-back** (the unwatched count a poster's badge and its
+/// Unwatched part say): watching one episode of a show of two moves its season's and its show's
+/// `viewedLeafCount` from 0 to 1 in every store that holds those rows, though the press touched
+/// neither row. The counts are the server's own word, as the tick is.
+#[test]
+fn watching_one_episode_steps_the_season_and_show_counts() {
+    let _g = plx_base::testlock::serial();
+    let pms = serve();
+    let (mut stores, sid) = library(&pms);
+    let media = |rk: &str, kind| Item::Media(PmsMovie {
+        sid, rk: rk.into(), kind, unwatched: true, leaf_count: Some(2), viewed_leaf_count: Some(0), ..Default::default()
+    });
+    stores.search.publish_shelves_for_test(vec![Shelf {
+        epoch: 0, window: Default::default(), kind: Kind::Show,
+        items: vec![media("1", 1), media("2", 2)],
+    }]);
+    press(&mut stores, sid, "3", Write::Watched);
+    drive(&mut stores, settled);
+    assert_eq!(search_counts(&stores, sid, "2"), (Some(2), Some(1)), "the season: one of two watched");
+    assert_eq!(search_counts(&stores, sid, "1"), (Some(2), Some(1)), "the show: one of two watched");
+    let grid = |i: usize| {
+        let mut browse = stores.browse.borrow_mut();
+        let snapshot = browse.listing_snapshot();
+        let m = snapshot.view().item(i).unwrap();
+        (m.leaf_count, m.viewed_leaf_count)
+    };
+    assert_eq!(grid(0), (Some(2), Some(1)), "the Library grid's show tile");
+    assert_eq!(grid(1), (Some(2), Some(1)), "and its season tile");
+    // Watching the other one finishes both: the count reaches the end and the tick lands.
+    press(&mut stores, sid, "4", Write::Watched);
+    drive(&mut stores, settled);
+    assert_eq!(search_counts(&stores, sid, "1"), (Some(2), Some(2)));
+    assert!(search_row(&stores, sid, "1"), "the show is ticked");
+}
+
 /// A parent row on another server is not patched by this server's parent: the pair is the identity.
 #[test]
 fn a_show_row_on_another_server_is_not_patched() {

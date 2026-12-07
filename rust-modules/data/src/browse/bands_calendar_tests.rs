@@ -459,7 +459,7 @@ fn a_calendar_key_carries_the_day_and_a_watch_moves_only_the_date_viewed() {
     let before: Vec<u32> = [DateAdded, DateViewed, LastEpisodeAdded, Release]
         .map(|family| browse.state.states()[0].bands_key(family).gen).to_vec();
     browse.state.apply_view_local(&crate::viewstate::ViewAt::leaf(sid, "7"),
-        crate::viewstate::ViewEdit::Facts { watched: true, unwatched: false, resume_ms: 0, sort: None });
+        crate::viewstate::ViewEdit::Facts { watched: true, unwatched: false, resume_ms: 0, sort: None, leaves: None });
     let after: Vec<u32> = [DateAdded, DateViewed, LastEpisodeAdded, Release]
         .map(|family| browse.state.states()[0].bands_key(family).gen).to_vec();
     assert_eq!(before[0], after[0], "a watch leaves the date added");

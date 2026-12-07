@@ -38,7 +38,8 @@
 //!   leaf's own answer (`parentRatingKey`, `grandparentRatingKey`) and are read in ONE more batch
 //!   per server, the same request shape as the first: an episode costs two reads, a movie one.
 //!   The extra rows are published and followed no further. Their facts are the server's own word
-//!   (`parse_item`: watched is `viewedLeafCount >= leafCount`), each addressed to its exact
+//!   (`parse_item`: watched is `viewedLeafCount >= leafCount`; the counts themselves ride along,
+//!   `viewstate::LeafFacts`, for a poster's unwatched count), each addressed to its exact
 //!   `(server, ratingKey)`, so another server's show of the same key is not touched. Read-backs of
 //!   a burst share the extra batch: one extra batch per server per leaf batch (a burst of more than
 //!   [`BATCH_KEYS`] leaves is several leaf batches, and each can name its own parents).
@@ -593,7 +594,10 @@ impl ViewReconcileStore {
                             sid: m.sid,
                             rk: m.rk.clone(),
                             scope: Scope::Leaf,
-                            fact: ViewFact::Facts { watched: m.watched, unwatched: m.unwatched, resume_ms: m.resume_ms, sort: crate::viewstate::WatchSortFacts::of(&m) },
+                            fact: ViewFact::Facts {
+                                watched: m.watched, unwatched: m.unwatched, resume_ms: m.resume_ms,
+                                sort: crate::viewstate::WatchSortFacts::of(&m), leaves: crate::viewstate::LeafFacts::of(&m),
+                            },
                         });
                         applied += 1;
                     }
