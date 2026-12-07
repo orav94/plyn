@@ -50,12 +50,39 @@ use super::plan::drawable_embedded;
 /// Why a record matched no track: the log's `no match (<reason>)`.
 pub(super) type Miss = &'static str;
 
-/// **The show a playing item's picks belong to**: track memory is kept per episode of a known show,
-/// so a movie, a trailer, an item of no type or an episode the server placed in no show has none.
-/// The one predicate of the read side (`plan::memory::show_memory`) and the write
-/// (`decision::memory::remember_track_pick`), so what is written is exactly what a later resolve can read.
+/// **The show a playing item's picks belong to**: show memory is kept per episode of a known show,
+/// so a movie (which keeps its own, [`memory_movie`]), a trailer, an item of no type or an episode
+/// the server placed in no show has none.
+/// The one predicate of the read side (`plan::memory::item_memory`) and the write
+/// (`decision::memory::remember_item_pick`), so what is written is exactly what a later resolve can read.
 pub(super) fn memory_show<'a>(kind: &str, show_rk: &'a str) -> Option<&'a str> {
     (kind == "episode" && !show_rk.is_empty()).then_some(show_rk)
+}
+
+/// **The movie a playing item's picks belong to**: a movie keeps its own (`movie_track_memory`,
+/// keyed by its `ratingKey`, which every version of it shares), so the next play of it starts on the
+/// same pick. Only an item of type `movie`: an extra or a trailer (`clip`), a show's episode (whose
+/// picks are its show's, [`memory_show`]), music and an item of no type keep none. Like
+/// [`memory_show`], the one predicate of the read (`plan::memory::item_memory`) and the write
+/// (`decision::memory::remember_item_pick`).
+pub(super) fn memory_movie<'a>(kind: &str, rk: &'a str) -> Option<&'a str> {
+    (kind == "movie" && !rk.is_empty()).then_some(rk)
+}
+
+/// **Whose remembered pick a playing item's note is about**: the Subtitles menu's "the subtitles you
+/// chose for this show / movie can't be shown" names the one the landing read ([`memory_movie`] for
+/// a movie, the show otherwise, as the note always said).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RememberedFor {
+    Show,
+    Movie,
+}
+
+impl RememberedFor {
+    /// What an item of Plex type `kind` remembers its picks for.
+    pub fn of_kind(kind: &str) -> Self {
+        if kind == "movie" { RememberedFor::Movie } else { RememberedFor::Show }
+    }
 }
 
 /// **Did a subtitle pick change what is shown?** The one rule of the menu's memo gate and the

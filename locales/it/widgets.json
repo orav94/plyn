@@ -164,6 +164,7 @@
   "widgets.tracks.sub_burn_audio": "Inseriti nel video dal server durante la conversione audio.",
   "widgets.tracks.sub_burn_quality": "Inseriti nel video dal server a questa qualità.",
   "widgets.tracks.sub_remembered_note": "I sottotitoli scelti per questa serie non sono visualizzabili con questo video.",
+  "widgets.tracks.sub_remembered_note_movie": "I sottotitoli scelti per questo film non sono visualizzabili con questo video.",
   "widgets.tracks.style": "Stile",
   "widgets.tracks.style_size": "Dimensione",
   "widgets.tracks.style_position": "Posizione",

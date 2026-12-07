@@ -160,6 +160,7 @@
   "widgets.tracks.sub_burn_audio": "Vom Server gezeichnet, während er den Ton konvertiert.",
   "widgets.tracks.sub_burn_quality": "Bei dieser Qualität vom Server gezeichnet.",
   "widgets.tracks.sub_remembered_note": "Die Untertitel, die du für diese Serie gewählt hast, können bei diesem Video nicht angezeigt werden.",
+  "widgets.tracks.sub_remembered_note_movie": "Die Untertitel, die du für diesen Film gewählt hast, können bei diesem Video nicht angezeigt werden.",
   "widgets.tracks.style": "Stil",
   "widgets.tracks.style_size": "Größe",
   "widgets.tracks.style_position": "Position",

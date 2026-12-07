@@ -5,8 +5,8 @@
 //! falling back to the frozen install-wide key beside it, see [`profile_prefs`]), and since A5
 //! every other preference key of the
 //! session (`auto_sign_in`, `last_hero_blur`, `ui_resolution`, `hold_hint_taught`, the two Account-scope lists, the
-//! two per-profile library lists and the four memory-door lists, `track_memory`,
-//! `subtitle_offsets`, `version_choices` and `recent_channels`), that used to be spelled, field for field, in
+//! two per-profile library lists and the five memory-door lists, `track_memory`,
+//! `movie_track_memory`, `subtitle_offsets`, `version_choices` and `recent_channels`), that used to be spelled, field for field, in
 //! [`Session`] AND in the canonical (DB8) preference record: the struct field, the manual
 //! `Default`, the copy in and out of the canonical form, the getter and a `with_<x>` builder, ten
 //! sites per setting. The one key that remains outside it is `language` (its two forms differ on
@@ -33,9 +33,10 @@
 //! remembered audio and subtitle picks per show ([`TrackMemoryEntry`], in the memory door below).
 //! It is a [`Row`] only, so it has no whole-list `items_mut`: its writes go through
 //! [`ProfileMemory::upsert_with`], which merges, prunes and budgets, never through a `Vec`
-//! assignment. `subtitle_offsets`, `version_choices` and `recent_channels` (Live TV's per-profile Recent row,
+//! assignment. `movie_track_memory` (the same picks per movie, [`MovieTrackMemoryEntry`]),
+//! `subtitle_offsets`, `version_choices` and `recent_channels` (Live TV's per-profile Recent row,
 //! [`RecentChannelEntry`]) are the other tenants of the door and are declared the same way
-//! ([`SubtitleOffsetsPref`], [`VersionChoicesPref`], [`RecentChannelsPref`]).
+//! ([`MovieTrackMemoryPref`], [`SubtitleOffsetsPref`], [`VersionChoicesPref`], [`RecentChannelsPref`]).
 use super::{
     DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, LastLibrary, LibraryOrder, LibraryViews, NativeAudioRefusal, NextEpisodeMode, OpaqueExtensions,
     PlaintextConsent, HoldHintTaught, PlaybackQuality, ServerKeyPin, Session, SkipInterval, SubtitleOffsetEntry, SubtitleOffsets, SubtitlePosition,
@@ -64,7 +65,8 @@ pub use profile_prefs::{
 };
 pub use recent_channels::{RecentChannelEntry, RecentChannelsPref, MAX_RECENT};
 pub use track_memory::{
-    AudioMemo, SubtitleMemo, SubtitleTrackMemo, TrackMemoryEntry, TrackMemoryPref, CAP as TRACK_MEMORY_CAP,
+    AudioMemo, MovieTrackMemoryEntry, MovieTrackMemoryPref, SubtitleMemo, SubtitleTrackMemo, TrackMemoryEntry, TrackMemoryPref,
+    CAP as TRACK_MEMORY_CAP, MOVIE_BUDGET_BYTES as MOVIE_TRACK_MEMORY_BUDGET_BYTES, MOVIE_CAP as MOVIE_TRACK_MEMORY_CAP,
 };
 
 /// Every preference key but `language`, flattened into [`Session`] and into
@@ -378,6 +380,15 @@ pub struct Preferences {
     /// [`ProfileMemory::upsert_with`], which prunes foreign stamps and holds the household budget.
     #[serde(default, deserialize_with = "super::de_soft_vec", skip_serializing_if = "Vec::is_empty")]
     pub track_memory: Vec<ProfileList<TrackMemoryEntry>>,
+    /// **Each profile's remembered audio and subtitle picks, per movie** — see
+    /// [`MovieTrackMemoryEntry`]: `track_memory`'s halves under a movie's own key, in a list of its
+    /// own with its own cap and budget, so a household's movies never evict its shows. A tenant of
+    /// the memory door with `track_memory`'s rules (account-bound from its first write, soft-parsed
+    /// per element, skipped while empty so a session that never picked a movie's track serializes
+    /// exactly as it did before the field existed, and an older build keeps the key as an opaque
+    /// extension).
+    #[serde(default, deserialize_with = "super::de_soft_vec", skip_serializing_if = "Vec::is_empty")]
+    pub movie_track_memory: Vec<ProfileList<MovieTrackMemoryEntry>>,
     /// **Each profile's Recent channels in Live TV, at most [`MAX_RECENT`]** — see
     /// [`RecentChannelEntry`]. The Plex server has no such source, so it is kept on this
     /// television, per profile; never a write to the Plex account. Oldest first, a tenant of the
@@ -445,7 +456,7 @@ pub struct Preferences {
 /// `hold_hint_taught` and `last_hero_blur` are `Install`; the two lists sign-out clears are `Account`; the ten player
 /// scalars, the hero trailer autoplay switch, the chosen HUD's package id ([`HudSelectionPref`], a `String` row) (each
 /// with its install-wide key as the [`Fallback`]) and the library lists are `Profile`;
-/// `track_memory` is `PerShow` and `subtitle_offsets` is `PerItem`. Sign-out clears every row that
+/// `track_memory` is `PerShow`, and `movie_track_memory` and `subtitle_offsets` are `PerItem`. Sign-out clears every row that
 /// is account-bound, whatever its scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
@@ -805,6 +816,7 @@ pub const DESCRIPTORS: &[Descriptor] = &[
     Descriptor::of::<ProfilePrefsPref>(),
     // The memory-door tenants (lists with no value API).
     Descriptor::of::<TrackMemoryPref>(),
+    Descriptor::of::<MovieTrackMemoryPref>(),
     Descriptor::of::<RecentChannelsPref>(),
     Descriptor::of::<SubtitleOffsetsPref>(),
     Descriptor::of::<VersionChoicesPref>(),
@@ -827,10 +839,10 @@ impl Session {
 // ---- the memory door: per-profile, per-item lists ---------------------------------------------
 
 /// **One profile's remembered entries of one kind**, oldest first: the record shape a per-profile
-/// list shares (`subtitle_offsets`, `track_memory`, `version_choices` and `recent_channels`). `{user, items, extensions}` is
+/// list shares (`subtitle_offsets`, `track_memory`, `movie_track_memory`, `version_choices` and `recent_channels`). `{user, items, extensions}` is
 /// exactly what `subtitle_offsets` was on disk before the door, so a file is read and written
 /// byte for byte as before; `account` is the stamp of an account-bound list and is skipped while
-/// empty. `subtitle_offsets`, `track_memory`, `version_choices` and `recent_channels` are the four tenants, and all are account-bound, so
+/// empty. `subtitle_offsets`, `track_memory`, `movie_track_memory`, `version_choices` and `recent_channels` are the five tenants, and all are account-bound, so
 /// every record they write carries the stamp. A `subtitle_offsets` file written before it was bound
 /// holds records with none, which the list adopts ([`MemoryEntry::ADOPTS_UNSTAMPED`]) and so stamps
 /// at its next write; a `track_memory` record without one is nobody's.
@@ -1183,10 +1195,11 @@ impl StampedAccount for Vec<PlaintextConsent> {
 }
 
 /// Every list a sign-in stamps with the owner. Order is not significant.
-fn stamped_accounts(session: &mut super::Session) -> [&mut dyn StampedAccount; 6] {
+fn stamped_accounts(session: &mut super::Session) -> [&mut dyn StampedAccount; 7] {
     let prefs = &mut session.prefs;
     [
         &mut prefs.track_memory,
+        &mut prefs.movie_track_memory,
         &mut prefs.subtitle_offsets,
         &mut prefs.version_choices,
         &mut prefs.recent_channels,
@@ -1351,8 +1364,9 @@ pub(super) fn evict_by_rule<R: EvictionRecord>(
 /// `still_over(freed)` is asked before every step with the logical bytes this call has taken out of
 /// `preferences` so far, and the call stops as soon as it says no. Returns the lists that lost
 /// entries and how many each lost. The lists it sheds are `server_catalog` (inside `profile_prefs`,
-/// a regenerable Frame-0 hint cache), `track_memory`, `subtitle_offsets`, `version_choices` and
-/// `library_sorts`, in that order; `recent_channels` is NOT shed (its own cap, [`MAX_RECENT`] per
+/// a regenerable Frame-0 hint cache), `movie_track_memory`, `track_memory` (a movie's pick before a
+/// show's: a movie is mostly watched once, a show's pick is read at every episode), `subtitle_offsets`,
+/// `version_choices` and `library_sorts`, in that order; `recent_channels` is NOT shed (its own cap, [`MAX_RECENT`] per
 /// profile, bounds it). A list that empties leaves the payload (each skips itself while empty), and
 /// a payload that does not hold a list as its typed form leaves it alone: shedding is for data this
 /// build wrote, never a reason to rewrite what it cannot read.
@@ -1370,6 +1384,12 @@ pub(super) fn shed_memory(
         }
     };
     note("server_catalog", shed_server_catalog(object, freed_total.get(), &mut still_over));
+    // A movie's memory before a show's: a movie is mostly watched once, so its pick is spent by the
+    // next play, while a show's is read again at every episode the profile is still watching.
+    note(
+        "movie_track_memory",
+        shed_list::<ProfileList<MovieTrackMemoryEntry>>(object, "movie_track_memory", freed_total.get(), &mut still_over),
+    );
     note("track_memory", shed_list::<ProfileList<TrackMemoryEntry>>(object, "track_memory", freed_total.get(), &mut still_over));
     note(
         "subtitle_offsets",

@@ -160,6 +160,7 @@
   "widgets.tracks.sub_burn_audio": "A szerver a videóba égeti a hang konvertálása közben.",
   "widgets.tracks.sub_burn_quality": "Ennél a minőségnél a szerver a videóba égeti.",
   "widgets.tracks.sub_remembered_note": "A sorozathoz választott feliratok ennél a videónál nem jeleníthetők meg.",
+  "widgets.tracks.sub_remembered_note_movie": "A filmhez választott feliratok ennél a videónál nem jeleníthetők meg.",
   "widgets.tracks.style": "Stílus",
   "widgets.tracks.style_size": "Méret",
   "widgets.tracks.style_position": "Pozíció",

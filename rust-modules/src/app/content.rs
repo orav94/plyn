@@ -3128,7 +3128,7 @@ mod failed_pick_tests {
         let instance = d.nav.top_page().and_then(|page| page.inst.as_ref()).expect("Home root").id;
         let stream = |id| Stream { id, ..Default::default() };
         let (audio, subs) = (vec![stream(21)], vec![stream(31)]);
-        let set = TrackSet { part_id: 9001, audio: &audio, subs: &subs };
+        let set = TrackSet { part_id: 9001, audio: &audio, subs: &subs, own_memory: false };
         let sel = select(set, None, Pick::Subtitle(None)).expect("Off is a row");
         assert_eq!(sel.pick, pick());
         let tracks = PreplayTracks {

@@ -1023,11 +1023,12 @@ fn a_queued_put_is_dropped_when_the_slot_is_re_pointed_at_a_new_client() {
 // ---- a pick made before playback (#1532) ----------------------------------------------------
 
 /// The before-playback picker is the in-player pick's door with no session: its PUT carries both ids
-/// (Off = `subtitleStreamID=0`), and a movie, having no show, writes no track memory.
+/// (Off = `subtitleStreamID=0`). (The movie's own track memory the pick writes is graded in
+/// `decision_movie_track_memory_tests`.)
 #[test]
 fn a_preplay_pick_puts_both_ids_and_subtitles_off_is_zero() {
     let w = world(part(55002));
-    let item = PreplayItem { sid: w.sid, kind: "movie", show_rk: "", part_id: PART };
+    let item = PreplayItem { sid: w.sid, rk: RK, kind: "movie", show_rk: "", part_id: PART };
     assert!(commit_preplay_pick(&item, 36015, 0, None, Some(SubtitleMemo::Off)));
     wait_idle();
     let puts = w.pms.puts();
@@ -1041,7 +1042,7 @@ fn a_preplay_pick_puts_both_ids_and_subtitles_off_is_zero() {
 #[test]
 fn a_preplay_pick_without_a_part_sends_nothing() {
     let w = world(part(55002));
-    let item = PreplayItem { sid: w.sid, kind: "movie", show_rk: "", part_id: 0 };
+    let item = PreplayItem { sid: w.sid, rk: RK, kind: "movie", show_rk: "", part_id: 0 };
     assert!(!commit_preplay_pick(&item, 36015, 0, None, None));
     wait_idle();
     assert!(w.pms.puts().is_empty());
@@ -1065,11 +1066,11 @@ fn a_parked_write_is_dropped_while_the_memory_note_is_up() {
 
 /// An episode's pick before playback goes out as the same PUT, and the memo it carries (`Off`) is the
 /// show's memory rung, which outranks PMS's still-selected track: the first start draws nothing.
-/// (Where the memo is stored is `remember_show_pick`'s, graded with the in-player picks.)
+/// (Where the memo is stored is `remember_item_pick`'s, graded with the in-player picks.)
 #[test]
 fn a_preplay_subtitles_off_on_an_episode_puts_off_and_its_memory_rung_draws_none() {
     let w = world(part(55002));
-    let item = PreplayItem { sid: w.sid, kind: "episode", show_rk: SHOW, part_id: PART };
+    let item = PreplayItem { sid: w.sid, rk: RK, kind: "episode", show_rk: SHOW, part_id: PART };
     assert!(commit_preplay_pick(&item, 36014, 0, None, Some(SubtitleMemo::Off)));
     wait_idle();
     assert_eq!(w.pms.selection(PART), (36014, 0), "the server holds Off");

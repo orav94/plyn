@@ -124,9 +124,9 @@ pub struct SubtitleRoute {
     pub offset_ms: i64,
     /// Why the server draws the subtitle into the picture, when it does (Timing and Style are then disabled).
     pub burn: Option<plx_media::route::BurnReason>,
-    /// The show's remembered subtitle was chosen for this play and the route shows none of it: one inert note
-    /// closes the first group.
-    pub memory_note: bool,
+    /// The show's (or the movie's) remembered subtitle was chosen for this play and the route shows none of it:
+    /// one inert note closes the first group, naming whose choice it was.
+    pub memory_note: Option<plx_media::route::RememberedFor>,
 }
 
 /// **The context a page's rows are built for**: what every page reads, the checked audio and subtitle.
@@ -310,8 +310,11 @@ pub fn subtitles_page(cx: &TrackCx<'_>, model: &SubModel, route: Option<&Subtitl
                 }
             }
         });
-        let remembered = route.is_some_and(|r| r.memory_note);
-        form.section(if at == 0 && remembered { out.note(msg::widgets_tracks_sub_remembered_note()) } else { out })
+        let note = route.and_then(|r| r.memory_note).filter(|_| at == 0).map(|whose| match whose {
+            plx_media::route::RememberedFor::Show => msg::widgets_tracks_sub_remembered_note(),
+            plx_media::route::RememberedFor::Movie => msg::widgets_tracks_sub_remembered_note_movie(),
+        });
+        form.section(match note { Some(note) => out.note(note), None => out })
     });
     let initial = match sub {
         SubState::ForcedOnly { .. } => TrackRow::SubForcedOnly,

@@ -40,4 +40,4 @@ pub use flight::{
 };
 pub use plan::*;
 pub use prefs::*;
-pub use track_memory::{forced_only_language, forced_only_pick, memo_of_audio, memo_of_subtitle, subtitle_pick_changed, SubMode, TrackContext};
+pub use track_memory::{forced_only_language, forced_only_pick, memo_of_audio, memo_of_subtitle, subtitle_pick_changed, RememberedFor, SubMode, TrackContext};

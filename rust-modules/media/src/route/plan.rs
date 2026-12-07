@@ -15,7 +15,7 @@
 
 use plx_data::metadata::lang_matches;
 use plx_data::metadata::sub_layout::{sub_traits, SubTraits};
-use plx_plex::plex::session::prefs::{SubtitleMemo, TrackMemoryEntry};
+use plx_plex::plex::session::prefs::{MovieTrackMemoryEntry, SubtitleMemo, TrackMemoryEntry};
 use super::track_memory::{blank_lang, match_audio, memory_subtitle, Miss, SubMode, TrackContext};
 
 // The track memory's pure helpers (the show's entry, the write-back a landing owes, the resolve's
@@ -23,7 +23,9 @@ use super::track_memory::{blank_lang, match_audio, memory_subtitle, Miss, SubMod
 #[path = "plan_memory.rs"]
 mod memory;
 pub(super) use memory::external_on_part;
-use memory::{consulted_memory, landed_sub_mode, memory_log, memory_subtitle_id, show_memory, write_back_of};
+use memory::{consulted_memory, item_memory, landed_sub_mode, memory_log, memory_subtitle_id, write_back_of};
+#[cfg(test)]
+use memory::show_memory;
 use plx_plex::plex::ServerId;
 use std::sync::atomic::Ordering;
 
@@ -1507,6 +1509,11 @@ pub struct ResolveEnv {
     /// the viewer's own pick of this playback and outranks any memory (`apply_retry`). Read only
     /// for an episode.
     pub memory: Vec<TrackMemoryEntry>,
+    /// **What this profile remembered for its movies on this server** (`movie_track_memory`), the
+    /// whole list for the same reason and under the same rules as [`Self::memory`] (captured at the
+    /// request, emptied with it for a known retry: [`Self::forget_memory`]); the worker picks the
+    /// entry by `playing.rk`. Read only for a movie.
+    pub movie_memory: Vec<MovieTrackMemoryEntry>,
     /// This resolve is a viewer's fresh play of an item, as against a retry, a rescue, an in-flight
     /// re-resolve or a preview (W4). Only a fresh play may carry a [`Plan::write_back`]. Defaults to
     /// `false` and is set in exactly one place, `request_env` (which `request_play_inner` builds
@@ -1532,6 +1539,7 @@ pub struct SelectionBeforeRetry {
     pub subtitle_override: Option<i64>,
     pub sub_mode: SubMode,
     pub memory: Vec<TrackMemoryEntry>,
+    pub movie_memory: Vec<MovieTrackMemoryEntry>,
 }
 
 impl ResolveEnv {
@@ -1556,6 +1564,13 @@ impl ResolveEnv {
         Some(ResolveEnv { audio_sid: pick.audio_sid, ..self.clone() })
     }
 
+    /// **Read no track memory in this resolve**, the show's or the movie's: a known retry's own
+    /// selection is the viewer's pick of this playback and outranks both (`apply_retry`).
+    pub(super) fn forget_memory(&mut self) {
+        self.memory.clear();
+        self.movie_memory.clear();
+    }
+
     pub(super) fn with_selection_for_part(&self, part_id: i64) -> Option<ResolveEnv> {
         let before = self
             .selection_before_retry
@@ -1567,6 +1582,7 @@ impl ResolveEnv {
             subtitle_override: before.subtitle_override,
             sub_mode: before.sub_mode,
             memory: before.memory.clone(),
+            movie_memory: before.movie_memory.clone(),
             selection_before_retry: None,
             ..self.clone()
         })
@@ -2127,13 +2143,13 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             if let Some(forced) = env.account_subtitles.clone() {
                 account_subtitles = Some(forced);
             }
-            // **What this profile remembered for the show** (track memory, the read path): only an episode
-            // of a known show has any, and the env of a known retry that stays on its Part carries none
-            // (`apply_retry`).
-            let memory_entry = plan.playing.as_ref().and_then(|p| show_memory(&env.memory, p));
-            let memory_sub = memory_entry.and_then(|e| e.subtitle.as_ref());
+            // **What this profile remembered for the show, or for the movie** (track memory, the read
+            // path): only an episode of a known show or a movie has any, and the env of a known retry
+            // that stays on its Part carries none (`apply_retry`).
+            let memory_entry = plan.playing.as_ref().map(|p| item_memory(env, p)).unwrap_or_default();
+            let memory_sub = memory_entry.subtitle;
             let audio_memory = memory_entry
-                .and_then(|e| e.audio.as_ref())
+                .audio
                 .map(|memo| match_audio(tracks, memo, |i| audio_is_commentary(tracks, i)));
             // every audio pick below (direct play, remux, re-encode) ranks against these same prefs
             let audio_prefs = AudioLangPrefs {

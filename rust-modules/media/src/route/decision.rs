@@ -45,7 +45,7 @@ use memory::settle_version;
 #[cfg(any(test, feature = "test-support"))]
 pub use memory::{park_write_back_for_test, write_back_parked};
 pub(super) use memory::ParkedWriteBack;
-use memory::{follow_audio_with_forced_only, parked_write_back, recalled_track_memory, remembered_subtitle_offset, settle_landing_selection};
+use memory::{follow_audio_with_forced_only, parked_write_back, recalled_movie_track_memory, recalled_track_memory, remembered_subtitle_offset, settle_landing_selection};
 
 // ---- ONE playback session, as ONE value -----------------------------------------------------
 
@@ -7856,7 +7856,7 @@ pub fn cur_show_rk(ps: &PlaybackSession) -> &str {
     &ps.cur_show_rk
 }
 /// The playing item's Plex type (`episode`, `movie`, ...), empty when the server sent none. Track
-/// memory is written for `episode` only.
+/// memory is written for an `episode` (under its show) and a `movie` (under its own ratingKey) only.
 pub fn cur_kind(ps: &PlaybackSession) -> &str {
     &ps.cur_kind
 }
@@ -7864,6 +7864,11 @@ pub fn cur_kind(ps: &PlaybackSession) -> &str {
 /// Subtitles menu says why.
 pub fn cur_memory_note(ps: &PlaybackSession) -> bool {
     ps.cur_memory_note
+}
+/// [`cur_memory_note`], saying whose remembered pick it is: the movie's for a movie, else the
+/// show's. `None` when there is no note.
+pub fn cur_memory_note_for(ps: &PlaybackSession) -> Option<super::track_memory::RememberedFor> {
+    ps.cur_memory_note.then(|| super::track_memory::RememberedFor::of_kind(&ps.cur_kind))
 }
 /// ratingKey of the currently-playing item (for /:/timeline progress reports).
 pub fn cur_rk(ps: &PlaybackSession) -> String {
@@ -11446,6 +11451,7 @@ impl ResolveEnv {
             audio_enhancements: crate::player::audio_enhancements(),
             pass: plx_plex::plex::serverinfo::subscription_of(sid),
             memory: recalled_track_memory(sid),
+            movie_memory: recalled_movie_track_memory(sid),
             // Set in exactly one place, `request_env`: nothing else may default it on.
             fresh_play: false,
             selection_before_retry: None,
@@ -12778,14 +12784,15 @@ fn apply_retry(env: &mut ResolveEnv, retry: RetryContext) {
             subtitle_override: env.subtitle_override,
             sub_mode: env.sub_mode,
             memory: env.memory.clone(),
+            movie_memory: env.movie_memory.clone(),
         });
         env.audio_sid = held.audio_sid;
         env.sub_sid = held.sub_sid;
         env.subtitle_override = Some(held.sub_sid);
         env.sub_mode = retry.sub_mode;
         // That selection is the viewer's own pick of THIS playback and outranks anything the
-        // profile remembered for the show.
-        env.memory.clear();
+        // profile remembered for the show or the movie.
+        env.forget_memory();
     }
 }
 
@@ -15390,6 +15397,8 @@ pub struct EnhTestFixture {
     /// A remembered subtitle was chosen for this play but the route shows none of it
     /// ([`cur_memory_note`]): the Subtitles tab says why.
     pub memory_note: bool,
+    /// The playing item's Plex type ([`cur_kind`]); empty, as a server that sent none, by default.
+    pub kind: &'static str,
     /// The quality the HUD's Quality row reads (the picker). Defaults to Original: the shape
     /// whose "only at Original quality" note contradicted the row.
     pub quality: Quality,
@@ -15417,6 +15426,7 @@ impl Default for EnhTestFixture {
             in_flight: false,
             side_reader: false,
             memory_note: false,
+            kind: "",
             quality: Quality::Original,
             declined: None,
             rung: None,
@@ -15462,6 +15472,7 @@ pub fn enhancement_test_session(route: EnhTestFixture) -> (PlaybackSession, Serv
     ps.cur_sub_sidecar = route.subtitle_effect == SubtitleEffect::Sidecar;
     ps.cur_sub_client_drawable = ps.cur_sub_sidecar;
     ps.cur_memory_note = route.memory_note;
+    ps.cur_kind = route.kind.into();
     ps.cur_enhancement = if route.refused {
         EnhancementOutcome::Refused
     } else if route.unverified {

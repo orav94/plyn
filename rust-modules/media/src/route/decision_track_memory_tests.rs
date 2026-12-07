@@ -83,6 +83,8 @@ mod through_build_stream {
         pub sub_sid: i64,
         /// The subtitle mode that retry held (`env.sub_mode`); meaningful only beside `sub_sid`.
         pub sub_mode: SubMode,
+        /// The viewer's pre-play picks (`env.picks`, the Audio & Subtitles panel's); none by default.
+        pub picks: Vec<plx_data::metadata::PreplayPick>,
     }
 
     impl Case {
@@ -105,6 +107,7 @@ mod through_build_stream {
                 bitrate: 48_000,
                 sub_sid: 0,
                 sub_mode: SubMode::Track,
+                picks: Vec::new(),
             }
         }
     }
@@ -182,6 +185,7 @@ mod through_build_stream {
             env.sub_mode = case.sub_mode;
         }
         env.memory = case.memory;
+        env.picks = case.picks;
         env.fresh_play = case.fresh_play;
         env.account_subtitles = case.account;
         env.cached_item = Some(plx_data::metadata::PlayingItem {
@@ -2195,3 +2199,6 @@ fn the_names_rematch_never_replaces_a_remembered_sidecar() {
     crate::player::sidecar::reset();
     tidy_write(&mut ps);
 }
+
+#[path = "decision_movie_track_memory_tests.rs"]
+mod movies;

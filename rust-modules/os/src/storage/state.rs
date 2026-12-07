@@ -168,7 +168,8 @@ pub struct AuthContext {
 /// (`plex::session::Preferences::plaintext_consent`), which carries an account fingerprint and a
 /// `machineIdentifier`; `track_memory` is each profile's remembered audio and subtitle picks per
 /// show (`plex::session::prefs::TrackMemoryEntry`), which name a `machineIdentifier` and a show
-/// and belong to the account that watched it.
+/// and belong to the account that watched it; `movie_track_memory` is the same per movie
+/// (`plex::session::prefs::MovieTrackMemoryEntry`), naming a `machineIdentifier` and a ratingKey.
 ///
 /// `profile_prefs` is each profile's own value of the ten player settings and of hero trailer autoplay
 /// (`plex::session::prefs::ProfilePrefsRecord`); a record carries the stamp of the account that
@@ -189,6 +190,7 @@ pub const ACCOUNT_BOUND_PREFERENCES: &[&str] = &[
     "server_key_pins",
     "plaintext_consent",
     "track_memory",
+    "movie_track_memory",
     "recent_channels",
     "profile_prefs",
     "subtitle_offsets",
@@ -1881,6 +1883,28 @@ mod tests {
         let (cleared, _) = state.apply(&operation(&state, 3, clear)).unwrap();
         assert_eq!(cleared.public.preferences,
             json!({"language": "be", "auto_sign_in": true}));
+    }
+
+    /// Sign-out forgets a profile's movie track memory the same way: the list names a server and a
+    /// movie, and belongs to the account that watched it.
+    #[test]
+    fn clear_tenure_forgets_the_movie_track_memory() {
+        assert!(ACCOUNT_BOUND_PREFERENCES.contains(&"movie_track_memory"));
+        let state = initial();
+        let setting = Mutation::UpdatePreferences {
+            public: PublicPayload {
+                preferences: json!({
+                    "language": "be", "auto_sign_in": true,
+                    "movie_track_memory": [{"user": "", "account": "0011223344556677", "items": [
+                        {"machine_id": "m", "rating_key": "77", "subtitle": {"mode": "off"}}]}],
+                }),
+                ..PublicPayload::default()
+            },
+        };
+        let (state, _) = state.apply(&operation(&state, 2, setting)).unwrap();
+        let clear = Mutation::ClearTenure { auth_generation: generation(4) };
+        let (cleared, _) = state.apply(&operation(&state, 3, clear)).unwrap();
+        assert_eq!(cleared.public.preferences, json!({"language": "be", "auto_sign_in": true}));
     }
 
     /// The taught hold hints are the television's, not the account's: sign-out keeps them, so the

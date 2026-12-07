@@ -164,6 +164,7 @@
   "widgets.tracks.sub_burn_audio": "Desenhadas pelo seu servidor enquanto converte o áudio.",
   "widgets.tracks.sub_burn_quality": "Desenhadas pelo seu servidor nesta qualidade.",
   "widgets.tracks.sub_remembered_note": "As legendas que escolheu para esta série não podem ser mostradas com este vídeo.",
+  "widgets.tracks.sub_remembered_note_movie": "As legendas que escolheu para este filme não podem ser mostradas com este vídeo.",
   "widgets.tracks.style": "Estilo",
   "widgets.tracks.style_size": "Tamanho",
   "widgets.tracks.style_position": "Posição",

@@ -80,7 +80,7 @@
   },
   "widgets.tracks.forced_only": {
     "value": "Forced only",
-    "description": "Subtitles tab of the player's track selector. The row directly after Off: show only the forced subtitle in the language of the audio that is playing (the lines that translate foreign speech or on-screen text), or nothing when the episode has none. Remembered per show, like Off or a chosen track. While it is the choice, the row reads out the language it shows or looked for, so keep it short enough to share the line with a language name. Same words as the account-wide Forced Subtitles setting's short value (settings.audio.only_forced.short)."
+    "description": "Subtitles tab of the player's track selector. The row directly after Off: show only the forced subtitle in the language of the audio that is playing (the lines that translate foreign speech or on-screen text), or nothing when the episode has none. Remembered per show (per movie for a movie), like Off or a chosen track. While it is the choice, the row reads out the language it shows or looked for, so keep it short enough to share the line with a language name. Same words as the account-wide Forced Subtitles setting's short value (settings.audio.only_forced.short)."
   },
   "widgets.tracks.mono": {
     "value": "Mono",
@@ -745,6 +745,10 @@
   "widgets.tracks.sub_remembered_note": {
     "value": "The subtitles you chose for this show can’t be shown with this video.",
     "description": "Subtitles tab of the player's track selector. A short reason under the first group of rows, shown only when the show's remembered subtitle choice was applied to this episode but this way of playing it can show none of it (the player cannot draw that subtitle itself and the server would have to re-encode the picture to do it), so Off is what is on screen. Wraps over several lines on the panel (three in English). No jargon: never say burn/remux/transcode."
+  },
+  "widgets.tracks.sub_remembered_note_movie": {
+    "value": "The subtitles you chose for this movie can’t be shown with this video.",
+    "description": "Subtitles tab of the player's track selector. The movie's twin of widgets.tracks.sub_remembered_note: a short reason under the first group of rows, shown only when the subtitle the viewer chose for this movie on an earlier play was applied again but this way of playing it can show none of it (the player cannot draw that subtitle itself and the server would have to re-encode the picture to do it), so Off is what is on screen. Wraps over several lines on the panel (three in English). No jargon: never say burn/remux/transcode."
   },
   "widgets.tracks.style": {
     "value": "Style",
