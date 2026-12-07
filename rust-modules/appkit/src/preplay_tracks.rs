@@ -33,8 +33,9 @@
 //! way the item arrives (the page's copy, a default fetch, a named version's fetch). Other
 //! readers read it; none keeps a second copy.
 //!
-//! **Host contract.** [`select`] writes a memo only for the half that differs from the standing pick,
-//! which the panel carries forward; a host that rebuilds a panel seeds it from the stored pick, never
+//! **Host contract.** [`select`] writes a memo only for the half that differs from the standing pick
+//! (on a movie also for the half the viewer pressed, [`TrackSet::own_memory`]), which the panel
+//! carries forward; a host that rebuilds a panel seeds it from the stored pick, never
 //! from the server's flags.
 
 use plx_data::metadata::sub_layout::{self, LangId, SubModel};
@@ -104,6 +105,14 @@ pub struct TrackSet<'a> {
     pub part_id: i64,
     pub audio: &'a [Stream],
     pub subs: &'a [Stream],
+    /// **The item keeps a memory of its own** (a movie, [`plx_media::route::RememberedFor::Movie`]), and a
+    /// press of a row writes that row's half even when it is the one already checked. The panel is
+    /// seeded from the server's selection, never from the memory, so the two can differ (a pick made on
+    /// another client, a write-back that was withheld); Play then starts on the memory, and an OK on the
+    /// checked row is the viewer saying "this one", which must reach the memory or the next play reverts.
+    /// An episode's memory is its show's: an OK on a checked row there writes nothing, as it always did,
+    /// so one episode's server selection does not overwrite the show's pick.
+    pub own_memory: bool,
 }
 
 /// What is chosen, as indices into [`TrackSet`]'s lists; `sub: None` is Off.
@@ -279,7 +288,8 @@ pub struct Selection {
 
 /// Apply `pick` over `standing` (the pick so far for this file, `set.part_id` its part): the new choice
 /// and everything [`commit`] writes. `None` for a drill-in or an index off the list. A subtitle row
-/// (Off or a track) replaces the standing subtitle, an audio pick keeps it.
+/// (Off or a track) replaces the standing subtitle, an audio pick keeps it. The memo is for the half
+/// that changed, or for the pressed half of an item with [`TrackSet::own_memory`].
 pub fn select(set: TrackSet<'_>, standing: Option<&PreplayPick>, pick: Pick) -> Option<Selection> {
     let now = chosen(set, standing);
     let mut next = now;
@@ -290,7 +300,7 @@ pub fn select(set: TrackSet<'_>, standing: Option<&PreplayPick>, pick: Pick) -> 
         Pick::Audio(i) => {
             set.audio.get(i)?;
             next.audio = i;
-            if i != now.audio {
+            if i != now.audio || set.own_memory {
                 audio_memo = plx_media::route::memo_of_audio(set.audio, i);
             }
         }
@@ -300,7 +310,7 @@ pub fn select(set: TrackSet<'_>, standing: Option<&PreplayPick>, pick: Pick) -> 
             }
             next.sub = row;
             sub = row.map_or(SubPick::Off, |i| SubPick::Track(set.subs[i].id));
-            if row != now.sub {
+            if row != now.sub || set.own_memory {
                 subtitle_memo = Some(row.map_or(SubtitleMemo::Off, |i| plx_media::route::memo_of_subtitle(&set.subs[i])));
             }
         }
@@ -343,7 +353,12 @@ impl PickerCore {
     }
 
     fn set(&self) -> TrackSet<'_> {
-        TrackSet { part_id: PreplayItem::of(&self.tracks).part_id, audio: &self.tracks.audio, subs: &self.tracks.subs }
+        TrackSet {
+            part_id: PreplayItem::of(&self.tracks).part_id,
+            audio: &self.tracks.audio,
+            subs: &self.tracks.subs,
+            own_memory: plx_media::route::RememberedFor::of_kind(&self.tracks.kind) == plx_media::route::RememberedFor::Movie,
+        }
     }
 
     pub fn tracks(&self) -> &plx_data::metadata::PreplayTracks {
@@ -524,7 +539,7 @@ mod tests {
     #[test]
     fn the_first_page_has_two_rows_reading_the_current_tracks() {
         let (audio, subs) = item();
-        let set = TrackSet { part_id: 9, audio: &audio, subs: &subs };
+        let set = TrackSet { part_id: 9, audio: &audio, subs: &subs, own_memory: false };
         let now = chosen(set, None);
         assert_eq!(now, Chosen { audio: 1, sub: None });
         let form = root_form(set, now);
@@ -683,7 +698,7 @@ mod tests {
     #[test]
     fn a_subtitle_pick_carries_both_ids_and_off_is_zero() {
         let (audio, subs) = item();
-        let set = TrackSet { part_id: 9, audio: &audio, subs: &subs };
+        let set = TrackSet { part_id: 9, audio: &audio, subs: &subs, own_memory: false };
         let on = select(set, None, Pick::Subtitle(Some(1))).unwrap();
         assert_eq!((on.audio_sid, on.subtitle_sid), (102, 202), "the audio half is kept, not erased");
         assert!(on.audio_memo.is_none() && on.subtitle_memo.is_some());
@@ -698,10 +713,44 @@ mod tests {
         assert_eq!(select(set, None, Pick::Audio(0)).unwrap().pick.sub, SubPick::Server);
     }
 
+    /// A picker core over `audio` and `subs` for an item of Plex type `kind` (an episode is of show `s1`).
+    fn core_of_kind(kind: &str, audio: &[Stream], subs: &[Stream]) -> PickerCore {
+        let mut tracks = core_of(audio, subs).tracks().clone();
+        tracks.kind = kind.into();
+        tracks.show_rk = if kind == "episode" { "s1".into() } else { String::new() };
+        PickerCore::new(tracks)
+    }
+
+    /// **An OK on a movie's checked row writes its half of the memory (review R1-2).** The panel shows the
+    /// server's selection, and the movie's own memory can name another track (a pick on another client, a
+    /// withheld write-back): Play would start on the memory, so the viewer's press of the checked row must
+    /// reach it, or the next play reverts. An episode's checked row writes nothing, as before: its memory
+    /// is the show's, and one episode's server selection must not overwrite the show's pick.
+    #[test]
+    fn an_ok_on_a_movies_checked_row_writes_the_memory_and_an_episodes_does_not() {
+        let (audio, subs) = item();
+        let mut movie = core_of_kind("movie", &audio, &subs);
+        assert_eq!(movie.now(), Chosen { audio: 1, sub: None }, "setup: the server selected French and no subtitle");
+        let audio_ok = movie.select(Pick::Audio(1)).unwrap();
+        assert_eq!(audio_ok.audio_memo.map(|m| m.lang), Some("fra".to_string()), "the checked French is remembered");
+        assert_eq!(audio_ok.subtitle_memo, None, "the half not pressed writes nothing");
+        let off_ok = movie.select(Pick::Subtitle(None)).unwrap();
+        assert_eq!(off_ok.subtitle_memo, Some(SubtitleMemo::Off), "the checked Off is remembered");
+        assert_eq!(off_ok.audio_memo, None, "the half not pressed writes nothing");
+
+        for kind in ["episode", "clip"] {
+            let mut other = core_of_kind(kind, &audio, &subs);
+            let ok = other.select(Pick::Audio(1)).unwrap();
+            assert_eq!((ok.audio_memo, ok.subtitle_memo), (None, None), "an OK on a {kind}'s checked audio chooses nothing");
+            let ok = other.select(Pick::Subtitle(None)).unwrap();
+            assert_eq!((ok.audio_memo, ok.subtitle_memo), (None, None), "an OK on a {kind}'s checked Off chooses nothing");
+        }
+    }
+
     #[test]
     fn an_audio_pick_changes_only_the_audio_and_a_drill_in_picks_nothing() {
         let (audio, subs) = item();
-        let set = TrackSet { part_id: 9, audio: &audio, subs: &subs };
+        let set = TrackSet { part_id: 9, audio: &audio, subs: &subs, own_memory: false };
         let sel = select(set, None, Pick::Audio(0)).unwrap();
         assert_eq!((sel.audio_sid, sel.subtitle_sid), (101, 0));
         assert!(sel.audio_memo.is_some() && sel.subtitle_memo.is_none());
@@ -791,7 +840,7 @@ mod tests {
     #[test]
     fn a_pick_seeds_the_rows_over_the_servers_flags() {
         let (audio, subs) = item();
-        let set = TrackSet { part_id: 9, audio: &audio, subs: &subs };
+        let set = TrackSet { part_id: 9, audio: &audio, subs: &subs, own_memory: false };
         let pick = PreplayPick { part_id: 9, audio_sid: 101, sub: SubPick::Track(202) };
         assert_eq!(chosen(set, Some(&pick)), Chosen { audio: 0, sub: Some(1) });
         let other_file = PreplayPick { part_id: 8, audio_sid: 101, sub: SubPick::Track(202) };

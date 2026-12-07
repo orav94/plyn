@@ -122,7 +122,10 @@ pick the viewer makes first carries its own write (after an audio pick, the forc
 frame is then written on its own, as any subtitle change during playback is, unless the Part carries a
 downloaded subtitle; a subtitle pick has no track left to find and writes nothing more). A pick on a
 trailer or extra, a pick the route refused (Force Direct Play), an automatic choice and an OK on the subtitle already
-showing are not remembered. A remembered Off and a remembered Forced only beat the account's rule
+showing are not remembered. The Audio & Subtitles panel opens on the server's selection, not on the
+memory, so on a movie the two can differ (a pick made in another Plex app, a write-back that was
+withheld): there an OK on the row already checked is remembered too, so the movie's next play starts on
+it. On an episode it is not, since its memory is the show's. A remembered Off and a remembered Forced only beat the account's rule
 and the server's embedded selection, and unlike a remembered track neither falls through to them
 (Forced only with no forced track shows nothing). A subtitle file the server has selected for the
 item, and that the app can draw, still shows first, whichever of the three was remembered. A selected
