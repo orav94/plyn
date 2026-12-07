@@ -1424,6 +1424,7 @@ fn hero_focus_stays_in_place_when_also_available_lands() {
     let before = hero::HeroSet {
         delete: false,
         play_trailer: false,
+        shuffle: false,
         watchlist: true,
         go_show: false,
         version: false,
@@ -1596,6 +1597,7 @@ fn a_pointer_lands_on_the_capsule_the_unfurl_drew() {
     let set = hero::HeroSet {
         delete: false,
         play_trailer: false,
+        shuffle: false,
         watchlist: true,
         go_show: false,
         version: false,
@@ -1608,7 +1610,7 @@ fn a_pointer_lands_on_the_capsule_the_unfurl_drew() {
     let index = hero::watch_index(set).unwrap();
     assert_eq!(hero::ctl_at(set, index - 1), Some(hero::HeroCtl::Watchlist));
     for unfurl in [0.2, 0.6, 1.0] {
-        let disc = hero::disc_caps_at(set, 230.0, 0.0, [0.0, 0.0, unfurl, 0.0, 0.0, 0.0], [201.0, 0.0, 267.0, 0.0, 0.0, 0.0]);
+        let disc = hero::disc_caps_at(set, 230.0, 0.0, [0.0, 0.0, unfurl, 0.0, 0.0, 0.0, 0.0], [201.0, 0.0, 267.0, 0.0, 0.0, 0.0, 0.0]);
         let widths = hero::HeroWidths {
             pill: 230.0,
             alt: 0.0,
@@ -1687,12 +1689,12 @@ fn hero_action_row_hit_matches_the_drawn_controls_at_every_set_size() {
                     );
                     sizes.insert(n);
                     for unfurl in [
-                        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-                        [0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
-                        [0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
-                        [0.3, 0.0, 0.7, 0.0, 0.0, 0.0],
-                        [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-                        [0.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+                        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                        [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+                        [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                        [0.3, 0.0, 0.7, 0.0, 0.0, 0.0, 0.0],
+                        [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                        [0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
                     ] {
                         screen.disc_unfurl = unfurl.map(Spring::at);
                         for scroll in [0.0, 48.0] {
@@ -3106,6 +3108,63 @@ fn hero_overflow_offers_play_trailer_and_launches_trailer_context() {
         other => panic!("expected TRAILER_CONTEXT PlayIntent, got {other:?}"),
     }
     clear();
+}
+
+/// **A show's page has its own Shuffle disc, beside the round actions, and only a show's page.** The
+/// disc takes no round slot and never brings the … up, so every other control stands where it stands
+/// without it (owner decision: nothing on the show page moves). OK on it asks the item menu's own
+/// Shuffle on the page's SHOW (never the on-deck episode the menu's other rows address). It is never
+/// a row of the …. With no driver composed it is drawn but owns no stop, and a press that reaches it
+/// anyway does nothing, as for Play. A movie's and an episode's page have no Shuffle.
+#[test]
+fn a_shows_page_has_a_shuffle_disc_beside_its_actions_that_asks_the_item_menus_shuffle_on_the_show() {
+    let sid = ServerId::UNSET;
+    {
+        let _guard = install(detail(sid, "show"));
+        let mut screen = bare(&_guard, sid, "show");
+        let set = screen.hero_set(test_store().view());
+        assert!(set.shuffle, "a show with seasons offers Shuffle");
+        let (ctls, n) = hero::hero_ctls(set);
+        let (plain, m) = hero::hero_ctls(hero::HeroSet { shuffle: false, ..set });
+        let without: Vec<_> = ctls[..n].iter().copied().filter(|c| *c != hero::HeroCtl::Shuffle).collect();
+        assert_eq!(without, plain[..m], "Shuffle moves no other control");
+        assert!(!ctls[..n].contains(&hero::HeroCtl::More), "no … for Shuffle: {:?}", &ctls[..n]);
+        let (_, round) = hero::actions(set);
+        assert_eq!(hero::index_of(set, hero::HeroCtl::Shuffle), Some(1 + round), "right after the round actions");
+        let more_focus = Some(FocusKey { entry: screen.entry, elem: hero::ELEM_MORE });
+        assert!(
+            screen.hero_overflow(more_focus, test_store().view(), plx_machine::machine::InstanceId(1)).is_none(),
+            "this show page has no … at all"
+        );
+        let (_, effects) = step(&mut screen, &ScreenEvent::Activate(hero::ELEM_SHUFFLE), Some(hero::ELEM_SHUFFLE));
+        assert_eq!(item_menu_acts(&effects), [crate::registry::ItemMenuAction::Shuffle("show".into())]);
+        clear();
+    }
+    {
+        let _guard = install(detail(sid, "show"));
+        NO_DRIVER.with(|flag| flag.set(true));
+        let mut screen = bare(&_guard, sid, "show");
+        let set = screen.hero_set(test_store().view());
+        assert!(hero::index_of(set, hero::HeroCtl::Shuffle).is_some(), "drawn, disabled, with no driver");
+        let stops = hero::Stops { full_trailer: false, no_playback: true };
+        let (stop_ctls, k) = hero::visible_ctls(set, stops);
+        assert!(!stop_ctls[..k].contains(&hero::HeroCtl::Shuffle), "no stop with no driver");
+        let (_, effects) = step(&mut screen, &ScreenEvent::Activate(hero::ELEM_SHUFFLE), Some(hero::ELEM_SHUFFLE));
+        NO_DRIVER.with(|flag| flag.set(false));
+        assert!(item_menu_acts(&effects).is_empty(), "a press with no driver shuffles nothing");
+        clear();
+    }
+
+    for kind in ["movie", "episode"] {
+        let _guard = install(Detail { sid, rk: kind.into(), kind: kind.into(), part: "/library/parts/1".into(),
+            seasons: vec![season(1)], ..Default::default() });
+        let mut screen = bare(&_guard, sid, kind);
+        let set = screen.hero_set(test_store().view());
+        assert!(!set.shuffle && hero::index_of(set, hero::HeroCtl::Shuffle).is_none(), "{kind}");
+        let (_, effects) = step(&mut screen, &ScreenEvent::Activate(hero::ELEM_SHUFFLE), Some(hero::ELEM_SHUFFLE));
+        assert!(item_menu_acts(&effects).is_empty(), "a stale Shuffle press on a {kind}'s page shuffles nothing");
+        clear();
+    }
 }
 
 #[test]
@@ -5995,7 +6054,7 @@ fn named<'a>(row: &'a [(String, Option<String>)], id: &str) -> Option<&'a str> {
 /// **Every hero control that plays a title or writes to one names the title it acts on**, so the harness
 /// can make a press say which title it means. On a show that has been STARTED that is the on-deck
 /// episode, not the page's key: Play and Restart play it, the watched toggle writes it, and only the
-/// bookmark acts on the page's own item. The controls that open a menu or a panel carry none. With two
+/// bookmark and the Shuffle disc act on the page's own item. The controls that open a menu or a panel carry none. With two
 /// versions the show has four actions, so Restart and Version are rows of …, not hero controls.
 #[test]
 fn a_started_shows_hero_controls_name_the_on_deck_episode_they_act_on() {
@@ -6015,6 +6074,8 @@ fn a_started_shows_hero_controls_name_the_on_deck_episode_they_act_on() {
             owned("hero.play", Some("e2")),
             owned("hero.watchlist", Some("show")),
             owned("hero.mark_watched", Some("e2")),
+            // The show's own Shuffle disc stands after the round actions and plays the page's show.
+            owned("hero.shuffle", Some("show")),
             // Play from Start and Play Version are four actions in, so they live under … (VER-8)
             owned("hero.more", None),
         ]
@@ -6129,6 +6190,7 @@ fn the_hero_controls_that_play_or_write_have_a_subject_and_the_rest_have_none() 
         (hero::HeroCtl::MarkWatched, true),
         (hero::HeroCtl::MarkUnwatched, true),
         (hero::HeroCtl::Watchlist, true),
+        (hero::HeroCtl::Shuffle, true),
         (hero::HeroCtl::GoToShow, false),
         (hero::HeroCtl::Alt, false),
         (hero::HeroCtl::Version, false),

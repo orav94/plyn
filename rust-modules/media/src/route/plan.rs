@@ -1493,8 +1493,9 @@ pub struct ResolveEnv {
     pub queue_show_rk: String,
     /// An explicit queue-item handoff reuses the existing queue instead of POSTing a new tail.
     pub queue_continuation: Option<super::queue_navigation::QueueContinuation>,
-    /// Existing server PlayQueue ID from an external controller (`playMedia` `containerKey`) to adopt
-    /// via `GET /playQueues/{id}` before falling back to creating a new PlayQueue.
+    /// Existing server PlayQueue ID the play stays in (an external controller's `playMedia`
+    /// `containerKey`, or a shuffled queue the viewer started: `decision::PlaybackRequest::adopted_play_queue`),
+    /// adopted via `GET /playQueues/{id}` before falling back to creating a new PlayQueue.
     pub adopted_play_queue: Option<i64>,
     /// Hero preview. Skip the PlayQueue entirely, and refuse anything that is not a direct play.
     pub preview: bool,

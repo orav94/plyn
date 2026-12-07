@@ -1060,6 +1060,24 @@ rows precede the selected one but the answer's window opens on it, the existing 
 (owner's TV or a mock-free read-only probe): play an episode from the middle of a season and read
 the `playQueueSelectedItemOffset` and the first row of the log's queue line.
 
+### A shuffled PlayQueue — Shuffle on a show or a season (spec-derived, NOT yet observed live)
+
+The item menu's Shuffle asks for the queue of the CONTAINER, shuffled, with no `key`: the server
+picks the order and the first item, which is the answer's selected row.
+
+```
+POST /playQueues?type=video&uri=server://{machine}/com.plexapp.plugins.library/library/metadata/{showOrSeasonRk}
+                 &shuffle=1&repeat=0      (no `key`, no `continuous`)
+```
+
+`docs/plex-openapi.json` documents `shuffle` ("Whether to shuffle the playlist") on this POST and a
+show or season as a valid `uri`. The app believes the answer only when its selected row is an episode
+with a part (`PlayQueueResult::shuffled_start`); anything else plays nothing and opens the show's
+page. The queue is then read and kept like any other (`GET /playQueues/{id}`, above), by its id.
+`tests/mock_pms.py` answers it with a fixed permutation (`shuffled_episodes_of`). To verify live:
+Shuffle a show on the owner's TV (or a read-only probe of a scratch server) and read the log's
+`shuffle: queue id=… rows=…` and `playqueue:` lines.
+
 ### Show chain (verified against a show, ratingKey 1857)
 
 ```

@@ -41,6 +41,45 @@ successors, and Previous then had nowhere to go.
 The show-based answer is believed only when its selected row is the episode asked for; otherwise
 the play falls back to the episode-only request.
 
+## Shuffle
+
+**Shuffle** plays every episode of a show, or of one season, in an order the server picks. It is a
+row of the hold menu of a show card (not a Continue Watching deck card) and of a season tab on the
+show's page, and a round disc of its own on the show page's hero row, right after the round
+actions (beside Audio & Subtitles). The disc takes none of the row's round slots and is never a
+row of the `…`, so the rest of the row stands where it stands without it (`hero::hero_ctls`); with
+no playback driver it is drawn disabled and owns no focus stop, like Play. Movies, episodes,
+season cards and collections have no Shuffle.
+
+The press creates ONE PlayQueue of the container, the only request in the app that sends
+`shuffle=1` (`Client::create_shuffled_play_queue`):
+
+```
+POST /playQueues?type=video&uri=server://{machine}/com.plexapp.plugins.library/library/metadata/{showOrSeasonRk}
+                 &shuffle=1&repeat=0      (no `key`, no `continuous`)
+```
+
+The server picks the first episode as well as the order: the queue's selected row plays from its
+beginning, whatever its resume point. The POST runs off the frame on a worker of its own
+(`app/shuffle.rs`) under the same menu-play wait a show card's Play uses (`MenuPlayAwait`), so it is
+bounded and superseded the same way; an answer with no playable selected episode (no server, a
+refused POST, a server that answers the show's own row) lands on the show's page instead. Nothing
+falls back to an unshuffled queue. Every other play still sends `shuffle=0`.
+
+While that queue plays, its own order is the authority. Next, Previous, Up Next and autoplay step to
+the queue's neighbouring rows, as they do in any queue; the queue's first row has no Previous and its
+last row ends playback as a show's last episode does. Auto-advance settings apply unchanged. The play
+keeps the queue's id (`PlaybackRequest::adopted_play_queue`, shared with a Companion controller's
+adopted queue), Next and Previous carry it on, and every re-resolve of a play in it (a retry, a quality
+change, a foreground restore) re-reads that queue around the playing row (`route::kept_queue`)
+instead of building a new show-keyed queue, which would come back in broadcast order. The player
+shows no shuffle indicator: the context line's season and episode numbers already show the order.
+
+A shuffled play changes nothing about Play or Resume on the show afterwards: the server's on-deck
+episode decides them, and each episode reports its progress and watched state through the ordinary
+timeline. `tests/mock_pms.py` answers a `shuffle=1` show or season queue with every episode under it
+in a fixed permutation (queue id 2), so a test can assert the order.
+
 ## Queue continuity and maintenance
 
 The feature reuses the existing player screen, focus engine, transport widget, seek request and
@@ -54,13 +93,15 @@ Its main files are:
 | `appkit/src/player_hud/state.rs` | One default disc row and its availability |
 | `appkit/src/player_hud/classic.rs` | The baseline row's shared HStack geometry (width and band); `render.rs` draws the row and its icons from the compiled `builtin:classic` |
 | `media/src/route/queue_navigation.rs` | Queue neighbors and continuation |
-| `plex/src/plex/timeline.rs` | `create_play_queue`: an episode's queue is built from its show, so the episodes before it are in it |
+| `plex/src/plex/timeline.rs` | `create_play_queue`: an episode's queue is built from its show, so the episodes before it are in it; `create_shuffled_play_queue`: Shuffle's queue |
+| `src/app/shuffle.rs` | Shuffle's queue request, off the frame, under the menu-play wait |
 | `plex/src/plex/session/playback_options.rs` | Independent preference types and defaults |
 | `plex/src/plex/queue_window.rs` | Read the existing PlayQueue around a target item |
 | `src/app/playback/queue_transport.rs` | Queue handoff shared with Up Next |
 
 Queue handoffs preserve the PlayQueue ID, selected item ID and known rows through the shared
-resolve environment. Creating a replacement queue from its remaining tail would lose Previous.
+resolve environment. A play in a queue it must keep (a shuffled one, or a Companion controller's)
+carries the queue's ID across handoffs and re-resolves (see Shuffle above). Creating a replacement queue from its remaining tail would lose Previous.
 Each handoff reads the existing window around the target item ID using
 `GET /playQueues/{playQueueId}` with `center`, `window`, `includeBefore`, `includeAfter` and
 `own=0`, as specified in `docs/plex-openapi.json`. Expired, unavailable or mismatched windows

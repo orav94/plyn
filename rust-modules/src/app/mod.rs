@@ -74,6 +74,7 @@ pub(crate) mod platform;
 mod runtime_owners;
 pub(crate) mod chrome;
 mod collections_probe;
+mod shuffle;
 pub(crate) mod companion;
 pub(crate) mod content;
 pub(crate) mod deeplink;

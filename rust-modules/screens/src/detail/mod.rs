@@ -907,7 +907,8 @@ impl DetailScreen {
                 hero::HeroCtl::Restart | hero::HeroCtl::Version | hero::HeroCtl::AudioSubtitles => true,
                 // Never moved into the menu (`hero::overflow_ctls`): they keep their own disc or pill.
                 hero::HeroCtl::Play | hero::HeroCtl::Trailer | hero::HeroCtl::Alt | hero::HeroCtl::Watchlist
-                | hero::HeroCtl::MarkWatched | hero::HeroCtl::MarkUnwatched | hero::HeroCtl::More => false,
+                | hero::HeroCtl::MarkWatched | hero::HeroCtl::MarkUnwatched | hero::HeroCtl::More
+                | hero::HeroCtl::Shuffle => false,
             })
             .copied()
             .collect();
@@ -3528,7 +3529,7 @@ impl DetailScreen {
                 ctl => {
                     let icon = match ctl {
                         hero::HeroCtl::Restart | hero::HeroCtl::Trailer | hero::HeroCtl::GoToShow | hero::HeroCtl::Version
-                        | hero::HeroCtl::AudioSubtitles => hero::face(ctl).map(|f| f.0).unwrap_or_else(|| unreachable!()),
+                        | hero::HeroCtl::AudioSubtitles | hero::HeroCtl::Shuffle => hero::face(ctl).map(|f| f.0).unwrap_or_else(|| unreachable!()),
                         hero::HeroCtl::More => plx_ui::icons::Icon::More,
                         hero::HeroCtl::MarkWatched => plx_ui::icons::Icon::Check,
                         hero::HeroCtl::MarkUnwatched => plx_ui::icons::Icon::Minus,
@@ -4825,6 +4826,9 @@ impl DetailScreen {
         hero::HeroSet {
             delete: self.delete_allowed && self.detail(meta).and_then(hero_delete_subject).is_some(),
             play_trailer: self.detail(meta).and_then(hero::trailer_play).is_some(),
+            // A show's page with seasons to shuffle (never a movie, an episode or a collection). Its
+            // disc plays, so with no driver composed it is drawn disabled and owns no stop, as Play.
+            shuffle: self.detail(meta).is_some_and(|d| d.kind == "show" && !d.seasons.is_empty()),
             version: self.detail(meta).is_some_and(|d| hero_versions(d).len() >= 2),
             tracks: self.detail(meta).is_some_and(|d| meta.has_preplay_tracks(d.sid, d.play_rk(), taken_version(d))),
             go_show: self.detail(meta).is_some_and(|d| hero::go_to_show_target(d).is_some()),
@@ -5039,6 +5043,19 @@ impl DetailScreen {
                 let Some((show_rk, season)) = hero::go_to_show_target(d) else { return };
                 fx.push(Fx::App(AppFx::ItemMenu(crate::registry::ItemMenuReq {
                     act: crate::registry::ItemMenuAction::GoToShow(show_rk.to_string(), season as i32),
+                    sid: d.sid,
+                    item: None,
+                    season: None,
+                    loaded_episode: false,
+                    from_home: false,
+                })));
+            }
+            // The item menu's own Shuffle (`Action::Shuffle`), on the page's show: one app door for
+            // the card's, the season tab's and this disc's press, as Go to Show shares the menu's.
+            hero::HeroCtl::Shuffle => {
+                let Some(d) = self.detail(meta).filter(|d| d.kind == "show") else { return };
+                fx.push(Fx::App(AppFx::ItemMenu(crate::registry::ItemMenuReq {
+                    act: crate::registry::ItemMenuAction::Shuffle(d.rk.clone()),
                     sid: d.sid,
                     item: None,
                     season: None,
@@ -5287,7 +5304,8 @@ pub(crate) fn hero_control_subject<'a>(
     match ctl {
         HeroCtl::Play | HeroCtl::Restart => Some(if d.is_show { d.play_rk() } else { selected.map_or(d.play_rk(), |m| m.rk.as_str()) }),
         HeroCtl::MarkWatched | HeroCtl::MarkUnwatched => Some(d.resume_episode().map_or(d.rk.as_str(), |ep| ep.rk.as_str())),
-        HeroCtl::Watchlist | HeroCtl::Trailer => Some(d.rk.as_str()),
+        // Shuffle plays the page's show (its own key), as the item menu's Shuffle row acts on its item.
+        HeroCtl::Watchlist | HeroCtl::Trailer | HeroCtl::Shuffle => Some(d.rk.as_str()),
         HeroCtl::GoToShow | HeroCtl::Alt | HeroCtl::Version | HeroCtl::AudioSubtitles | HeroCtl::More => None,
     }
 }

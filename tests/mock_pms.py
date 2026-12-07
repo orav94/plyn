@@ -693,6 +693,26 @@ def show_episodes_of(items, show_rk):
     return show
 
 
+def shuffled_episodes_of(items, container):
+    """The rows of a `shuffle=1` PlayQueue built from `container` (a show or a season): its episodes
+    in a FIXED permutation of (season, episode) order, so a test can assert the order a shuffled play
+    follows. The permutation is a seeded shuffle keyed on the container's ratingKey, the same on
+    every run, and never broadcast order for two or more episodes (it is rotated by one if the seed
+    happens to leave it unchanged)."""
+    if container["type"] == "show":
+        rows = show_episodes_of(items, str(container["ratingKey"]))
+    elif container["type"] == "season":
+        rows = [x for x in show_episodes_of(items, str(container["parentRatingKey"]))
+                if str(x.get("parentRatingKey")) == str(container["ratingKey"])]
+    else:
+        return [container]
+    order = list(rows)
+    random.Random(f"shuffle:{container['ratingKey']}").shuffle(order)
+    if len(order) > 1 and order == rows:
+        order = order[1:] + order[:1]
+    return order
+
+
 class Library:
     """Two sections — movies (key 1) and shows (key 2) — with people, genres, collections,
     seasons, episodes, media parts, chapters, markers, watch state and blur colours. Generated
@@ -4336,6 +4356,19 @@ class MockPms:
             # harness's recorded cases were taken against.
             if it is None:
                 queue = []
+            elif q.get("shuffle") == "1" and it["type"] in ("show", "season"):
+                # A shuffled play of a show or a season (the app's Shuffle), in every library: no
+                # recorded case sends `shuffle=1`, so none depends on the queue of one. Every
+                # episode under it in a fixed permutation, the first one selected, retained under
+                # its own queue id (2) so a window read of it never meets the ordinary queue's rows.
+                rows = [dict(x, playQueueItemID=n) for n, x in
+                        enumerate(shuffled_episodes_of(lib.items, it), start=1)]
+                with self.lock:
+                    self.play_queues[2] = rows
+                    self.play_queue_selected[2] = 1
+                return j(self.container(Metadata=rows, playQueueID=2, playQueueSelectedItemID=1,
+                                        playQueueSelectedItemOffset=0, playQueueTotalCount=len(rows),
+                                        playQueueVersion=1, playQueueShuffled=1))
             elif (it["type"] == "show" and keyed is not None and keyed["type"] == "episode"
                     and keyed["grandparentRatingKey"] == str(it["ratingKey"])
                     and (isinstance(lib, CatalogLibrary)
@@ -5247,6 +5280,28 @@ def selftest():
     assert [int(row["ratingKey"]) for row in movie] == [VERIFY_SHOW_RK], \
         "a key that is not one of the show's episodes does not make a queue of the show"
     assert queue_keys(next_base, V1_RATING_KEY) == [V1_RATING_KEY, V3_RATING_KEY], "the episode ask is unchanged"
+    # A SHUFFLED queue of the show (or its season): every episode, a fixed permutation that is not
+    # broadcast order, the first selected, under its own queue id; the same answer every time.
+    def shuffled(base, container_rk):
+        uri = urllib.parse.quote(f"server://machine/com.plexapp.plugins.library/library/metadata/{container_rk}")
+        request = urllib.request.Request(
+            base + f"/playQueues?type=video&uri={uri}&shuffle=1&repeat=0", method="POST")
+        return json.load(urllib.request.urlopen(request))["MediaContainer"]
+
+    mixed = shuffled(next_base, VERIFY_SHOW_RK)
+    assert [int(row["ratingKey"]) for row in mixed["Metadata"]] == [V3_RATING_KEY, V1_RATING_KEY], mixed
+    assert (mixed["playQueueID"], mixed["playQueueSelectedItemID"], mixed["playQueueShuffled"]) == (2, 1, 1)
+    assert shuffled(next_base, VERIFY_SHOW_RK)["Metadata"] == mixed["Metadata"], "a fixed permutation"
+    assert [int(row["ratingKey"]) for row in shuffled(next_base, VERIFY_SEASON_RK)["Metadata"]] == \
+        [V3_RATING_KEY, V1_RATING_KEY], "a season shuffles its own episodes"
+    window = json.load(urllib.request.urlopen(next_base + "/playQueues/2?center=2&window=5&own=0"))["MediaContainer"]
+    assert [int(row["ratingKey"]) for row in window["Metadata"]] == [V3_RATING_KEY, V1_RATING_KEY]
+    assert queue_keys(next_base, V1_RATING_KEY) == [V1_RATING_KEY, V3_RATING_KEY], "an ordinary queue is not shuffled"
+    eight = {1: {"type": "show", "ratingKey": 1},
+             **{10 + n: {"type": "episode", "ratingKey": 10 + n, "grandparentRatingKey": "1",
+                         "parentRatingKey": 5, "parentIndex": 1, "index": n} for n in range(1, 9)}}
+    order = [x["index"] for x in shuffled_episodes_of(eight, eight[1])]
+    assert sorted(order) == list(range(1, 9)) and order != sorted(order), order
     assert queue_keys(next_base, V2_RATING_KEY) == [V2_RATING_KEY], "a movie never follows a show"
     first_part, first_streams = part_streams(next_base, V1_RATING_KEY)
     second_part, second_streams = part_streams(next_base, V3_RATING_KEY)

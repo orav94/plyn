@@ -979,6 +979,35 @@ pub(crate) fn commit_track(
     true
 }
 
+/// **Start a shuffled play** from a browse surface (`app::shuffle`, a Shuffle press's landing): the
+/// selected episode of the server's shuffled `queue`, from its beginning, in that queue
+/// (`route::request_play_shuffled`), so Next, Previous and Up Next follow the queue's order to its
+/// end. The captured-row launch's ritual otherwise ([`play_item_now`]): the old descriptor retired
+/// and the episode's own fetched for the HUD, the player pushed over the page the press came from.
+/// `false` when nothing was requested (the queue starts on nothing playable, or the request door
+/// refused), and the caller lands on the show's page instead.
+pub(super) fn play_shuffled(
+    ps: &mut plx_media::route::PlaybackSession,
+    pa: &mut plx_media::player::adapter::PlayerAdapter,
+    queue: &plx_plex::plex::PlayQueueResult,
+    hud_ms: u32,
+    pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
+    bridge: &mut super::bridge::Bridge,
+) -> bool {
+    let Some(row) = queue.shuffled_start().cloned() else { return false };
+    let context = plx_ui::fmt::episode_kicker(row.season, row.index, &row.title);
+    let prior_cur = plx_media::route::cur_sid(ps);
+    let prior_req = plx_media::route::request_sid(ps);
+    if !plx_media::route::request_play_shuffled(ps, bridge.metadata_mut(), start_caps(), queue, &context) {
+        return false;
+    }
+    retire_overwritten_request_ephemeral(prior_req, row.sid, prior_cur);
+    bridge.metadata_run(plx_data::stores::metadata::MetadataCmd::SetNowPlaying(None));
+    bridge.metadata_run(plx_data::stores::metadata::MetadataCmd::RequestDetail { sid: row.sid, rk: row.rk });
+    start_playback(ps, pa, 0, Origin::Here, hud_ms, None, pages, bridge);
+    true
+}
+
 pub(super) fn play_queue_row(
     ps: &mut plx_media::route::PlaybackSession,
     pa: &mut plx_media::player::adapter::PlayerAdapter,

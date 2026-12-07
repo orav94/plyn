@@ -42,6 +42,17 @@ impl QueueContinuation {
         Some(Self { id, version: 0, rows: Arc::new(rows), selected, stop: 0 })
     }
 
+    /// A queue just CREATED (a shuffled play's POST answer), at its own version, positioned on
+    /// `target`. Nothing was stopped for it, so its window re-read waits for no report.
+    pub(super) fn created(id: String, version: i64, rows: Vec<QueueRow>, target: &QueueRow) -> Option<Self> {
+        Self::from_queue(id, rows, target).map(|queue| Self { version: version.max(0), ..queue })
+    }
+
+    /// The server's id of this queue.
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+
     /// This continuation, its window re-read set to wait for the stops announced up to `stop`.
     #[cfg(test)]
     pub(super) fn awaiting(self, stop: u64) -> Self {
@@ -240,6 +251,35 @@ mod tests {
         // Empty/expired/wrong-item windows cannot discard the known predecessor or selection.
         assert_eq!(handoff.with_window(0, Vec::new()).resolve().rows.len(), 2);
         assert_eq!(handoff.with_window(0, rows[2..].to_vec()).resolve().item_id, "12");
+    }
+
+    /// **In a shuffled queue the neighbours are the queue's, not the show's.** Rows in the
+    /// server's shuffled order (episodes 3, 1, 4, 2): Previous and Next of episode 1 are episodes 3
+    /// and 4, the first row has no Previous and the last no Next, whatever the episode numbers say.
+    #[test]
+    fn queue_navigation_neighbors_of_a_shuffled_queue_follow_the_queue_order() {
+        let sid = ServerId::from_raw(1);
+        let rows: Vec<_> = [(9003, "103", 3), (9001, "101", 1), (9004, "104", 4), (9002, "102", 2)]
+            .into_iter()
+            .map(|(item_id, rk, index)| QueueRow {
+                item_id,
+                sid,
+                rk: rk.into(),
+                kind: "episode".into(),
+                season: 1,
+                index,
+                ..Default::default()
+            })
+            .collect();
+        let step = |item_id, rk, step| neighbor_of(&rows, item_id, sid, rk, step).map(|r| r.rk.as_str());
+        assert_eq!(step(9001, "101", QueueStep::Previous), Some("103"));
+        assert_eq!(step(9001, "101", QueueStep::Next), Some("104"));
+        assert_eq!(step(9003, "103", QueueStep::Previous), None, "the queue's first row");
+        assert_eq!(step(9002, "102", QueueStep::Next), None, "the queue's last row ends the queue");
+        let created = QueueContinuation::created("91".into(), 3, rows.clone(), &rows[0]).unwrap();
+        let landed = created.resolve();
+        assert_eq!((landed.item_id.as_str(), landed.version), ("9003", 3));
+        assert_eq!(landed.up_next.map(|u| u.rk), Some("101".to_string()), "Up Next is the queue's next row");
     }
 
     #[test]
