@@ -408,7 +408,7 @@ fn the_animation_speed_picker_writes_install_wide_and_reverts_on_a_refused_write
     let _serial = plx_base::testlock::serial();
     let _session = plx_plex::plex::session::TempSession::new("picker-animation-speed");
     assert_eq!(PickerKind::AnimationSpeed.kind(), None, "listed by the Settings root, not a field list");
-    assert_eq!(PickerKind::AnimationSpeed.parent(), crate::family::SettingsPage::Root);
+    assert_eq!(PickerKind::AnimationSpeed.parent_title(), plx_os::i18n::msg::settings_title());
     let options = field_options(PickerKind::AnimationSpeed, Quality::Original, DirectPlayMode::Auto, None);
     assert_eq!(options, [
         (plx_os::i18n::msg::settings_animation_speed_normal().to_string(), Value::AnimationSpeed(AnimationSpeed::Normal)),
