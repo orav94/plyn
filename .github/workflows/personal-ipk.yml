@@ -1,0 +1,253 @@
+# PERSONAL, FORK-ONLY WORKFLOW. It is not meant for the upstream repository and the job below
+# refuses to run there. It has NOT been run yet: nothing in it was executed on a runner when it was
+# written (the ARM toolchain exists only for arm64 Linux and macOS), so treat the first run as its test.
+#
+# WHAT IT BUILDS: one installable `.ipk` of the branch it is dispatched on (meant for
+# `personal/integration`), as `make RELEASE=1 FLAVOR=debug`:
+#
+#   * RELEASE=1 is the shipping feature set, `--no-default-features --features play-uri,play-feed`
+#     (Makefile, RUST_BUILD_FEATURES / RUST_FEATFLAGS). It drops `devtools` (the on-screen frame
+#     counter), `devtriggers` (the `/tmp/plxnative-*` trigger surface, the remote FIFO, the capture
+#     listener) and `threadcheck`. Without `devtriggers` the Watchlist add/remove writes go out: only
+#     a `devtriggers` build refuses them (rust-modules/plex/src/plex/watchlist.rs, `permit_write`).
+#   * FLAVOR=debug is the install identity `com.beb.plxnative.debug`: its own launcher tile
+#     ("Plyn debug"), sign-in and runtime root, so it installs BESIDE the stable app
+#     (`com.beb.plxnative`) and never over it. Upstream never publishes this id, so no Homebrew
+#     Channel repository can offer an "update" that replaces the personal build. `FLAVOR=debug
+#     RELEASE=1` is a combination the Makefile and ci/check-package.py both name as real.
+#   * NO TELEMETRY: no `secrets.*` and no `vars.*` are read anywhere in this file, the four endpoint
+#     variables are set EMPTY for the whole job, and a step after packaging fails the job if a Sentry
+#     DSN or a PostHog key is found in the packaged bytes.
+#
+# HOW TO RUN IT: Actions tab of the fork, "personal ipk (fork only)", "Run workflow", choose the
+# branch. GitHub lists a `workflow_dispatch` workflow only when this file is also on the fork's
+# DEFAULT branch, and Actions must be enabled on the fork. The artifact is
+# `plyn-personal-<commit sha>`, holding `com.beb.plxnative.debug_<version>_arm.ipk`.
+#
+# Modelled on ci.yml's `cross-build` job: same runner, same pinned actions, same caches and NDK
+# step. The differences are RELEASE=1 on every make invocation, the telemetry audit, the binary
+# size printed instead of gated, and no font hinting audit.
+name: personal ipk (fork only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  personal-ipk:
+    name: personal release-featured ipk (com.beb.plxnative.debug, no telemetry)
+    # Never in the upstream repository: this is one owner's build, not a project artifact.
+    if: github.repository != 'plyn-tv/plyn'
+    # MUST be arm64 Linux, as in ci.yml: webosbrew/native-toolchain publishes no linux-x86_64 build.
+    runs-on: ubuntu-24.04-arm
+    # build-package.yml, the other RELEASE=1 build, measured at most 15.4 min with every cache
+    # cold and has a 35 min limit. This job also runs cold on its first dispatch (NDK download, every
+    # pinned archive, FFmpeg, libass, Sentry Native, a fat-LTO Rust build), so about 2.5x that.
+    timeout-minutes: 40
+    env:
+      # The four telemetry endpoints, EMPTY on purpose and for every step. The Makefile reads an
+      # empty value as absent ("Absent file, absent key, EMPTY value -> the constant is None", the
+      # TELEMETRY_JSON block), `?=` leaves a variable the environment already defines alone, and
+      # the crate reads all four through `non_empty(option_env!(..))`
+      # (rust-modules/telemetry/src/telemetry/sender.rs), so blank and unset both compile to `None`.
+      # Named here rather than left out so that a repository variable or a stray
+      # pkg/telemetry.local.json cannot supply one, and so the audit step below has something to
+      # point at. build-package.yml declares the unused pair empty the same way.
+      PLX_SENTRY_DSN: ''
+      PLX_POSTHOG_KEY: ''
+      PLX_SENTRY_DSN_DEV: ''
+      PLX_POSTHOG_KEY_DEV: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Say what is being built
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          echo "building $REF_NAME at $SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$REF_NAME" != personal/integration ]; then
+            echo "::warning::dispatched on '$REF_NAME', not personal/integration: the artifact is a build of that branch."
+          fi
+
+      - name: Install the pinned Rust and the armv7 target
+        # rust-modules/rust-toolchain.toml's release, with the prebuilt ARMv7 std.
+        uses: ./.github/actions/rust-toolchain
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # RELEASE=1 builds into rust-modules/target-release (the Makefile's RUST_TDIR), not the
+          # `target` ci.yml caches, so the target directory is named and the key is this job's own.
+          workspaces: rust-modules -> target-release
+          key: armv7-release
+
+      - name: Cache the pinned downloads
+        uses: ./.github/actions/deps-cache
+
+      - id: ndk
+        uses: ./.github/actions/webos-ndk
+
+      - name: Cache the bundled FFmpeg
+        # ci.yml's step and paths. Only the key's prefix differs: RELEASE=1 configures FFmpeg
+        # differently (no swscale, no mpeg1/mpegts), ci/build-ffmpeg.sh keeps that tree beside the
+        # dev one under its own name, and a key shared with ci.yml would restore a cache holding
+        # only the dev tree and never save the release one.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/plxnative/ffmpeg
+          key: ffmpeg-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ci/build-ffmpeg.sh', 'ci/deps.py', 'ci/dependencies.json', 'ci/arm-cc.py', 'ci/check-link-evidence.py', 'ci/stage-link-evidence.py', '.github/actions/webos-ndk/action.yml') }}
+
+      - name: Build
+        # RELEASE=1 is not persistent: it is on EVERY make invocation that builds or packages.
+        env:
+          WEBOS_SDK: ${{ steps.ndk.outputs.sdk-dir }}
+        run: make RELEASE=1 FLAVOR=debug WEBOS_SDK="$WEBOS_SDK" -j"$(nproc)"
+
+      - name: Package
+        # `make ipk` ends with ci/check-package.py and ci/check-packaged-elf.py on the package itself.
+        env:
+          WEBOS_SDK: ${{ steps.ndk.outputs.sdk-dir }}
+        run: make RELEASE=1 FLAVOR=debug ipk WEBOS_SDK="$WEBOS_SDK"
+
+      - name: The configuration that was asked for is the one that was built
+        run: |
+          set -euo pipefail
+          # Decoded by check-package.py from the Makefile's own flag strings, as build-package.yml
+          # does: every stamp carries `--no-default-features`, so a grep for it proves nothing.
+          [ "$(python3 ci/check-package.py --print-build-config pkg/.build-config)" = release ] \
+            || { echo "::error::RELEASE=1 did not take: pkg/.build-config says [$(cat pkg/.build-config)]"; exit 1; }
+          # `print-*` goals are pure queries and build nothing.
+          appid=$(make -s print-appid RELEASE=1 FLAVOR=debug)
+          [ -n "$appid" ] && [ "$appid" != com.beb.plxnative ] \
+            || { echo "::error::the packaged id is '$appid': this build must not use the stable id"; exit 1; }
+          [ "$(ls pkg/*.ipk | wc -l)" -eq 1 ] && ls "pkg/${appid}"_*_arm.ipk >/dev/null \
+            || { echo "::error::expected exactly one $appid package, pkg/ holds: $(ls pkg/*.ipk 2>&1)"; exit 1; }
+          echo "packaged $(ls pkg/*.ipk) from [$(cat pkg/.build-config)]"
+
+      - name: No telemetry endpoint in the package (gating)
+        # Two independent witnesses, and either one failing fails the job.
+        #
+        # 1. THE BUILD'S OWN RECORD. The Makefile hashes the four endpoint values into the stamp's
+        #    `+tel:` field (TELEMETRY_CFG). All four empty has one hash, computed here the same way.
+        # 2. THE PACKAGED BYTES, read out of the .ipk the artifact step uploads, with the two patterns
+        #    upstream's release audit uses (ci/gen-release-audit.py, `telemetry_endpoints`) on every
+        #    payload file, plus any `key@...sentry.io` address in the application binary.
+        #
+        # Deliberately NOT a grep for the words: "Sentry" and "PostHog" are in the binary of every
+        # build as Settings and Privacy text (locales/*/settings.json), so `grep -i posthog` fails a
+        # build that cannot send anything. A configured build carries its DSN and its `phc_` key
+        # verbatim (`option_env!` puts them in `.rodata`); those shapes are what is refused. Bare
+        # `sentry.io` / `posthog.com` host strings are counted and printed, not gated.
+        run: |
+          set -euo pipefail
+          empty_tel=$(printf '%s|%s|%s|%s' '' '' '' '' | shasum | cut -c1-12)
+          printf '%s\n' "$empty_tel" | grep -Eq '^[0-9a-f]{12}$' \
+            || { echo "::error::could not hash the empty telemetry configuration (got '$empty_tel')"; exit 1; }
+          case "$(cat pkg/.build-config)" in
+            *"+tel:${empty_tel}") echo "ok: the build stamp records four empty telemetry values (+tel:${empty_tel})" ;;
+            *) echo "::error::the build was handed a telemetry value: pkg/.build-config is [$(cat pkg/.build-config)], empty is +tel:${empty_tel}"; exit 1 ;;
+          esac
+          appid=$(make -s print-appid RELEASE=1 FLAVOR=debug)
+          python3 - "$(ls pkg/*.ipk)" "$appid" <<'PY'
+          import importlib.util
+          import re
+          import sys
+          from pathlib import Path
+
+          ipk, appid = Path(sys.argv[1]), sys.argv[2]
+          spec = importlib.util.spec_from_file_location("gen_release_audit", "ci/gen-release-audit.py")
+          audit = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(audit)
+
+          members = {name.rstrip("/"): blob for name, _size, blob in audit.ar_members(ipk.read_bytes())}
+          files = {info.name: blob for info, blob in audit.tar_files(members["data.tar.gz"])}
+          binary = f"usr/palm/applications/{appid}/plxnative"
+          if binary not in files:
+              print(f"::error::{ipk.name} carries no {binary}")
+              sys.exit(1)
+
+          everywhere = {"a Sentry DSN": audit.SENTRY_DSN_RE, "a PostHog project key": audit.POSTHOG_KEY_RE}
+          in_binary = {"a key@host address at sentry.io": re.compile(rb"[^\s/@\x00]{1,80}@[A-Za-z0-9.-]{0,80}sentry\.io")}
+          found = []
+          for name, blob in sorted(files.items()):
+              patterns = {**everywhere, **in_binary} if name == binary else everywhere
+              for what, rx in patterns.items():
+                  hits = rx.findall(blob)
+                  if hits:
+                      found.append(f"{name}: {what}, {len(hits)} match(es)")
+          for line in found:
+              print(f"::error::telemetry endpoint in the package: {line}")
+          for host in (rb"sentry\.io", rb"posthog\.com"):
+              count = len(re.findall(host, files[binary]))
+              print(f"info: {count} occurrence(s) of {host.decode()} in {binary} (not gated)")
+          if found:
+              sys.exit(1)
+          print(f"release-audit reading of {binary}: {audit.telemetry_endpoints(files[binary])}")
+          print(f"ok: {len(files)} payload files of {ipk.name} carry no Sentry DSN and no PostHog key")
+          PY
+
+      - name: Binary and package size (printed, not gated)
+        # ci.yml gates the stripped binary on ci/build-budgets.json here. A personal build with added
+        # features may exceed that budget and still be a good build, so the numbers are only shown.
+        run: |
+          set -euo pipefail
+          staged=$(ls ipkroot/data/usr/palm/applications/*/plxnative)
+          [ "$(printf '%s\n' "$staged" | wc -l)" -eq 1 ]
+          {
+            echo "stripped binary: $(stat -c %s "$staged") bytes ($staged)"
+            echo "package: $(stat -c %s pkg/*.ipk) bytes"
+            echo "sha256: $(sha256sum pkg/*.ipk)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: ELF assertions
+        run: ./ci/check-elf.sh
+        env:
+          WEBOS_SDK: ${{ steps.ndk.outputs.sdk-dir }}
+
+      - name: Packaging assertions
+        # After the build above, so a missing package is a failure rather than a skip.
+        env:
+          REQUIRE_PACKAGE: "1"
+        run: python3 ci/check-package.py
+
+      - name: webosbrew compatibility check
+        # ci.yml's step. Step-level bound: the ci/deps.py downloads and the apt install of the local
+        # .debs (which pulls their dependencies from the network) are its only network phases. It
+        # installs the firmware databases the next step reads.
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          debs=$(python3 ci/deps.py fetch webosbrew-toolbox --asset fw-symbols --asset ipk-verify)
+          sudo apt-get install -y $debs
+          webosbrew-ipk-verify --details --format markdown \
+            --fw-releases '>=4.0' pkg/*.ipk | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: firmware load matrix
+        # ci.yml's step: does the process start and do all symbols resolve on every firmware from
+        # 4.4.2 up. It says nothing about playback. This is the gate that catches a binary a
+        # television would silently refuse to start.
+        run: |
+          set -euo pipefail
+          {
+            echo '### Firmware load matrix'
+            echo '_Does the process start and do all symbols resolve? Says nothing about playback._'
+            echo '```'
+            ./tools/fwcompat.py --db /usr/share/webosbrew/compat-checker/data \
+              --min-release 4.4.2 pkg/plxnative
+            ./tools/fwcompat.py --db /usr/share/webosbrew/compat-checker/data \
+              --min-release 4.4.2 pkg/plxnative-storage
+            for lib in pkg/lib*-plx.so.*; do
+              case "$lib" in *.link.*) continue ;; esac   # the link-evidence sidecars
+              ./tools/fwcompat.py --db /usr/share/webosbrew/compat-checker/data \
+                --min-release 4.4.2 --shipped pkg "$lib"
+            done
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plyn-personal-${{ github.sha }}
+          path: pkg/*.ipk
+          if-no-files-found: error
