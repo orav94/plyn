@@ -413,5 +413,9 @@
   "settings.audio.group_subtitles": "Субцітры",
   "settings.audio.group_look": "Выгляд",
   "settings.playback.overridden_value": "Не ўлічваецца",
-  "settings.audio.page_copy": "Моўныя налады гуку і субцітраў сінхранізуюцца з уліковым запісам Plex. Налады прайгравання належаць кожнаму профілю."
+  "settings.audio.page_copy": "Моўныя налады гуку і субцітраў сінхранізуюцца з уліковым запісам Plex. Налады прайгравання належаць кожнаму профілю.",
+  "settings.playback.subtitle_timing_scope": "Сінхранізацыя субцітраў",
+  "settings.playback.subtitle_timing_scope.episode": "Для серыі",
+  "settings.playback.subtitle_timing_scope.show": "Для серыяла",
+  "settings.playback.subtitle_timing_scope.copy": "Ці прымяняецца папраўка сінхранізацыі, зробленая ў адной серыі, да пачатку іншых серый серыяла. «Для серыяла» запускае серыю без сваёй папраўкі з апошняй папраўкай з іншай серыі — для субцітраў той жа мовы і крыніцы. Серыя са сваёй папраўкай захоўвае яе."
 }

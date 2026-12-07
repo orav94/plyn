@@ -410,5 +410,9 @@
   "settings.audio.group_subtitles": "Legendas",
   "settings.audio.group_look": "Aspeto",
   "settings.playback.overridden_value": "Substituída",
-  "settings.audio.page_copy": "As preferências de idioma de áudio e legendas sincronizam com a sua conta Plex. As definições de reprodução pertencem a cada perfil."
+  "settings.audio.page_copy": "As preferências de idioma de áudio e legendas sincronizam com a sua conta Plex. As definições de reprodução pertencem a cada perfil.",
+  "settings.playback.subtitle_timing_scope": "Sincronia das legendas",
+  "settings.playback.subtitle_timing_scope.episode": "Por episódio",
+  "settings.playback.subtitle_timing_scope.show": "Toda a série",
+  "settings.playback.subtitle_timing_scope.copy": "Se uma correção de sincronia feita num episódio também se aplica ao iniciar os outros episódios da série. «Toda a série» inicia um episódio não corrigido com a última correção feita noutro episódio, para legendas do mesmo idioma e origem. Um episódio corrigido mantém a sua."
 }

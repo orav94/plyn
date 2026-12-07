@@ -17,9 +17,9 @@
 //! declared; this file sees them as a child module of it.
 
 use super::*;
-use plx_plex::plex::session::prefs::{AudioMemo, SubtitleMemo, TrackMemoryEntry};
+use plx_plex::plex::session::prefs::{AudioMemo, SubtitleMemo, SubtitleTrackMemo, TrackMemoryEntry};
 use plx_plex::plex::session::{SubtitleOffsetEntry, VersionChoiceEntry};
-use super::super::track_memory::{forced_only_shown, memory_show, rematch_with_names, subtitle_pick_changed};
+use super::super::track_memory::{forced_only_shown, match_subtitle, memo_of_subtitle, memory_show, rematch_with_names, subtitle_pick_changed};
 
 /// **Whose memory this is**: the active profile's key and the machine id of `sid`'s server, the two
 /// halves of every key of the memory door. `None` until the server is registered and has said its
@@ -119,22 +119,110 @@ pub(super) fn settle_version(
 /// preference edit (`player::set_subtitle_tone`) — the live atomic
 /// ([`crate::player::set_subtitle_offset`]) is already applied by the time this queues, so a slow
 /// or lost write costs only a restart's worth of memory, never this resume.
+///
+/// An episode's entry also names its show and the subtitle on screen ([`shown_subtitle_memo`]), so
+/// that a profile whose corrections reach the whole show ([`inherited_subtitle_offset`]) can start
+/// the show's other episodes from it; written whatever the scope, so turning the scope on finds
+/// what was tuned before. Setting the offset back to 0 forgets the entry, as it always did, except
+/// under [`SubtitleTimingScope::Show`](plx_plex::plex::session::SubtitleTimingScope::Show) on an episode whose subtitle is known: there 0 is the
+/// episode's own choice over the show's correction, so it is kept as a record of 0.
 pub fn persist_subtitle_offset(ps: &PlaybackSession, offset_ms: i64) {
     let Some((user, machine_id)) = memory_scope(cur_sid(ps)) else {
         return;
     };
     let rk = cur_rk(ps);
     let key = (machine_id.clone(), rk.clone());
-    // Only the offset is the viewer's pick: whatever else the entry carries (a key a newer build
-    // wrote) is the list's, so it is taken from the entry that is there when this runs.
+    let show_rk = memory_show(cur_kind(ps), cur_show_rk(ps)).unwrap_or_default().to_string();
+    let subtitle = shown_subtitle_memo(ps);
+    let chosen_zero = crate::route::subtitle_timing_scope().whole_show() && !show_rk.is_empty() && subtitle.is_some();
+    // Only the offset (and what it was tuned against) is the viewer's pick: whatever else the entry
+    // carries (a key a newer build wrote) is the list's, so it is taken from the entry that is
+    // there when this runs.
     remember::<SubtitleOffsetEntry>(&user, key, move |current| {
-        (offset_ms != 0).then(|| SubtitleOffsetEntry {
+        (offset_ms != 0 || chosen_zero).then(|| SubtitleOffsetEntry {
             machine_id: machine_id.clone(),
             rating_key: rk.clone(),
             offset_ms,
+            show_rk: show_rk.clone(),
+            subtitle: subtitle.clone(),
             extensions: current.map(|e| e.extensions.clone()).unwrap_or_default(),
         })
     });
+}
+
+/// The subtitle on screen now, as the track memory describes a track (`memo_of_subtitle`), read
+/// from the landed item's streams; `None` for Off or a stream the item does not list.
+fn shown_subtitle_memo(ps: &PlaybackSession) -> Option<SubtitleTrackMemo> {
+    match memo_of_subtitle(shown_subtitle_stream(ps)?) {
+        SubtitleMemo::Track(track) => Some(track),
+        SubtitleMemo::Off | SubtitleMemo::ForcedOnly { .. } => None,
+    }
+}
+
+fn shown_subtitle_stream(ps: &PlaybackSession) -> Option<&plx_data::metadata::Stream> {
+    let sid = cur_sub_sid(ps);
+    if sid == 0 {
+        return None;
+    }
+    ps.track_ctx.as_ref()?.subs.iter().find(|s| s.id == sid)
+}
+
+/// **Was a correction tuned against `memo` meant for `stream`?** The track memory's own matcher
+/// ([`match_subtitle`]) over this one stream: the same language and `forced`-ness (its hard
+/// constraints), and here also the same origin (embedded or a sidecar file) and the same kind (text
+/// or image), which it otherwise only ranks. A correction is a property of one release's track
+/// against its picture; a sidecar from elsewhere or a picture track of the same language is
+/// another timing.
+fn tuned_for(stream: &plx_data::metadata::Stream, memo: &SubtitleTrackMemo) -> bool {
+    let kind = |s: &plx_data::metadata::Stream| {
+        if plx_data::metadata::sub_layout::is_image_sub_codec(&s.codec) { "image" } else { "text" }
+    };
+    let same_kind = memo.kind.trim().is_empty() || memo.kind.eq_ignore_ascii_case(kind(stream));
+    same_kind && match_subtitle(std::slice::from_ref(stream), memo, |s| s.external == memo.external).is_ok()
+}
+
+/// **The correction a show's other episode starts this one from**, under
+/// [`SubtitleTimingScope::Show`](plx_plex::plex::session::SubtitleTimingScope::Show): the one this profile tuned last on another episode of the same
+/// show on this server, for a subtitle the one on screen matches ([`tuned_for`]); `None` when the
+/// scope is the episode's, the item is not an episode of a known show, nothing is on screen, or no
+/// episode's correction was tuned for such a subtitle. An entry from before the show scope names no
+/// track and is never inherited from. Newest wins: a re-tuned episode moves to the end of its list.
+///
+/// It never outranks the item's own correction (its caller asks [`remembered_subtitle_offset`]
+/// first), and it is a starting point, never written: the episode remembers a value of its own only
+/// when the viewer tunes it.
+pub fn inherited_subtitle_offset(ps: &PlaybackSession) -> Option<i64> {
+    if !crate::route::subtitle_timing_scope().whole_show() {
+        return None;
+    }
+    let show = memory_show(cur_kind(ps), cur_show_rk(ps))?;
+    let stream = shown_subtitle_stream(ps)?;
+    let (profile, machine_id) = memory_scope(cur_sid(ps))?;
+    let rk = cur_rk(ps);
+    recall_all::<SubtitleOffsetEntry>(&profile)
+        .into_iter()
+        .rev()
+        .filter(|e| e.machine_id == machine_id && e.show_rk == show && e.rating_key != rk)
+        .find(|e| e.subtitle.as_ref().is_some_and(|memo| tuned_for(stream, memo)))
+        .map(|e| e.offset_ms)
+}
+
+/// **Start the shown subtitle from its show's correction, where the item has none of its own**:
+/// what a landing does once its subtitle is selected, and what a pick of another subtitle does
+/// after it has put the offset back to 0. Leaves the offset alone when the item has its own
+/// correction (it wins: a landing restored it at the request, `reset_track_selection`, and a pick
+/// starts the new track at 0 as it always did) or when nothing is inherited; otherwise sets it,
+/// held to the range of the subtitle on screen ([`crate::player::reclamp_subtitle_offset`]), so the
+/// Timing capsule opens on the inherited value and can move it.
+pub(super) fn seed_offset_from_show(ps: &PlaybackSession) {
+    if remembered_subtitle_offset(cur_sid(ps), &cur_rk(ps)).is_some() {
+        return;
+    }
+    if let Some(offset_ms) = inherited_subtitle_offset(ps) {
+        crate::player::log(&format!("subtitles: timing {offset_ms} ms from another episode of this show"));
+        crate::player::restore_subtitle_offset(offset_ms);
+        crate::player::reclamp_subtitle_offset(ps);
+    }
 }
 
 /// **A remembered choice a landing applied and the server has not been told** (W6), parked on

@@ -45,7 +45,8 @@ use memory::settle_version;
 #[cfg(any(test, feature = "test-support"))]
 pub use memory::{park_write_back_for_test, write_back_parked};
 pub(super) use memory::ParkedWriteBack;
-use memory::{follow_audio_with_forced_only, parked_write_back, recalled_track_memory, remembered_subtitle_offset, settle_landing_selection};
+use memory::{follow_audio_with_forced_only, parked_write_back, recalled_track_memory, remembered_subtitle_offset, seed_offset_from_show, settle_landing_selection};
+pub use memory::inherited_subtitle_offset;
 
 // ---- ONE playback session, as ONE value -----------------------------------------------------
 
@@ -13487,7 +13488,12 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
     }
     // A retry or a remembered per-item correction carried its subtitle offset through the reset
     // (`reset_track_selection`); hold it to the range of the subtitle that actually landed, so an
-    // advance never outlives the source that allowed it.
+    // advance never outlives the source that allowed it. With none (the offset is still the reset's
+    // 0 and the item remembers none of its own), a profile whose corrections reach the whole show
+    // starts from the one tuned on another of its episodes for a matching subtitle.
+    if crate::player::subtitle_offset_ms() == 0 {
+        seed_offset_from_show(ps);
+    }
     crate::player::reclamp_subtitle_offset(ps);
     // pump_play returns Some(ResolvedStart) for accepted AND refusing plans. The main-thread
     // runner owns the landing damage, even when this start contract is None (the Error page).
@@ -15836,9 +15842,10 @@ fn commit_subtitle_selection_inner(
         }
     }
     // A timing offset was tuned against the track that was showing; a DIFFERENT pick (another
-    // track, a sidecar, or Off) starts at zero. Re-committing the same track — a subtitle OK
-    // always republishes — keeps what the viewer found.
-    if stream_id != ps.cur_sub_sid {
+    // track, a sidecar, or Off) starts at zero, or at the show's correction for it (below).
+    // Re-committing the same track — a subtitle OK always republishes — keeps what the viewer found.
+    let picked_another = stream_id != ps.cur_sub_sid;
+    if picked_another {
         crate::player::reset_subtitle_offset();
         // What the track-memory note explained (the remembered subtitle is not what is shown) ends
         // with the first commit that changes what is shown. A landing sets the flag afresh from its
@@ -15862,6 +15869,9 @@ fn commit_subtitle_selection_inner(
     ps.cur_sub_sidecar = stream_id != 0 && sub_idx < 0;
     ps.cur_sub_client_drawable = stream_id != 0 && client_renderable;
     ps.cur_sub_ordinal = if stream_id != 0 { sub_idx } else { -1 };
+    if picked_another && stream_id != 0 {
+        seed_offset_from_show(ps);
+    }
     if !transcoding || in_place {
         // This is an immediate client-rendered change: unlike a burn/audio rebuild it is already
         // part of the applied stream contract. Publish projection + reporter tracks as one reducer

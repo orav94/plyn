@@ -26,7 +26,7 @@ fn offset(machine_id: &str, rating_key: &str, offset_ms: i64) -> SubtitleOffsetE
         machine_id: machine_id.into(),
         rating_key: rating_key.into(),
         offset_ms,
-        extensions: Default::default(),
+        ..Default::default()
     }
 }
 

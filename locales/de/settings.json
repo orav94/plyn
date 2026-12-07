@@ -407,5 +407,9 @@
   "settings.audio.group_subtitles": "Untertitel",
   "settings.audio.group_look": "Darstellung",
   "settings.playback.overridden_value": "Überschrieben",
-  "settings.audio.page_copy": "Sprachpräferenzen für Audio und Untertitel werden mit deinem Plex-Konto synchronisiert. Wiedergabeeinstellungen gehören zu jedem Profil."
+  "settings.audio.page_copy": "Sprachpräferenzen für Audio und Untertitel werden mit deinem Plex-Konto synchronisiert. Wiedergabeeinstellungen gehören zu jedem Profil.",
+  "settings.playback.subtitle_timing_scope": "Untertitel-Timing",
+  "settings.playback.subtitle_timing_scope.episode": "Pro Folge",
+  "settings.playback.subtitle_timing_scope.show": "Ganze Serie",
+  "settings.playback.subtitle_timing_scope.copy": "Ob eine Timing-Korrektur an einer Folge auch die anderen Folgen der Serie startet. „Ganze Serie“ startet eine nicht korrigierte Folge mit der letzten Korrektur einer anderen Folge, für Untertitel derselben Sprache und Quelle. Eine korrigierte Folge behält ihre eigene."
 }

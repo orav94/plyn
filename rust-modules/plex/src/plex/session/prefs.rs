@@ -37,7 +37,7 @@
 //! [`RecentChannelEntry`]) are the other tenants of the door and are declared the same way
 //! ([`SubtitleOffsetsPref`], [`VersionChoicesPref`], [`RecentChannelsPref`]).
 use super::{
-    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, LastLibrary, LibraryOrder, LibraryViews, NativeAudioRefusal, NextEpisodeMode, OpaqueExtensions,
+    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, LastLibrary, LibraryOrder, LibraryViews, NativeAudioRefusal, NextEpisodeMode, OpaqueExtensions,
     PlaintextConsent, HoldHintTaught, PlaybackQuality, ServerKeyPin, Session, SkipInterval, SubtitleOffsetEntry, SubtitleOffsets, SubtitlePosition,
     SubtitleSize, SubtitleTone, UiResolution, UnderPosters, VersionChoiceEntry, VersionChoices,
 };
@@ -65,6 +65,7 @@ pub use profile_prefs::{
 pub use recent_channels::{RecentChannelEntry, RecentChannelsPref, MAX_RECENT};
 pub use track_memory::{
     AudioMemo, SubtitleMemo, SubtitleTrackMemo, TrackMemoryEntry, TrackMemoryPref, CAP as TRACK_MEMORY_CAP,
+    TITLE_MAX as TRACK_MEMORY_TITLE_MAX,
 };
 
 /// Every preference key but `language`, flattened into [`Session`] and into
@@ -147,6 +148,10 @@ pub struct Preferences {
     /// `On` by default.
     #[serde(default, deserialize_with = "de_soft_remote_control", skip_serializing_if = "RemoteControl::is_default")]
     pub remote_control: RemoteControl,
+    /// How far a subtitle timing correction reaches (see [`SubtitleTimingScope`]); the episode it
+    /// was tuned on by default, what every build did.
+    #[serde(default, deserialize_with = "de_soft_subtitle_timing_scope", skip_serializing_if = "SubtitleTimingScope::is_default")]
+    pub subtitle_timing_scope: SubtitleTimingScope,
     /// **What OK does on a Continue Watching card** — see [`DeckPress`]. A frozen fallback like
     /// [`Preferences::playback_quality`]: each profile keeps its own pick in `profile_prefs`, and a
     /// profile that has not picked reads this top-level key. Absence is Details, so a session written
@@ -600,6 +605,8 @@ setting!(DolbyVisionModePref: DolbyVisionMode = dolby_vision_mode, "dolby_vision
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
 setting!(RemoteControlPref: RemoteControl = remote_control, "remote_control", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
+setting!(SubtitleTimingScopePref: SubtitleTimingScope = subtitle_timing_scope, "subtitle_timing_scope", Profile fallback LegacyInstallKey,
+    account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
 setting!(SkipIntervalPref: SkipInterval = skip_interval, "skip_interval", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
 setting!(DeckPressPref: DeckPress = deck_press, "deck_press", Profile fallback LegacyInstallKey,
@@ -783,6 +790,7 @@ pub const DESCRIPTORS: &[Descriptor] = &[
     Descriptor::of::<IntroSkipPref>(),
     Descriptor::of::<CreditsSkipPref>(),
     Descriptor::of::<RemoteControlPref>(),
+    Descriptor::of::<SubtitleTimingScopePref>(),
     Descriptor::of::<DeckPressPref>(),
     Descriptor::of::<UnderPostersPref>(),
     Descriptor::of::<AudioEnhancementsPref>(),
@@ -1479,10 +1487,25 @@ impl MemoryEntry for SubtitleOffsetEntry {
     fn matches(&self, key: &Self::Key) -> bool {
         self.machine_id == key.0 && self.rating_key == key.1
     }
-    /// Original (0) needs no record, and an item with no machine id or ratingKey is never recorded
-    /// (`LastLibrary::set`'s reason).
+    /// An item with no machine id or ratingKey is never recorded (`LastLibrary::set`'s reason).
+    /// Original (0) needs no record, EXCEPT an episode's that says what it was tuned against: under
+    /// [`SubtitleTimingScope::Show`] an episode set back to 0 has chosen 0, and without its own
+    /// record it would start from the show's correction instead (the media door writes one only
+    /// under that scope).
     fn forgets(&self) -> bool {
-        self.machine_id.is_empty() || self.rating_key.is_empty() || self.offset_ms == 0
+        let chosen_zero = !self.show_rk.is_empty() && self.subtitle.is_some();
+        self.machine_id.is_empty() || self.rating_key.is_empty() || (self.offset_ms == 0 && !chosen_zero)
+    }
+    /// The show key and the subtitle's descriptor within the track memory's own bounds
+    /// (`track_memory::SHOW_RK_MAX`, `SubtitleTrackMemo`'s), on every write; the read applies the
+    /// same bounds (`de_offset_show_rk`, `de_offset_subtitle`). An over-long show key reads as
+    /// absent, and with it the entry stops naming a show.
+    fn normalized(mut self) -> Self {
+        if self.show_rk.len() > track_memory::SHOW_RK_MAX {
+            self.show_rk.clear();
+        }
+        self.subtitle = self.subtitle.map(SubtitleTrackMemo::normalized);
+        self
     }
     fn slot(session: &Session) -> &Vec<ProfileList<Self>> {
         &session.prefs.subtitle_offsets
@@ -1525,7 +1548,7 @@ impl ProfileList<SubtitleOffsetEntry> {
             machine_id: machine_id.to_string(),
             rating_key: rating_key.to_string(),
             offset_ms,
-            extensions: Default::default(),
+            ..Default::default()
         });
         self.place(&(machine_id.to_string(), rating_key.to_string()), entry);
     }
@@ -1611,6 +1634,21 @@ where
 {
     let value = serde_json::Value::deserialize(d)?;
     Ok(serde_json::from_value::<Option<T>>(value).unwrap_or(None))
+}
+
+/// A subtitle offset's show key ([`SubtitleOffsetEntry::show_rk`]), soft and within the track
+/// memory's bound: an over-long one reads as absent, as [`MemoryEntry::normalized`] writes it.
+pub(super) fn de_offset_show_rk<'de, D>(d: D) -> Result<String, D::Error>
+where D: Deserializer<'de> {
+    let show_rk = de_soft_string(d)?;
+    Ok(if show_rk.len() > track_memory::SHOW_RK_MAX { String::new() } else { show_rk })
+}
+
+/// A subtitle offset's track descriptor ([`SubtitleOffsetEntry::subtitle`]), soft and normalised as
+/// the track memory reads its own.
+pub(super) fn de_offset_subtitle<'de, D>(d: D) -> Result<Option<SubtitleTrackMemo>, D::Error>
+where D: Deserializer<'de> {
+    Ok(de_soft_opt::<D, SubtitleTrackMemo>(d)?.map(SubtitleTrackMemo::normalized))
 }
 
 /// Future or malformed direct-play policies retain the automatic compatibility checks.
@@ -1766,6 +1804,18 @@ where
         return Ok(RemoteControl::default());
     };
     Ok(serde_json::from_value::<RemoteControl>(v).unwrap_or_default())
+}
+
+/// The subtitle timing scope is a preference too: a spelling this build does not know degrades to
+/// the episode, what every build did.
+fn de_soft_subtitle_timing_scope<'de, D>(d: D) -> Result<SubtitleTimingScope, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Ok(v) = serde_json::Value::deserialize(d) else {
+        return Ok(SubtitleTimingScope::default());
+    };
+    Ok(serde_json::from_value::<SubtitleTimingScope>(v).unwrap_or_default())
 }
 
 /// The deck-press mode is a preference too: a spelling this build does not know degrades to Details.

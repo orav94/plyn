@@ -116,6 +116,7 @@ fn every_marker_names_its_own_field() {
     check_row::<super::IntroSkipPref>(super::MarkerSkipMode::Automatic);
     check_row::<super::CreditsSkipPref>(super::MarkerSkipMode::Disabled);
     check_row::<RemoteControlPref>(RemoteControl::Off);
+    check_row::<super::SubtitleTimingScopePref>(super::SubtitleTimingScope::Show);
     check_row::<DeckPressPref>(DeckPress::Play);
     check_row::<UnderPostersPref>(UnderPosters { title: true, details: DetailParts::of(&[DetailPart::Genre]), show_details: DetailParts::of(&[DetailPart::Genre]), sort_value: false });
     check_row::<AudioEnhancementsPref>(crate::plex::AudioEnhancements { boost_dialog: true, normalize_loudness: false });
@@ -127,7 +128,7 @@ fn every_marker_names_its_own_field() {
     check_row::<LastHeroBlurPref>(Some([[0.5, 0.25, 0.125]; 4]));
     check_row::<UiResolutionPref>(UiResolution::Hd720);
     check_row::<HoldHintTaughtPref>(HoldHintTaught { card: true, pill: false });
-    // The table lists these twenty-four `Setting` rows, the six list rows below, the four
+    // The table lists these twenty-five `Setting` rows, the six list rows below, the four
     // memory-door rows (`TrackMemoryPref`, whose field check is
     // `track_memory_tests::the_list_row_names_its_own_field`, `RecentChannelsPref`, checked by
     // `recent_channels_tests::the_list_row_names_its_own_field_and_is_account_bound`, `SubtitleOffsetsPref`, checked by
@@ -135,7 +136,7 @@ fn every_marker_names_its_own_field() {
     // `the_version_choices_row_names_its_own_field`) and the per-profile record list
     // (`ProfilePrefsPref`, `profile_prefs_tests::nothing_picked_serializes_to_no_key`): a row needs
     // its line in one of the four places.
-    assert_eq!(DESCRIPTORS.len(), 24 + 6 + 4 + 1 + 1, "plus `HudSelectionPref`, a `String` row checked by `profile_prefs_tests`");
+    assert_eq!(DESCRIPTORS.len(), 25 + 6 + 4 + 1 + 1, "plus `HudSelectionPref`, a `String` row checked by `profile_prefs_tests`");
 }
 
 /// The list rows do what `check_row` proves for the `Copy` ones: the marker names its own field
@@ -320,7 +321,7 @@ fn the_subtitle_offsets_row_names_its_own_field() {
     assert!(default_json.get("subtitle_offsets").is_none(), "an empty list writes no key: {default_json}");
     let mut p = Preferences::default();
     assert!(p.subtitle_offsets.upsert_with("u1", "", &("m".to_string(), "42".to_string()), |_| {
-        Some(SubtitleOffsetEntry { machine_id: "m".into(), rating_key: "42".into(), offset_ms: 1_500, extensions: Default::default() })
+        Some(SubtitleOffsetEntry { machine_id: "m".into(), rating_key: "42".into(), offset_ms: 1_500, ..Default::default() })
     }));
     let body = serde_json::to_value(&p).unwrap();
     assert!(body["subtitle_offsets"].is_array(), "{body}");
@@ -343,10 +344,10 @@ fn the_version_choices_row_names_its_own_field() {
     assert!(default_json.get("version_choices").is_none(), "an empty list writes no key: {default_json}");
     let mut p = Preferences::default();
     assert!(!p.version_choices.upsert_with("u1", "", &("m".to_string(), "42".to_string()), |_| {
-        Some(VersionChoiceEntry { machine_id: "m".into(), rating_key: "42".into(), media_id: 3086, extensions: Default::default() })
+        Some(VersionChoiceEntry { machine_id: "m".into(), rating_key: "42".into(), media_id: 3086, ..Default::default() })
     }), "an unstamped record is nobody's: the write is refused");
     assert!(p.version_choices.upsert_with("u1", "a", &("m".to_string(), "42".to_string()), |_| {
-        Some(VersionChoiceEntry { machine_id: "m".into(), rating_key: "42".into(), media_id: 3086, extensions: Default::default() })
+        Some(VersionChoiceEntry { machine_id: "m".into(), rating_key: "42".into(), media_id: 3086, ..Default::default() })
     }));
     let body = serde_json::to_value(&p).unwrap();
     assert!(body["version_choices"].is_array(), "{body}");
@@ -380,6 +381,7 @@ fn garbage_fixtures() -> Vec<(&'static str, Vec<Value>)> {
         ("intro_skip", generic()),
         ("credits_skip", generic()),
         ("remote_control", generic()),
+        ("subtitle_timing_scope", generic()),
         ("deck_press", generic()),
         ("under_posters", generic()),
         ("audio_enhancements", generic()),

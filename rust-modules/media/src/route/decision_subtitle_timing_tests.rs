@@ -168,3 +168,252 @@ fn every_source_still_takes_a_sixty_second_delay() {
         assert_eq!(offset_range_for(source).1, SUBTITLE_OFFSET_LATEST_MS, "{source:?}");
     }
 }
+
+// ---- Part B: a correction that reaches the whole show ---------------------------------------------
+
+mod show_scope {
+    use super::super::test_support::{apply_plan, fresh_registry};
+    use super::super::*;
+    use plx_data::metadata::{PlayingItem, Stream};
+    use plx_plex::plex::session::{self as session, Session, SubtitleOffsetEntry, SubtitleTimingScope};
+
+    const MACHINE: &str = "machine-show-timing";
+    const SHOW: &str = "5150";
+
+    /// The text and picture streams an episode carries, numbered per episode the way a server does.
+    fn stream(id: i64, index: i64, lang: &str, codec: &str, external: bool) -> Stream {
+        Stream { id, index, lang_code: lang.into(), codec: codec.into(), external, ..Default::default() }
+    }
+
+    /// Episode `n`'s streams: embedded English text, embedded English PGS, embedded French text,
+    /// and an English sidecar.
+    fn episode_subs(n: i64) -> Vec<Stream> {
+        vec![
+            stream(n * 100 + 1, 2, "eng", "srt", false),
+            stream(n * 100 + 2, 3, "eng", "pgs", false),
+            stream(n * 100 + 3, 4, "fre", "srt", false),
+            stream(n * 100 + 4, -1, "eng", "srt", true),
+        ]
+    }
+
+    /// The process as a seated profile on one server leaves it, whatever the outcome.
+    struct Seat {
+        _session: session::TempSession,
+        sid: ServerId,
+    }
+    impl Drop for Seat {
+        fn drop(&mut self) {
+            crate::route::restore_subtitle_timing_scope(SubtitleTimingScope::Episode);
+            crate::player::reset_subtitle_offset();
+            plx_plex::plex::reset_servers_for_test();
+            unseed_memory_for_test::<SubtitleOffsetEntry>();
+        }
+    }
+
+    fn seat(name: &str, scope: SubtitleTimingScope) -> Seat {
+        let session = session::TempSession::new(name);
+        session::save(&Session { client_id: "cid-1".into(), account_token: "acct".into(), ..Default::default() });
+        session.seated("", "acct");
+        seed_memory_for_test::<SubtitleOffsetEntry>(&session::peek());
+        crate::route::restore_subtitle_timing_scope(scope);
+        let sid = plx_plex::plex::register_for_test(MACHINE, "10.0.0.9", 32400, "tok", "cid-show-timing");
+        Seat { _session: session, sid }
+    }
+
+    /// A NEW request for episode `n` of `kind` (an episode of [`SHOW`], or a movie), landing on its
+    /// stream `pick` (an index into [`episode_subs`], `None` for Off) as a 3 Mbit/s direct play.
+    fn land(ps: &mut PlaybackSession, seat: &Seat, kind: &str, n: i64, pick: Option<usize>) {
+        land_at(ps, seat, kind, n, pick, 3_000);
+    }
+
+    /// [`land`] of a Part measured at `kbps`.
+    fn land_at(ps: &mut PlaybackSession, seat: &Seat, kind: &str, n: i64, pick: Option<usize>, kbps: i64) {
+        let rk = format!("rk-{n}");
+        reset_track_selection(ps, seat.sid, &rk, None);
+        let subs = episode_subs(n);
+        let item = PlayingItem {
+            kind: kind.into(),
+            show_rk: if kind == "episode" { SHOW.into() } else { String::new() },
+            ..PlayingItem::with_subs(subs.clone())
+        };
+        let (sub_sid, sub_render_ordinal) = match pick {
+            Some(i) => (subs[i].id, Some(plx_data::metadata::sub_render_ordinal(&subs, i))),
+            None => (0, None),
+        };
+        let track_ctx = Some(super::super::super::track_memory::TrackContext::of_landing(&item, "eng", None));
+        apply_plan(ps, Plan {
+            sid: seat.sid, url: format!("http://fixture.invalid/{rk}.mkv"), transport_kbps: kbps,
+            playing: Some(item), track_ctx, sub_sid, sub_render_ordinal, ..Default::default()
+        }, &rk);
+    }
+
+    /// The viewer tunes the episode on screen, as the Timing capsule's commit does.
+    fn tune(ps: &PlaybackSession, offset_ms: i64) {
+        crate::player::set_subtitle_offset(ps, offset_ms);
+        persist_subtitle_offset(ps, crate::player::subtitle_offset_ms());
+    }
+
+    fn offset() -> i64 {
+        crate::player::subtitle_offset_ms()
+    }
+
+    /// **Inherit.** Under the show scope, episode 2 with no correction of its own starts at the one
+    /// tuned on episode 1 for the same kind of subtitle, and the capsule opens on it; the episode
+    /// writes nothing until the viewer tunes it.
+    #[test]
+    fn an_episode_with_no_correction_starts_from_the_shows() {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let seat = seat("show-timing-inherit", SubtitleTimingScope::Show);
+        land(&mut ps, &seat, "episode", 1, Some(0));
+        tune(&ps, -1_500);
+        land(&mut ps, &seat, "episode", 2, Some(0));
+        assert_eq!(offset(), -1_500, "episode 2 starts from episode 1's correction");
+        assert_eq!(remembered_subtitle_offset(seat.sid, "rk-2"), None, "inherited, not remembered");
+        reset_session(&mut ps);
+    }
+
+    /// **Today's behaviour is the default.** Under the episode scope nothing reaches another episode.
+    #[test]
+    fn under_the_episode_scope_nothing_is_inherited() {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let seat = seat("show-timing-default", SubtitleTimingScope::Episode);
+        land(&mut ps, &seat, "episode", 1, Some(0));
+        tune(&ps, -1_500);
+        land(&mut ps, &seat, "episode", 2, Some(0));
+        assert_eq!(offset(), 0);
+        land(&mut ps, &seat, "episode", 1, Some(0));
+        assert_eq!(offset(), -1_500, "the item's own correction is restored as before");
+        reset_session(&mut ps);
+    }
+
+    /// **Own value wins**, a newer correction elsewhere in the show included.
+    #[test]
+    fn an_episodes_own_correction_wins_over_the_shows() {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let seat = seat("show-timing-own", SubtitleTimingScope::Show);
+        land(&mut ps, &seat, "episode", 2, Some(0));
+        tune(&ps, 700);
+        land(&mut ps, &seat, "episode", 1, Some(0));
+        assert_eq!(offset(), 700, "episode 1 inherits episode 2's");
+        tune(&ps, -1_200);
+        land(&mut ps, &seat, "episode", 2, Some(0));
+        assert_eq!(offset(), 700, "episode 2 keeps its own, though episode 1's is newer");
+        reset_session(&mut ps);
+    }
+
+    /// **An explicit zero is a choice**: under the show scope an episode set back to 0 keeps 0, and is
+    /// the show's newest correction too. Under the episode scope a 0 forgets as it always did.
+    #[test]
+    fn setting_an_episode_back_to_zero_is_remembered() {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let seat = seat("show-timing-zero", SubtitleTimingScope::Show);
+        land(&mut ps, &seat, "episode", 1, Some(0));
+        tune(&ps, -1_500);
+        land(&mut ps, &seat, "episode", 2, Some(0));
+        assert_eq!(offset(), -1_500);
+        tune(&ps, 0);
+        assert_eq!(remembered_subtitle_offset(seat.sid, "rk-2"), Some(0), "the 0 is kept");
+        land(&mut ps, &seat, "episode", 2, Some(0));
+        assert_eq!(offset(), 0, "episode 2 starts at its own 0, not the show's -1.5 s");
+        land(&mut ps, &seat, "episode", 3, Some(0));
+        assert_eq!(offset(), 0, "and the newest correction in the show is that 0");
+
+        crate::route::restore_subtitle_timing_scope(SubtitleTimingScope::Episode);
+        land(&mut ps, &seat, "episode", 1, Some(0));
+        tune(&ps, 0);
+        assert_eq!(remembered_subtitle_offset(seat.sid, "rk-1"), None, "under the episode scope a 0 forgets");
+        reset_session(&mut ps);
+    }
+
+    /// **Track mismatch.** A correction reaches only a subtitle of the same language, origin and
+    /// kind: another language, the picture track and the sidecar each start at 0; a matching track
+    /// picked mid-episode starts from it.
+    #[test]
+    fn a_correction_reaches_only_the_kind_of_subtitle_it_was_tuned_for() {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let seat = seat("show-timing-mismatch", SubtitleTimingScope::Show);
+        land(&mut ps, &seat, "episode", 1, Some(0));
+        tune(&ps, -1_500);
+        for (pick, why) in [(1, "an English picture track"), (2, "a French text track"), (3, "an English sidecar")] {
+            land(&mut ps, &seat, "episode", 2, Some(pick));
+            assert_eq!(offset(), 0, "{why} is another timing");
+        }
+        land(&mut ps, &seat, "episode", 2, None);
+        assert_eq!(offset(), 0, "Off");
+        let subs = episode_subs(2);
+        commit_subtitle_selection(&mut ps, plx_data::metadata::sub_render_ordinal(&subs, 0), subs[0].id, true);
+        assert_eq!(offset(), -1_500, "picking the English text track mid-episode starts from the show's");
+        reset_session(&mut ps);
+    }
+
+    /// **Clamp on inherit.** A correction is inherited as it was tuned, then held to the range of the
+    /// subtitle it lands on: a sidecar's -8 s reaches the next episode's sidecar whole, and the
+    /// -5.8 s a low-bitrate episode's embedded track took is held to what a 40 Mbit/s episode's
+    /// demuxer reads ahead.
+    #[test]
+    fn an_inherited_correction_is_held_to_the_range_of_the_subtitle_it_lands_on() {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let seat = seat("show-timing-clamp", SubtitleTimingScope::Show);
+        land(&mut ps, &seat, "episode", 1, Some(3));
+        assert_eq!(subtitle_source(&ps), crate::player::SubtitleSource::Sidecar);
+        tune(&ps, -8_000);
+        assert_eq!(offset(), -8_000, "a sidecar takes it");
+        land(&mut ps, &seat, "episode", 2, Some(3));
+        assert_eq!(offset(), -8_000, "the next episode's sidecar inherits it whole");
+
+        land(&mut ps, &seat, "episode", 3, Some(0));
+        let (low_bitrate, _) = crate::player::subtitle_offset_range_ms(&ps);
+        tune(&ps, i64::MIN);
+        assert_eq!(offset(), low_bitrate, "as far as a 3 Mbit/s episode's embedded track goes");
+        land_at(&mut ps, &seat, "episode", 4, Some(0), 40_000);
+        let (high_bitrate, _) = crate::player::subtitle_offset_range_ms(&ps);
+        assert!(low_bitrate < high_bitrate && high_bitrate < 0, "{low_bitrate} / {high_bitrate}");
+        assert_eq!(offset(), high_bitrate, "inherited, and held to this episode's range");
+        reset_session(&mut ps);
+    }
+
+    /// **Movies keep per-item behaviour**: a film names no show, so it neither leaves a correction
+    /// for nor takes one from anything else, and its 0 forgets.
+    #[test]
+    fn a_movie_neither_inherits_nor_leaves_a_correction() {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let seat = seat("show-timing-movie", SubtitleTimingScope::Show);
+        land(&mut ps, &seat, "movie", 1, Some(0));
+        tune(&ps, -1_500);
+        land(&mut ps, &seat, "movie", 2, Some(0));
+        assert_eq!(offset(), 0);
+        land(&mut ps, &seat, "episode", 3, Some(0));
+        assert_eq!(offset(), 0, "an episode does not inherit a film's");
+        land(&mut ps, &seat, "movie", 1, Some(0));
+        assert_eq!(offset(), -1_500, "the film's own");
+        tune(&ps, 0);
+        assert_eq!(remembered_subtitle_offset(seat.sid, "rk-1"), None);
+        reset_session(&mut ps);
+    }
+
+    /// **The entry names its show and its track** whatever the scope, so turning the show scope on
+    /// finds what was tuned before it.
+    #[test]
+    fn an_episodes_correction_records_its_show_and_track_under_either_scope() {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let seat = seat("show-timing-record", SubtitleTimingScope::Episode);
+        land(&mut ps, &seat, "episode", 1, Some(0));
+        tune(&ps, -900);
+        let entry = recall::<SubtitleOffsetEntry>("", &(MACHINE.to_string(), "rk-1".to_string())).expect("remembered");
+        assert_eq!(entry.show_rk, SHOW);
+        let memo = entry.subtitle.expect("the track it was tuned for");
+        assert_eq!((memo.lang.as_str(), memo.kind.as_str(), memo.external), ("eng", "text", false));
+        crate::route::restore_subtitle_timing_scope(SubtitleTimingScope::Show);
+        land(&mut ps, &seat, "episode", 2, Some(0));
+        assert_eq!(offset(), -900);
+        reset_session(&mut ps);
+    }
+}

@@ -410,5 +410,9 @@
   "settings.audio.group_subtitles": "Sous-titres",
   "settings.audio.group_look": "Apparence",
   "settings.playback.overridden_value": "Remplacée",
-  "settings.audio.page_copy": "Les préférences de langue audio et sous-titres sont synchronisées avec votre compte Plex. Les réglages de lecture sont propres à chaque profil."
+  "settings.audio.page_copy": "Les préférences de langue audio et sous-titres sont synchronisées avec votre compte Plex. Les réglages de lecture sont propres à chaque profil.",
+  "settings.playback.subtitle_timing_scope": "Synchro des sous-titres",
+  "settings.playback.subtitle_timing_scope.episode": "Par épisode",
+  "settings.playback.subtitle_timing_scope.show": "Toute la série",
+  "settings.playback.subtitle_timing_scope.copy": "Indique si une correction de synchro faite sur un épisode s’applique aussi au début des autres épisodes de la série. « Toute la série » démarre un épisode non corrigé avec la dernière correction d’un autre épisode, pour des sous-titres de même langue et de même source. Un épisode corrigé garde la sienne."
 }

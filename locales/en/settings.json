@@ -1714,5 +1714,21 @@
   "settings.audio.page_copy": {
     "value": "Audio and subtitle language preferences sync with your Plex account. Playback settings belong to each profile.",
     "description": "Sentence beside the Audio & subtitles page when no row has a sentence of its own: the account preferences sync with Plex, the Look group belongs to each profile. Two sentences."
+  },
+  "settings.playback.subtitle_timing_scope": {
+    "value": "Subtitle timing",
+    "description": "Settings, Audio & subtitles: how far a subtitle timing correction made in the player's Timing control reaches, one episode or the whole show."
+  },
+  "settings.playback.subtitle_timing_scope.episode": {
+    "value": "Per episode",
+    "description": "Subtitle timing picker option (the default): a timing correction applies only to the episode or film it was made on."
+  },
+  "settings.playback.subtitle_timing_scope.show": {
+    "value": "Whole show",
+    "description": "Subtitle timing picker option: an episode with no correction of its own starts at the correction last made on another episode of the same show."
+  },
+  "settings.playback.subtitle_timing_scope.copy": {
+    "value": "Whether a timing correction you make on one episode also starts the show's other episodes. Whole show starts an episode you have not corrected at the last correction made on another episode, for subtitles in the same language and from the same source. An episode you corrected keeps its own.",
+    "description": "Explanation under the title of the Subtitle timing picker. 'Source' means embedded in the video file versus a separate subtitle file. Films always keep their own correction."
   }
 }
