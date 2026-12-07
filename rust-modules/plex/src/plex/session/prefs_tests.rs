@@ -119,7 +119,7 @@ fn every_marker_names_its_own_field() {
     check_row::<RemoteControlPref>(RemoteControl::Off);
     check_row::<super::SubtitleTimingScopePref>(super::SubtitleTimingScope::Show);
     check_row::<DeckPressPref>(DeckPress::Play);
-    check_row::<UnderPostersPref>(UnderPosters { title: true, details: DetailParts::of(&[DetailPart::Genre]), show_details: DetailParts::of(&[DetailPart::Genre]), sort_value: false });
+    check_row::<UnderPostersPref>(UnderPosters { title: true, details: DetailParts::of(&[DetailPart::Genre]), show_details: DetailParts::of(&[DetailPart::Genre]), sort_value: false, count_badge: false });
     check_row::<AudioEnhancementsPref>(crate::plex::AudioEnhancements { boost_dialog: true, normalize_loudness: false });
     // A5: the remaining `Copy` rows.
     check_row::<AutoSignInPref>(true);
@@ -548,7 +548,7 @@ fn parts(ps: &[DetailPart]) -> DetailParts {
 
 /// A value from plain parts, the sort value On.
 fn up(title: bool, details: &[DetailPart], show_details: &[DetailPart]) -> UnderPosters {
-    UnderPosters { title, details: parts(details), show_details: parts(show_details), sort_value: true }
+    UnderPosters { title, details: parts(details), show_details: parts(show_details), sort_value: true, count_badge: false }
 }
 
 /// Soft parse, omit-at-default, and a field's garbage costing only that field.
@@ -672,11 +672,12 @@ fn every_set_round_trips_through_the_file_and_the_packed_cell() {
             .collect()
     };
     let (movies, shows) = (subsets(&DetailPart::MOVIE), subsets(&DetailPart::SHOW));
-    assert_eq!((movies.len(), shows.len()), (57, 31), "C(6,0..4) and C(5,0..4)");
+    // A show offers six parts since Unwatched joined Year, Seasons, Genre, Age rating and Score.
+    assert_eq!((movies.len(), shows.len()), (57, 57), "C(6,0..4) each");
     for (&details, &show_details) in movies.iter().zip(shows.iter().cycle()) {
         for title in [false, true] {
-            for sort_value in [true, false] {
-                let v = UnderPosters { title, details, show_details, sort_value };
+            for (sort_value, count_badge) in [(true, false), (false, false), (true, true), (false, true)] {
+                let v = UnderPosters { title, details, show_details, sort_value, count_badge };
                 let session = Session::default().with_pref::<UnderPostersPref>(v);
                 assert_eq!(serde_json::to_string(&session).unwrap().contains("under_posters"), v != UnderPosters::DEFAULT);
                 let back: Session = serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
@@ -693,6 +694,41 @@ fn every_set_round_trips_through_the_file_and_the_packed_cell() {
     let wild = UnderPosters::unpack(0xFFFF);
     assert!(wild.details.len() <= DetailParts::MAX && wild.show_details.len() <= DetailParts::MAX);
     assert_eq!((wild.details, wild.show_details), (wild.details.for_movies(), wild.show_details.for_shows()));
+}
+
+/// **The unwatched count badge is opt-in**: Off by default and in the packed seed, stored as
+/// `unwatched_badge` only while On, and soft-parsed (absent or garbage reads Off, costing nothing
+/// else). Adding it moved no bit of an existing value: every value without the badge or the Unwatched
+/// part packs to the number it packed to in sixteen bits.
+#[test]
+fn the_count_badge_is_off_by_default_stored_only_when_on_and_soft_parsed() {
+    use DetailPart as P;
+    assert!(!UnderPosters::DEFAULT.count_badge && !UnderPosters::default().count_badge);
+    assert_eq!(UnderPosters::DEFAULT.pack(), 0b101 << 9 | 0b11 << 2, "the default's sixteen-bit packing, unchanged");
+    let on = UnderPosters { count_badge: true, ..UnderPosters::DEFAULT };
+    assert_eq!(on.pack(), UnderPosters::DEFAULT.pack() | 1 << 17);
+    assert_eq!(UnderPosters::unpack(on.pack()), on);
+    let json = serde_json::to_string(&Session::default().with_pref::<UnderPostersPref>(on)).unwrap();
+    assert!(json.contains("\"unwatched_badge\":true"), "{json}");
+    let restored: Session = serde_json::from_str(&json).unwrap();
+    assert_eq!(restored.under_posters(), on);
+    let off = serde_json::to_string(&Session::default().with_pref::<UnderPostersPref>(
+        UnderPosters { title: true, ..UnderPosters::DEFAULT })).unwrap();
+    assert!(!off.contains("unwatched_badge"), "Off is never written: {off}");
+    for bad in [json!("yes"), json!(1), Value::Null, json!([true])] {
+        let read = under_posters_session(json!({"title":true,"details":"genre","unwatched_badge":bad}));
+        assert_eq!(read.under_posters(), up(true, &[P::Genre], &[P::Genre]), "{bad}");
+    }
+    // The Unwatched part is a show's: it is stored by name, packs on the show's eighth bit and is
+    // dropped from a movie's list.
+    let shows = under_posters_session(json!({"detail_parts":["year","unwatched"],"show_detail_parts":["year","unwatched"]}));
+    assert_eq!(shows.under_posters().show_details, parts(&[P::Year, P::Unwatched]));
+    assert_eq!(shows.under_posters().details, parts(&[P::Year]));
+    let v = UnderPosters { show_details: parts(&[P::Unwatched]), ..UnderPosters::DEFAULT };
+    assert_eq!(v.pack() >> 9 & 0xFF, u32::from(P::Unwatched.bit()));
+    assert_eq!(UnderPosters::unpack(v.pack()), v);
+    assert_eq!(UnderPostersLadder::nearest(v.show_details), UnderPostersLadder::YearLength,
+        "an older build reads the nearest rung: year and seasons");
 }
 
 #[test]

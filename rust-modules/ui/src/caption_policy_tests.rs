@@ -38,14 +38,14 @@ fn a_show_is_worded_by_the_show_details_and_the_rest_by_the_movie_details() {
     let cx = i18n::english();
     let movie = CaptionFacts { year: Some(2024), duration_min: Some(112), genre: Some("Drama".into()), is_movie: true, ..Default::default() };
     let tv = CaptionFacts { genre: Some("Mystery".into()), ..show(0) };
-    let policy = CaptionPolicy { title: false, details: DetailParts::of(&[DetailPart::Genre]), show_details: DetailParts::SHOW_DEFAULT };
+    let policy = CaptionPolicy { title: false, details: DetailParts::of(&[DetailPart::Genre]), show_details: DetailParts::SHOW_DEFAULT, count_badge: false };
     assert_eq!(caption_lines(&policy, &movie, cx)[1].as_deref(), Some("Drama"));
     assert_eq!(caption_lines(&policy, &tv, cx)[1].as_deref(), Some("2019 \u{b7} 3 seasons"));
     let swapped = CaptionPolicy { details: DetailParts::MOVIE_DEFAULT, show_details: DetailParts::of(&[DetailPart::Genre]), ..policy };
     assert_eq!(caption_lines(&swapped, &movie, cx)[1].as_deref(), Some("2024 \u{b7} 1h 52m"));
     assert_eq!(caption_lines(&swapped, &tv, cx)[1].as_deref(), Some("Mystery"));
     // Nothing for one kind is Nothing for that kind alone; the band stays open for the other.
-    let only_shows = CaptionPolicy { title: false, details: DetailParts::NONE, show_details: DetailParts::of(&[DetailPart::Genre]) };
+    let only_shows = CaptionPolicy { title: false, details: DetailParts::NONE, show_details: DetailParts::of(&[DetailPart::Genre]), count_badge: false };
     assert_eq!(caption_lines(&only_shows, &movie, cx), [None, None]);
     assert_eq!(caption_lines(&only_shows, &tv, cx)[1].as_deref(), Some("Mystery"));
     assert_eq!(band_h(&only_shows), BAND_ONE_LINE);
@@ -449,4 +449,82 @@ fn a_season_whose_art_prints_its_number_names_its_show_or_nothing() {
     let unmarked_orphan = CaptionFacts { address_on_art: false, ..orphan };
     assert_eq!(lines(true, DetailParts::MOVIE_DEFAULT, &unmarked_orphan), [Some("Season 3".into()), None],
         "an orphan season under Title On is its title once, never 'Season 3' over 'Season 3'");
+}
+
+/// The current language's own catalogue phrase for `count` of `key` (`locales/<tag>/captions.json`):
+/// the form of the count's plural category (ICU's, the rules `languages.json` declares), the count
+/// filled in.
+fn catalogue_phrase(key: &str, count: u32) -> String {
+    let tag = i18n::current().language().tag();
+    let path = format!("{}/../../locales/{tag}/captions.json", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let catalogue: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let entry = catalogue.get(key).unwrap_or_else(|| panic!("{path} has no {key}"));
+    let forms = entry.get("value").unwrap_or(entry);
+    let category = format!("{:?}", i18n::current().plural(i64::from(count))).to_lowercase();
+    let form = forms.get(&category).or_else(|| forms.get("other")).and_then(|f| f.as_str())
+        .unwrap_or_else(|| panic!("{path} {key}: no {category} or other form"));
+    form.replace("{count}", &count.to_string())
+}
+
+/// **The Unwatched part says the count in each shipped language's own plural form**: the counts cross
+/// every boundary a language declares (one / other; one / few / many by the last digits), and what the
+/// line draws is that language's catalogue phrase for the count's category.
+#[test]
+fn the_unwatched_part_follows_each_languages_plural_rules() {
+    let counts = [1u32, 2, 3, 4, 5, 11, 12, 14, 21, 22, 25, 101, 111];
+    let only = CaptionPolicy { show_details: DetailParts::of(&[DetailPart::Unwatched]), ..CaptionPolicy::DEFAULT };
+    for &l in Language::SHIPPED.iter() {
+        with_language(l, |cx| {
+            let mut reached = std::collections::BTreeSet::new();
+            for n in counts {
+                assert_eq!(caption_lines(&only, &show(n), cx)[1].as_deref(), Some(catalogue_phrase("captions.unwatched", n).as_str()), "{l:?} {n}");
+                reached.insert(format!("{:?}", cx.plural(i64::from(n))).to_lowercase());
+            }
+            // `many` in Spanish, Catalan, French, Italian and Portuguese is the millions alone: asked of the
+            // rule only (a poster never says a million).
+            reached.insert(format!("{:?}", cx.plural(1_000_000)).to_lowercase());
+            let declared = Language::PLURALS.iter().find(|(lang, _)| *lang == l).expect("declared plurals").1;
+            for category in declared.iter().filter(|c| **c != "other") {
+                assert!(reached.contains(*category), "{l:?}: the counts never reach {category}");
+            }
+        });
+    }
+}
+
+#[test]
+fn belarusian_unwatched_uses_its_plural_forms() {
+    let only = CaptionPolicy { show_details: DetailParts::of(&[DetailPart::Unwatched]), ..CaptionPolicy::DEFAULT };
+    with_language(Language::Be, |cx| {
+        let say = |n| caption_lines(&only, &show(n), cx)[1].clone().unwrap();
+        assert_eq!(say(1), "1 непрагледжаная");
+        assert_eq!(say(2), "2 непрагледжаныя");
+        assert_eq!(say(5), "5 непрагледжаных");
+        assert_eq!(say(21), "21 непрагледжаная");
+    });
+}
+
+/// **The count is said once.** A show in progress says "N new episodes" in place of a line that ticks
+/// the year or the seasons; a line that also ticks Unwatched is the ticked parts instead, the count
+/// among them. A show nobody started counts every episode; a finished show, or one the server sent no
+/// count for, has no Unwatched value and the rest of the line stands (or its identity, alone).
+#[test]
+fn the_unwatched_part_says_the_count_once_and_nothing_for_a_finished_show() {
+    let cx = i18n::english();
+    let set = |ps: &[DetailPart]| CaptionPolicy { show_details: DetailParts::of(ps), ..CaptionPolicy::DEFAULT };
+    let line = |ps: &[DetailPart], f: &CaptionFacts| caption_lines(&set(ps), f, cx)[1].clone();
+    assert_eq!(line(&[DetailPart::Year, DetailPart::Seasons], &show(3)).as_deref(), Some("3 new episodes"), "unchanged without the part");
+    assert_eq!(line(&[DetailPart::Year, DetailPart::Seasons, DetailPart::Unwatched], &show(3)).as_deref(),
+        Some("2019 \u{b7} 3 seasons \u{b7} 3 unwatched"));
+    assert_eq!(line(&[DetailPart::Unwatched, DetailPart::Genre], &CaptionFacts { genre: Some("Anime".into()), ..show(1) }).as_deref(),
+        Some("1 unwatched \u{b7} Anime"));
+    let fresh = CaptionFacts { viewed_leaf_count: Some(0), leaf_count: Some(62), ..show(0) };
+    assert_eq!(line(&[DetailPart::Year, DetailPart::Unwatched], &fresh).as_deref(), Some("2019 \u{b7} 62 unwatched"));
+    let done = show(0);
+    assert_eq!(line(&[DetailPart::Year, DetailPart::Unwatched], &done).as_deref(), Some("2019"), "a finished show has nothing left");
+    let uncounted = CaptionFacts { leaf_count: None, viewed_leaf_count: None, ..show(0) };
+    assert_eq!(line(&[DetailPart::Unwatched], &uncounted).as_deref(), Some("2019"), "no count: the identity line");
+    // A movie's set never carries the part (`DetailParts::for_movies`), and a season reads the movie set.
+    let movie = CaptionFacts { year: Some(2024), leaf_count: Some(3), viewed_leaf_count: Some(0), is_movie: true, ..Default::default() };
+    assert_eq!(caption_lines(&CaptionPolicy::same(false, DetailParts::of(&[DetailPart::Year])), &movie, cx)[1].as_deref(), Some("2024"));
 }

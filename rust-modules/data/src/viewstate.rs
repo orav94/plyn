@@ -206,6 +206,22 @@ impl WatchSortFacts {
     }
 }
 
+/// A show's or a season's episode counts as the read-back found them (`leafCount`,
+/// `viewedLeafCount`): what its poster's unwatched count says (`plx_base::detail_parts::unwatched_leaves`),
+/// carried by [`ViewFact::Facts`] so a read-back moves the count with the tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeafFacts {
+    pub leaves: u32,
+    pub viewed: u32,
+}
+impl LeafFacts {
+    /// The counts a row holds, `None` when it holds none (a leaf, or a container the server sent no
+    /// count for).
+    pub fn of(m: &crate::pms::PmsMovie) -> Option<Self> {
+        m.leaf_count.map(|leaves| Self { leaves, viewed: m.viewed_leaf_count.unwrap_or(0) })
+    }
+}
+
 /// What became true about the item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewFact {
@@ -214,8 +230,9 @@ pub enum ViewFact {
     /// The item was hidden from Continue Watching and nothing else about it changed.
     LeftDeck,
     /// What the server SAID about the item when the read-back asked ([`crate::stores::viewreconcile`]):
-    /// the three fields of its watch state, as `pms::parse_item` reads them.
-    Facts { watched: bool, unwatched: bool, resume_ms: i64, sort: Option<WatchSortFacts> },
+    /// the three fields of its watch state, as `pms::parse_item` reads them, and a container's episode
+    /// counts (`leaves`, `None` for a row that has none).
+    Facts { watched: bool, unwatched: bool, resume_ms: i64, sort: Option<WatchSortFacts>, leaves: Option<LeafFacts> },
     /// A stopped playback reported this position (`ms` of `dur_ms`) for the item: the resume point
     /// the server was just told. Our own word, not the server's: a read-back corrects it when the server
     /// took the stop, and a refused or abandoned stop leaves it until the item is next read.
@@ -251,9 +268,10 @@ pub enum ViewEdit {
     Watched(bool),
     /// Leave Continue Watching; every other field of the row stands.
     LeftDeck,
-    /// Set the three watch-state fields to what the server answered. Never recorded in the
-    /// [`crate::viewledger::ViewLedger`]: it is the server's word, not a press.
-    Facts { watched: bool, unwatched: bool, resume_ms: i64, sort: Option<WatchSortFacts> },
+    /// Set the three watch-state fields to what the server answered, and a container's episode counts
+    /// when it answered some (`leaves`; `None` leaves the row's counts as they are). Never recorded in
+    /// the [`crate::viewledger::ViewLedger`]: it is the server's word, not a press.
+    Facts { watched: bool, unwatched: bool, resume_ms: i64, sort: Option<WatchSortFacts>, leaves: Option<LeafFacts> },
     /// Set the resume point and nothing else: a stop below the server's watched threshold leaves
     /// `viewCount` alone (so `watched`/`unwatched` stand), and one past it is corrected by the
     /// read-back that follows every stop the server TOOK (`StopRecord::ok`; a refused or abandoned
@@ -278,8 +296,8 @@ impl ViewChange {
         match self.fact {
             ViewFact::Watched(on) => ViewEdit::Watched(on),
             ViewFact::LeftDeck => ViewEdit::LeftDeck,
-            ViewFact::Facts { watched, unwatched, resume_ms, sort } => {
-                ViewEdit::Facts { watched, unwatched, resume_ms, sort }
+            ViewFact::Facts { watched, unwatched, resume_ms, sort, leaves } => {
+                ViewEdit::Facts { watched, unwatched, resume_ms, sort, leaves }
             }
             // never past the end of what was playing; at the watched threshold PMS clears
             // `viewOffset` (docs/pms-api.md, "Client behavior expected by PMS"), so there is no point
@@ -331,9 +349,10 @@ impl ViewEdit {
     /// edit rebuilds nothing.
     pub fn changes(self, m: &crate::pms::PmsMovie) -> bool {
         match self {
-            ViewEdit::Facts { watched, unwatched, resume_ms, sort } => {
+            ViewEdit::Facts { watched, unwatched, resume_ms, sort, leaves } => {
                 m.watched != watched || m.unwatched != unwatched || m.resume_ms != resume_ms
                     || sort.is_some_and(|value| WatchSortFacts::of(m) != Some(value))
+                    || leaves.is_some_and(|value| LeafFacts::of(m) != Some(value))
             }
             ViewEdit::Offset { ms } => m.resume_ms != ms,
             ViewEdit::Watched(_) | ViewEdit::LeftDeck => true,
@@ -349,7 +368,7 @@ impl ViewEdit {
                     facts.view_count = None; facts.last_viewed_at = None;
                 }
             },
-            ViewEdit::Facts { watched, unwatched, resume_ms, sort } => {
+            ViewEdit::Facts { watched, unwatched, resume_ms, sort, leaves } => {
                 m.watched = watched;
                 m.unwatched = unwatched;
                 m.resume_ms = resume_ms;
@@ -357,6 +376,10 @@ impl ViewEdit {
                     let facts = m.sort_info.get_or_insert_with(Default::default);
                     facts.view_count = sort.count;
                     facts.last_viewed_at = sort.viewed_at;
+                }
+                if let Some(LeafFacts { leaves, viewed }) = leaves {
+                    m.leaf_count = Some(leaves);
+                    m.viewed_leaf_count = Some(viewed);
                 }
             }
             ViewEdit::Offset { ms } => m.resume_ms = ms,
@@ -1497,7 +1520,7 @@ mod tests {
         let run = |stores: &mut crate::stores::Stores, rk: &str, edit| {
             stores.search_run_for_test(crate::stores::search::SearchCmd::ApplyView { at: ViewAt::leaf(sid, rk), edit }, directory.view())
         };
-        let facts = ViewEdit::Facts { watched: true, unwatched: false, resume_ms: 0, sort: None };
+        let facts = ViewEdit::Facts { watched: true, unwatched: false, resume_ms: 0, sort: None, leaves: None };
         assert!(run(&mut stores, "other", facts), "the server says watched: the row changes");
         assert!(!run(&mut stores, "other", facts), "the same facts again change nothing, so raise nothing");
         let marks = search_marks(&stores);
@@ -2336,8 +2359,8 @@ mod tests {
                 &mut |cmd| { if let MetadataCmd::ApplyView { edit, .. } = cmd { m.push(edit) } false });
             (p, c, s, m)
         };
-        let facts = ViewFact::Facts { watched: true, unwatched: false, resume_ms: 0, sort: None };
-        let edit = ViewEdit::Facts { watched: true, unwatched: false, resume_ms: 0, sort: None };
+        let facts = ViewFact::Facts { watched: true, unwatched: false, resume_ms: 0, sort: None, leaves: None };
+        let edit = ViewEdit::Facts { watched: true, unwatched: false, resume_ms: 0, sort: None, leaves: None };
         assert_eq!(reached(facts), (vec![edit], vec![edit], vec![edit], vec![edit]), "Facts reach all four");
         let offset = ViewFact::Offset { ms: 42, dur_ms: 1_000_000 };
         let edit = ViewEdit::Offset { ms: 42 };
@@ -2569,7 +2592,7 @@ mod sort_caption_reconcile_tests {
         assert!(row.sort_info.as_ref().unwrap().view_count.is_none());
         assert!(row.sort_info.as_ref().unwrap().last_viewed_at.is_none());
         let sort = WatchSortFacts { count: Some(4), viewed_at: Some(1700000100) };
-        let facts = ViewEdit::Facts { watched: true, unwatched: false, resume_ms: 0, sort: Some(sort) };
+        let facts = ViewEdit::Facts { watched: true, unwatched: false, resume_ms: 0, sort: Some(sort), leaves: None };
         assert!(facts.changes(&row), "equal watch flags must not hide a changed play count");
         facts.apply(&mut row);
         assert_eq!(WatchSortFacts::of(&row), Some(sort));

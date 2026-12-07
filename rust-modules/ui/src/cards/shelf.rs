@@ -973,8 +973,10 @@ impl Shelf {
             if !crate::card_row::paint_visible_with_label_h(pr, rect, s, self.style.under_tile) {
                 continue;
             }
-            card_row::draw_tile(pr, ghosts.art(j), rect, s, &self.style, ghosts.progress(j));
+            let art = ghosts.art(j);
+            card_row::draw_tile(pr, art, rect, s, &self.style, ghosts.progress(j));
             let tile = Tile { rect, scale: s, radius: self.style.tile_radius(rect, s), focused: g.focused, pop: crate::widgets::pop_factor(s, self.style.focus_scale) };
+            super::count_badge(pr, &art, self.row.caption_policy(), rect, tile.radius, f.measure);
             ghosts.overlay(pr, j, &tile, f.measure);
         }
     }
@@ -1077,18 +1079,20 @@ impl Shelf {
             _ => pr,
         };
         let label = focused.then(|| self.focused_label(src, i, at));
+        let art = src.art(i);
         if focused {
             #[cfg(feature = "devtriggers")]
             crate::card_probe::begin_card();
-            card_row::draw_focused_tile_led(pr, src.art(i), rect, s, &self.style, src.progress(i), None);
+            card_row::draw_focused_tile_led(pr, art, rect, s, &self.style, src.progress(i), None);
             #[cfg(feature = "devtriggers")]
             if !pr.is_recording() {
                 note_focused(pr, rect, i, src);
             }
         } else {
-            card_row::draw_tile(pr, src.art(i), rect, s, &self.style, src.progress(i));
+            card_row::draw_tile(pr, art, rect, s, &self.style, src.progress(i));
         }
         let tile = Tile { rect, scale: s, radius: self.style.tile_radius(rect, s), focused, pop: super::pop_progress_with_pressed(s, i, pressed, f.cx, self.style.focus_scale) };
+        super::count_badge(pr, &art, self.row.caption_policy(), rect, tile.radius, f.measure);
         src.compose(pr, i, &tile, f.measure, label.as_ref(), |paint, label| {
             if focused { card_row::draw_label(paint, rect, s, &self.style, label, f.measure); }
         });

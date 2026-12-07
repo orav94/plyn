@@ -28,8 +28,8 @@
     "description": "Button on the Under posters page that restores the default (no title, year and length, sort value on)."
   },
   "under_posters.reset_detail": {
-    "value": "Puts Title, Movie details, TV show details and Sort value back to their defaults.",
-    "description": "Detail line under Reset to default on the Under posters page: what the default shows (year and length, sort value on, no title)."
+    "value": "Puts every setting on this page back to its default.",
+    "description": "Detail line under Reset to default on the Under posters page: Reset restores every setting on the page (Title, Movie details, TV show details, Sort value, Unwatched count badge) to its default. One short sentence."
   },
   "under_posters.sample_title": {
     "value": "Movie",
@@ -46,6 +46,14 @@
   "under_posters.sort_value_detail": {
     "value": "Replaces the details line while a library is sorted.",
     "description": "Detail line under the Sort value switch: the value line replaces the details line while the library is sorted."
+  },
+  "under_posters.count_badge": {
+    "value": "Unwatched count badge",
+    "description": "Switch on the Under posters page: a TV show or season poster with episodes left to watch shows their number in a small badge in its top-left corner. Default off, per profile. Short noun phrase (a settings row title)."
+  },
+  "under_posters.count_badge_detail": {
+    "value": "Shows on TV show and season posters how many episodes are left to watch.",
+    "description": "Detail line under the Unwatched count switch on the Under posters page: what the badge shows."
   },
   "under_posters.value_today": {
     "value": "Today",
@@ -97,6 +105,10 @@
     "value": "Seasons",
     "description": "Under posters picker row and details-row name: how many seasons a TV show has. One short word."
   },
+  "under_posters.part_unwatched": {
+    "value": "Unwatched",
+    "description": "Under posters picker row and details-row name (TV show details only): how many of the show's episodes are not watched yet. One or two short words."
+  },
   "under_posters.part_genre": {
     "value": "Genre",
     "description": "Under posters picker row and details-row name: the genre. One short word."
@@ -134,6 +146,10 @@
   "under_posters.blocked_seasons": {
     "value": "Up to four details fit under a poster. Remove one to add the seasons.",
     "description": "Sentence beside a picker row that cannot be ticked because four details are already ticked (the row is disabled): say that four is the most and which part to remove first, ending with the part named in the accusative or object form. One full sentence per part so each language can decline the part name. Part: seasons."
+  },
+  "under_posters.blocked_unwatched": {
+    "value": "Up to four details fit under a poster. Remove one to add the unwatched count.",
+    "description": "Sentence beside the Unwatched row of the TV show details picker when four details are already ticked: why it cannot be ticked, and what to do."
   },
   "under_posters.blocked_genre": {
     "value": "Up to four details fit under a poster. Remove one to add the genre.",
@@ -175,6 +191,13 @@
   "under_posters.sentence_seasons": {
     "value": "Shows how many seasons it has, like {example}.",
     "description": "Sentence beside the Seasons row of the TV show details picker while it has focus: the season count, with the preview poster's own in {example} (e.g. 6 seasons).",
+    "args": {
+      "example": "str"
+    }
+  },
+  "under_posters.sentence_unwatched": {
+    "value": "Shows how many episodes you have not watched yet, like {example}.",
+    "description": "Sentence beside the Unwatched row of the TV show details picker while it has focus: the count of episodes not watched yet, with an example in {example} (e.g. 3 unwatched).",
     "args": {
       "example": "str"
     }

@@ -38,16 +38,18 @@
 //!   leaf's own answer (`parentRatingKey`, `grandparentRatingKey`) and are read in ONE more batch
 //!   per server, the same request shape as the first: an episode costs two reads, a movie one.
 //!   The extra rows are published and followed no further. Their facts are the server's own word
-//!   (`parse_item`: watched is `viewedLeafCount >= leafCount`), each addressed to its exact
+//!   (`parse_item`: watched is `viewedLeafCount >= leafCount`; the counts themselves ride along,
+//!   `viewstate::LeafFacts`, for a poster's unwatched count), each addressed to its exact
 //!   `(server, ratingKey)`, so another server's show of the same key is not touched. Read-backs of
 //!   a burst share the extra batch: one extra batch per server per leaf batch (a burst of more than
 //!   [`BATCH_KEYS`] leaves is several leaf batches, and each can name its own parents).
 //! * **Results reach the stores as edits carrying facts**: `publish_view` of a
 //!   [`crate::viewstate::ViewFact::Facts`] at `Scope::Leaf` (a show's facts describe the show row,
 //!   never its episodes). Facts are the server's word, so they are not recorded in the ledger. They
-//!   reach Home's hubs, Browse's listing, Search, Person, Collection and Detail's Related and
-//!   collection-member tiles, each only where `ViewEdit::changes` says the row differs. Browse's
-//!   section shelves (re-read whole after a burst) and Detail's own item, episodes and seasons
+//!   reach Home's hubs, Browse's listing and section shelves, Search, Person, Collection, the
+//!   Watchlist's matched copies and Detail's Related and collection-member tiles, each only where
+//!   `ViewEdit::changes` says the row differs (a show's episode counts step its unwatched count on
+//!   every one). Detail's own item, episodes and seasons
 //!   take no `Facts` (a stop's `Offset` does reach the loaded item and its episode): they cannot be patched from a facts row (the season tabs' counts and the hero's
 //!   on-deck episode are the server's numbers). Every row a read-back publishes is also listed for
 //!   the application ([`ViewReconcileStore::take_landed`]), which re-reads each Detail page whose
@@ -593,7 +595,10 @@ impl ViewReconcileStore {
                             sid: m.sid,
                             rk: m.rk.clone(),
                             scope: Scope::Leaf,
-                            fact: ViewFact::Facts { watched: m.watched, unwatched: m.unwatched, resume_ms: m.resume_ms, sort: crate::viewstate::WatchSortFacts::of(&m) },
+                            fact: ViewFact::Facts {
+                                watched: m.watched, unwatched: m.unwatched, resume_ms: m.resume_ms,
+                                sort: crate::viewstate::WatchSortFacts::of(&m), leaves: crate::viewstate::LeafFacts::of(&m),
+                            },
                         });
                         applied += 1;
                     }

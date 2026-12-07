@@ -1120,10 +1120,11 @@ impl Grid {
         led: Option<crate::widgets::ArtImage>,
     ) {
         let (rect, p) = (paint.rect, paint.p);
+        let art = src.art(i);
         if focused {
             #[cfg(feature = "devtriggers")]
             crate::card_probe::begin_art();
-            card_row::draw_focused_tile_led(p, src.art(i), rect, s, &self.spec.style, src.progress(i), led);
+            card_row::draw_focused_tile_led(p, art, rect, s, &self.spec.style, src.progress(i), led);
             #[cfg(feature = "devtriggers")]
             if !p.is_recording() {
                 let at = p.to_screen(rect).0;
@@ -1131,10 +1132,12 @@ impl Grid {
                 crate::card_probe::focused(at.x, at.y, at.w, i.saturating_sub(held.start), held.len(), i);
             }
         } else {
-            card_row::draw_tile(p, src.art(i), rect, s, &self.spec.style, src.progress(i));
+            card_row::draw_tile(p, art, rect, s, &self.spec.style, src.progress(i));
         }
         let pop = super::pop_progress(s, i, self.entry, src, f.cx, self.spec.style.focus_scale);
-        src.overlay(p, i, &Tile { rect, scale: s, radius: self.spec.style.tile_radius(rect, s), focused, pop }, f.measure);
+        let radius = self.spec.style.tile_radius(rect, s);
+        super::count_badge(p, &art, self.caption_policy, rect, radius, f.measure);
+        src.overlay(p, i, &Tile { rect, scale: s, radius, focused, pop }, f.measure);
     }
 
     /// Test support: the captions [`draw`](Self::draw) puts on screen now, `(card index, alpha of its
@@ -1211,8 +1214,11 @@ impl Grid {
                 continue;
             }
             let pr = p.alpha(a);
-            card_row::draw_tile(pr, src.art(i), rect, 1.0, &self.spec.style, src.progress(i));
-            src.overlay(pr, i, &Tile { rect, scale: 1.0, radius: self.spec.style.tile_radius(rect, 1.0), focused: false, pop: 0.0 }, f.measure);
+            let art = src.art(i);
+            card_row::draw_tile(pr, art, rect, 1.0, &self.spec.style, src.progress(i));
+            let radius = self.spec.style.tile_radius(rect, 1.0);
+            super::count_badge(pr, &art, self.caption_policy, rect, radius, f.measure);
+            src.overlay(pr, i, &Tile { rect, scale: 1.0, radius, focused: false, pop: 0.0 }, f.measure);
         }
     }
 
@@ -1332,8 +1338,10 @@ impl Grid {
                 continue;
             }
             let pr = p.alpha(a);
-            card_row::draw_tile(pr, ghosts.art(j), rect, s, &self.spec.style, ghosts.progress(j));
+            let art = ghosts.art(j);
+            card_row::draw_tile(pr, art, rect, s, &self.spec.style, ghosts.progress(j));
             let tile = Tile { rect, scale: s, radius: self.spec.style.tile_radius(rect, s), focused: g.focused, pop: crate::widgets::pop_factor(s, self.spec.style.focus_scale) };
+            super::count_badge(pr, &art, self.caption_policy, rect, tile.radius, f.measure);
             ghosts.overlay(pr, j, &tile, f.measure);
             // In value-line mode every ghost keeps its own value line while it fades.
             if self.spec.value_line {

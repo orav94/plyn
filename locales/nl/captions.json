@@ -2,5 +2,9 @@
   "captions.new_episodes": {
     "one": "{count} nieuwe aflevering",
     "other": "{count} nieuwe afleveringen"
+  },
+  "captions.unwatched": {
+    "one": "{count} niet gezien",
+    "other": "{count} niet gezien"
   }
 }

@@ -8,5 +8,15 @@
       "count": "i64"
     },
     "description": "Details line under a focused show poster that has unwatched episodes, e.g. 4 new episodes. Shown under the poster, one line: keep it short."
+  },
+  "captions.unwatched": {
+    "value": {
+      "one": "{count} unwatched",
+      "other": "{count} unwatched"
+    },
+    "args": {
+      "count": "i64"
+    },
+    "description": "Details line part under a focused TV show poster (Settings > Under posters > TV show details > Unwatched): how many of its episodes are not watched yet, e.g. 3 unwatched. Joined with other details by a middle dot on one short line under the poster: keep it short. No noun needed; the count is of episodes."
   }
 }

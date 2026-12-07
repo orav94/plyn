@@ -920,6 +920,13 @@ its ground participate in backdrop discovery, including texture changes and UV c
   100 px, shrinking to 64);
   `resume_bar` (the full-bleed band) is for posters and `StillFooter::Shelf` stills.
 - A **`✓`** means **finished** — likewise a state, not a promise.
+- The **unwatched count badge** is not a fourth state: it is a COUNT, opt-in (Settings > Under posters >
+  Unwatched count badge, off by default), on a TV show's or a season's poster with episodes left to watch
+  (`widgets::unwatched_badge`; the number is `plx_base::detail_parts::unwatched_leaves`, the details line's
+  Unwatched part's rule too). It is the versions mark's object (`widgets::corner_count`: the mirrored veil,
+  `TILE_MARK_INK`, `size::CAPTION`) in the TOP-LEFT corner, never amber, never beside the `✓` (a tile the tick
+  is on wears no count), "99+" past 99. Only a section handed a caption policy draws it (`cards::count_badge`,
+  from `CaptionPolicy::count_badge`), so stills, headshots and the Episodes listing never wear it.
 
 **What a press does is a fact of the route, not of a mark**: an episode navigates to its own detail page,
 except on Continue Watching, where it opens the SHOW on the card's season

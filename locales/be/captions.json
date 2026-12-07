@@ -4,5 +4,11 @@
     "few": "{count} новыя серыі",
     "many": "{count} новых серый",
     "other": "{count} новай серыі"
+  },
+  "captions.unwatched": {
+    "one": "{count} непрагледжаная",
+    "few": "{count} непрагледжаныя",
+    "many": "{count} непрагледжаных",
+    "other": "{count} непрагледжанай"
   }
 }

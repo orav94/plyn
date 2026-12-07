@@ -48,6 +48,11 @@ episodes), every card shows the value it is sorted by on one line under it (a sc
 Yesterday, 27 Oct or Oct 2024), in place of the title and details line; a sort with no value to show, such as
 the Show order of Seasons and Episodes, keeps the usual captions. It uses the existing sort menu; other poster
 surfaces keep their usual captions.
+For following many shows at once, two opt-in additions (both off by default, per profile) say how many
+episodes are left: TV show details can tick **Unwatched** ("3 unwatched" on the details line), and an
+**Unwatched count badge** switch puts that count in the top-left corner of every TV show and season poster
+that has episodes left to watch, including one nobody has started; a finished show keeps its check mark
+and no count.
 
 ![Search](docs/screenshots/search.jpg)
 

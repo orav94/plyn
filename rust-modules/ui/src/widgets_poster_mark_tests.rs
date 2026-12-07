@@ -180,3 +180,72 @@ fn the_watched_tick_reads_the_veil_token_and_no_literal_alpha() {
         assert!(!body.contains(literal), "corner_mark spells an alpha ({literal}) instead of the token");
     }
 }
+
+// ── the unwatched count badge: a count, never a fourth watch state ─────────────────────────────
+
+fn counted(kind: TileKind, leaves: Option<u32>, viewed: Option<u32>) -> TileFacts<'static> {
+    TileFacts { kind, leaf_count: leaves, viewed_leaf_count: viewed, watched: leaves.is_some() && leaves == viewed, ..Default::default() }
+}
+
+/// Only a show or a season with episodes left wears the count; never beside the tick, never on a
+/// movie, an episode or a collection, and never without a count from the server.
+#[test]
+fn the_unwatched_badge_counts_episodes_left_on_shows_and_seasons_only() {
+    assert_eq!(unwatched_badge_count(&counted(TileKind::Show, Some(10), Some(7))), Some(3));
+    assert_eq!(unwatched_badge_count(&counted(TileKind::Season, Some(12), Some(0))), Some(12), "a season nobody started");
+    assert_eq!(unwatched_badge_count(&counted(TileKind::Show, Some(10), Some(10))), None, "a finished show keeps its tick alone");
+    let disagreeing = TileFacts { watched: true, ..counted(TileKind::Show, Some(10), Some(7)) };
+    assert_eq!(poster_mark(&disagreeing), PosterMark::Watched);
+    assert_eq!(unwatched_badge_count(&disagreeing), None, "the tick and the count are never on one tile");
+    assert_eq!(unwatched_badge_count(&counted(TileKind::Show, None, None)), None, "no count from the server");
+    assert_eq!(unwatched_badge_count(&counted(TileKind::Show, Some(0), Some(0))), None);
+    for kind in [TileKind::Movie, TileKind::Episode, TileKind::Collection, TileKind::Other] {
+        assert_eq!(unwatched_badge_count(&counted(kind, Some(5), Some(0))), None, "{kind:?}");
+    }
+    assert_eq!([1, 99, 100, 512].map(badge_text), ["1", "99", "99+", "99+"]);
+}
+
+/// The badge draws on a poster carrying its row and on nothing else; it is not amber, and stands in the
+/// TOP-LEFT corner, clear of the tick's top-right slot.
+#[test]
+fn the_unwatched_badge_draws_only_on_a_poster_row_in_the_top_left_corner() {
+    let card = Rect::new(100.0, 200.0, 250.0, 375.0);
+    let show = counted(TileKind::Show, Some(40), Some(1));
+    let runs = crate::draw_census::capture_text(|| {
+        assert!(unwatched_badge(Painter::recording(), &Art::Poster(Some(show)), card, 14.0, &LegacyMeasure));
+    });
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let (text, at) = &runs[0];
+    assert_eq!(text, "39");
+    assert!(at.x < card.x + card.w * 0.25 && at.y < card.y + card.h * 0.2, "top-left: {at:?}");
+    for art in [Art::Poster(None), Art::Still(Some(show))] {
+        assert!(crate::draw_census::capture_text(|| {
+            assert!(!unwatched_badge(Painter::recording(), &art, card, 14.0, &LegacyMeasure));
+        }).is_empty());
+    }
+    assert_ne!(theme::TILE_MARK_INK[..3], theme::RESUME_FILL[..3], "the count is in the marks' ink, not the resume amber");
+}
+
+/// The badge's shadow is the tick's round one under a single digit (as wide as it is tall), and
+/// grows with the words past that ("99+"), the numeral centred over it either way.
+#[test]
+fn the_unwatched_badges_shadow_is_round_under_one_digit_and_holds_the_numeral_centred() {
+    let card = Rect::new(100.0, 200.0, 250.0, 375.0);
+    let (d, _) = tick_box(card.w);
+    for (viewed, text) in [(Some(37), "3"), (Some(0), "99+")] {
+        let show = counted(TileKind::Show, Some(if text == "3" { 40 } else { 140 }), viewed);
+        let mut runs = Vec::new();
+        let shadows: Vec<Rect> = crate::draw_census::capture_inks(|| {
+            runs = crate::draw_census::capture_text(|| {
+                assert!(unwatched_badge(Painter::recording(), &Art::Poster(Some(show)), card, 14.0, &LegacyMeasure));
+            });
+        }).into_iter().filter(|(tag, _, _)| *tag == 4).map(|(_, r, _)| r).collect();
+        assert_eq!(shadows.len(), 1, "{text}: one shadow");
+        let pill = shadows[0];
+        assert!((pill.h - d).abs() < 0.01 && pill.w >= pill.h - 0.01, "{text}: never narrower than tall: {pill:?}");
+        let w = plx_machine::machine::Measure::width_str(&LegacyMeasure, text, theme::size::CAPTION, false);
+        assert!((pill.w - w.max(d)).abs() < 0.01, "{text}: the pill is the numeral's width or the tick's, the wider");
+        let at = runs.iter().find(|(t, _)| t == text).map(|(_, at)| *at).expect("the numeral is drawn");
+        assert!((at.x - (pill.x + (pill.w - w) * 0.5)).abs() < 0.01, "{text}: centred: {at:?} in {pill:?}");
+    }
+}

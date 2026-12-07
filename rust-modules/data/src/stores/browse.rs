@@ -110,8 +110,9 @@ pub enum BrowseCmd {
     /// the re-list is pumped whether the Library page is visible, covered or absent.
     ListingsChanged { sid: ServerId, library_on_stack: bool },
     /// The optimistic half of a view-state change (`viewstate::publish_view`), on the grid and the
-    /// shelves: a watched edit reaches the listing and the section shelves, a deck removal the
-    /// section shelves' Continue Watching.
+    /// shelves: a watched edit and a read-back's facts reach the listing and the section shelves,
+    /// a resume point the listing (the shelves take it from their re-read after the burst), a deck
+    /// removal the section shelves' Continue Watching.
     ApplyView { at: crate::viewstate::ViewAt, edit: crate::viewstate::ViewEdit },
 }
 

@@ -3,5 +3,10 @@
     "one": "{count} episodi nou",
     "many": "{count} episodis nous",
     "other": "{count} episodis nous"
+  },
+  "captions.unwatched": {
+    "one": "{count} sense veure",
+    "many": "{count} sense veure",
+    "other": "{count} sense veure"
   }
 }

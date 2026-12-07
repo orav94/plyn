@@ -1189,7 +1189,7 @@ mod tests {
             (false, Details::YearLength, [None, Some("Example Show")]),
             (true, Details::None, [Some("The Answer"), None]),
         ] {
-            TEST_UNDER_POSTERS.with(|cell| cell.set(Some(UnderPosters { title, details: details.movie_parts(), show_details: details.show_parts(), sort_value: false })));
+            TEST_UNDER_POSTERS.with(|cell| cell.set(Some(UnderPosters { title, details: details.movie_parts(), show_details: details.show_parts(), sort_value: false, count_badge: false })));
             let caption = member_caption(&episode, &crate::registry::captions::policy());
             TEST_UNDER_POSTERS.with(|cell| cell.set(None));
             assert_eq!([text(&caption.title), text(&caption.caption)], want.map(|line| line.map(str::to_owned)), "title {title}, {details:?}");

@@ -135,6 +135,7 @@ pub const NOTHING_UNDER_STILLS: CaptionPolicy = CaptionPolicy {
     title: false,
     details: DetailParts::NONE,
     show_details: DetailParts::NONE,
+    count_badge: false,
 };
 
 /// The focused block of one poster under `policy`: `[title, details]` as the setting words them

@@ -128,7 +128,7 @@ fn the_focused_row_opens_for_the_value_and_the_setting_off_restores_the_old_band
         let (page, _) = focused(&fixture, 3 * cols);
         page.layout.row_y(4, 0.0) - rest
     };
-    let title_on = UnderPosters { title: true, details: UnderPostersLadder::Genre.movie_parts(), show_details: UnderPostersLadder::Genre.show_parts(), sort_value: true };
+    let title_on = UnderPosters { title: true, details: UnderPostersLadder::Genre.movie_parts(), show_details: UnderPostersLadder::Genre.show_parts(), sort_value: true, count_badge: false };
     for listed in [LibraryType::Episodes, LibraryType::Seasons] {
         assert!((opened(listed, UnderPosters::DEFAULT) - 26.0).abs() < 0.01, "{listed:?} opens 26 px under a value");
         assert!((opened(listed, title_on) - 26.0).abs() < 0.01, "{listed:?}: the Title switch does not widen a value's band");
@@ -230,4 +230,44 @@ fn every_episode_and_season_value_fits_its_card_in_every_shipped_language() {
         }
     }
     assert!(too_wide.is_empty(), "{too_wide:#?}");
+}
+
+/// **The count is said once** (the Unwatched part beside the Sort value line): a TV Shows grid sorted
+/// by Unplayed with Sort value On draws "N episodes" under every show and no caption, so a ticked
+/// Unwatched part never says the same count beside it; with Sort value Off the focused show's caption
+/// is the ticked parts, the count among them, and no value line. With the badge On the count also stands
+/// on every poster (the badge is on the art, the value under it: the brief's one-line rule is the part's).
+#[test]
+fn a_shows_grid_sorted_by_unplayed_says_the_count_once() {
+    use plx_data::pms::KIND_SHOW;
+    use plx_plex::plex::session::DetailPart;
+    let _guard = plx_base::testlock::serial();
+    let sid = plx_plex::plex::ServerId::from_raw(0);
+    let rows = (0..24).map(|i| Some(PmsMovie {
+        sid, rk: (i + 1).to_string(), kind: KIND_SHOW, title: format!("Show {i}"), year: 2019, child_count: 2,
+        leaf_count: Some(12), viewed_leaf_count: Some(3), thumb: format!("/thumb/{i}"),
+        sort_info: Some(SortInfo::default()),
+        ..Default::default()
+    })).collect();
+    let mut fixture = Fixture::new();
+    fixture.listing = plx_data::browse::view::ListingSnapshot::fixture(sid, rows, vec![("S".into(), 24)])
+        .with_library_type(LibraryType::Primary).with_sort_key("unviewedLeafCount");
+    fixture.directory = plx_data::browse::view::DirectorySnapshot::fixture(1, 0, vec![
+        plx_data::browse::view::SectionView { sid: Some(sid), key: 1, kind: SecKind::Show,
+            row: plx_data::browse::SrcRow { section: 0, title: "Television".into(), pinned: true, current: true, ..Default::default() } },
+    ]);
+    let counted = plx_plex::plex::session::DetailParts::of(&[DetailPart::Year, DetailPart::Unwatched]);
+    let texts = |setting: UnderPosters| {
+        let _setting = Setting::set(setting);
+        let (mut page, engine) = focused(&fixture, 2);
+        drawn(&fixture, &mut page, &engine).into_iter().filter(|run| run.ink[3] > 0.01).map(|run| run.text).collect::<Vec<_>>()
+    };
+    let sorted = texts(UnderPosters { show_details: counted, ..UnderPosters::DEFAULT });
+    assert!(sorted.iter().any(|t| t == "9\u{a0}episodes"), "the value line: {sorted:?}");
+    assert!(!sorted.iter().any(|t| t.contains("unwatched")), "no Unwatched part beside the value: {sorted:?}");
+    let captioned = texts(UnderPosters { show_details: counted, sort_value: false, ..UnderPosters::DEFAULT });
+    assert!(captioned.iter().any(|t| t == "2019 \u{b7} 9 unwatched"), "Sort value Off: the parts: {captioned:?}");
+    assert!(!captioned.iter().any(|t| t.contains("episodes")), "and no value line: {captioned:?}");
+    let badged = texts(UnderPosters { count_badge: true, ..UnderPosters::DEFAULT });
+    assert!(badged.iter().filter(|t| *t == "9").count() >= 4, "a badge on every visible show: {badged:?}");
 }

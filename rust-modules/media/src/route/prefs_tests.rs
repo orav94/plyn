@@ -684,7 +684,7 @@ fn under_posters_is_picked_into_the_seated_profiles_record_and_follows_the_seat(
     restore_profile_rows(&session::peek(), &seat("u1"), Overrides::default());
     assert_eq!(under_posters(), UnderPosters::DEFAULT, "nothing picked: the default");
 
-    let pick = UnderPosters { title: true, details: UnderPostersLadder::AgeRatingScore.movie_parts(), show_details: UnderPostersLadder::AgeRatingScore.show_parts(), sort_value: false };
+    let pick = UnderPosters { title: true, details: UnderPostersLadder::AgeRatingScore.movie_parts(), show_details: UnderPostersLadder::AgeRatingScore.show_parts(), sort_value: false, count_badge: false };
     assert!(confirm::<UnderPostersPref>(pick));
     assert_eq!(under_posters(), pick, "the cell holds the pick");
     let after = session::load();

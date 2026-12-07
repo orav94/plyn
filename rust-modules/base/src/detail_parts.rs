@@ -23,26 +23,53 @@ impl DynamicRange {
     }
 }
 
-/// One fact a details line can carry. The declaration order IS the line's order.
+/// One fact a details line can carry. The declaration order IS the line's order ([`DetailPart::ORDER`]).
+///
+/// The discriminant is the part's BIT in a [`DetailParts`], and is not its place in the line: a part
+/// added later takes the next free bit wherever it reads best ([`DetailPart::Unwatched`], bit 7, says
+/// itself after the seasons), so a set packed by an earlier build keeps meaning the same parts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DetailPart {
     /// The release year (a show's first year): "2024".
-    Year,
+    Year = 0,
     /// A movie's running time: "1h 52m".
-    Length,
+    Length = 1,
     /// A show's season count: "6 seasons".
-    Seasons,
+    Seasons = 2,
+    /// A show's episodes not watched yet: "3 unwatched" ([`unwatched_leaves`]). Opt-in: no default
+    /// set ticks it.
+    Unwatched = 7,
     /// The first genre: "Drama".
-    Genre,
+    Genre = 3,
     /// A movie's video quality: "4K · HDR".
-    VideoQuality,
+    VideoQuality = 4,
     /// The age rating: "PG-13".
-    AgeRating,
+    AgeRating = 5,
     /// The audience score: "8.1".
-    Score,
+    Score = 6,
+}
+
+/// **How many of a show's or a season's episodes are not watched yet**: `leafCount − viewedLeafCount`,
+/// `None` when the server sent no episode count (or 0) and when nothing is left. The one rule the
+/// details line's [`DetailPart::Unwatched`] and the poster's unwatched count badge
+/// (`plx_ui::widgets::unwatched_badge`) both read, so the two forms can never say two numbers.
+pub fn unwatched_leaves(leaf_count: Option<u32>, viewed_leaf_count: Option<u32>) -> Option<u32> {
+    let leaves = leaf_count.filter(|n| *n > 0)?;
+    Some(leaves.saturating_sub(viewed_leaf_count.unwrap_or(0))).filter(|n| *n > 0)
 }
 
 impl DetailPart {
+    /// Every part, in the line's order (the declaration order).
+    pub const ORDER: [DetailPart; 8] = [
+        DetailPart::Year,
+        DetailPart::Length,
+        DetailPart::Seasons,
+        DetailPart::Unwatched,
+        DetailPart::Genre,
+        DetailPart::VideoQuality,
+        DetailPart::AgeRating,
+        DetailPart::Score,
+    ];
     /// What a movie offers, in the line's order.
     pub const MOVIE: [DetailPart; 6] = [
         DetailPart::Year,
@@ -53,8 +80,8 @@ impl DetailPart {
         DetailPart::Score,
     ];
     /// What a TV show offers, in the line's order.
-    pub const SHOW: [DetailPart; 5] =
-        [DetailPart::Year, DetailPart::Seasons, DetailPart::Genre, DetailPart::AgeRating, DetailPart::Score];
+    pub const SHOW: [DetailPart; 6] =
+        [DetailPart::Year, DetailPart::Seasons, DetailPart::Unwatched, DetailPart::Genre, DetailPart::AgeRating, DetailPart::Score];
 
     /// The part's bit in a [`DetailParts`].
     pub const fn bit(self) -> u8 {
@@ -67,6 +94,7 @@ impl DetailPart {
             DetailPart::Year => "year",
             DetailPart::Length => "length",
             DetailPart::Seasons => "seasons",
+            DetailPart::Unwatched => "unwatched",
             DetailPart::Genre => "genre",
             DetailPart::VideoQuality => "video_quality",
             DetailPart::AgeRating => "age_rating",
@@ -76,9 +104,7 @@ impl DetailPart {
 
     /// The part a stored spelling names; `None` for one this build does not know.
     pub fn from_name(name: &str) -> Option<DetailPart> {
-        [DetailPart::Year, DetailPart::Length, DetailPart::Seasons, DetailPart::Genre, DetailPart::VideoQuality, DetailPart::AgeRating, DetailPart::Score]
-            .into_iter()
-            .find(|p| p.name() == name)
+        DetailPart::ORDER.into_iter().find(|p| p.name() == name)
     }
 }
 
@@ -91,8 +117,6 @@ impl DetailParts {
     pub const MAX: usize = 4;
     /// No details line.
     pub const NONE: DetailParts = DetailParts(0);
-    /// Every bit a part can occupy.
-    const ALL: u8 = (1 << 7) - 1;
     /// The default movie line: "2024 · 1h 52m".
     pub const MOVIE_DEFAULT: DetailParts = DetailParts(DetailPart::Year.bit() | DetailPart::Length.bit());
     /// The default TV show line: "2019 · 6 seasons".
@@ -108,9 +132,10 @@ impl DetailParts {
         self.0
     }
 
-    /// The set the raw `bits` hold (a bit no part owns is dropped).
+    /// The set the raw `bits` hold. Every bit of the byte is a part's ([`DetailPart`] has eight), so
+    /// none is dropped; [`Self::kept`] holds the set to a kind.
     pub const fn from_bits(bits: u8) -> DetailParts {
-        DetailParts(bits & Self::ALL)
+        DetailParts(bits)
     }
 
     pub const fn contains(self, part: DetailPart) -> bool {
@@ -127,9 +152,7 @@ impl DetailParts {
 
     /// The parts, in the line's fixed order.
     pub fn iter(self) -> impl Iterator<Item = DetailPart> {
-        [DetailPart::Year, DetailPart::Length, DetailPart::Seasons, DetailPart::Genre, DetailPart::VideoQuality, DetailPart::AgeRating, DetailPart::Score]
-            .into_iter()
-            .filter(move |p| self.contains(*p))
+        DetailPart::ORDER.into_iter().filter(move |p| self.contains(*p))
     }
 
     /// Whether `part` can be ticked now: it already is, or there is room.
@@ -196,7 +219,8 @@ mod tests {
 
     #[test]
     fn kept_drops_what_a_kind_does_not_offer_and_clamps_to_the_first_four() {
-        let all = DetailParts::from_bits(0xFF);
+        // The seven parts that existed before Unwatched (bits 0-6); the eighth has its own test below.
+        let all = DetailParts::from_bits(0x7F);
         assert_eq!(all.len(), 7);
         assert_eq!(all.for_movies().iter().collect::<Vec<_>>(), [P::Year, P::Length, P::Genre, P::VideoQuality]);
         assert_eq!(all.for_shows().iter().collect::<Vec<_>>(), [P::Year, P::Seasons, P::Genre, P::AgeRating]);
@@ -214,5 +238,35 @@ mod tests {
         assert_eq!(DetailParts::MOVIE_DEFAULT.iter().collect::<Vec<_>>(), [P::Year, P::Length]);
         assert_eq!(DetailParts::SHOW_DEFAULT.iter().collect::<Vec<_>>(), [P::Year, P::Seasons]);
         assert_eq!(DetailParts::from_bits(DetailParts::MOVIE_DEFAULT.bits()), DetailParts::MOVIE_DEFAULT);
+    }
+
+    /// **Unwatched is a show's part, said after the seasons, on a bit of its own**: the seven parts
+    /// keep the bits an earlier build packed them on, so a stored or packed set reads the same.
+    #[test]
+    fn unwatched_is_a_show_part_after_seasons_on_the_eighth_bit() {
+        assert_eq!([P::Year, P::Length, P::Seasons, P::Genre, P::VideoQuality, P::AgeRating, P::Score].map(P::bit),
+            [1, 2, 4, 8, 16, 32, 64], "the earlier parts' bits are unchanged");
+        assert_eq!(P::Unwatched.bit(), 128);
+        assert_eq!(DetailParts::from_bits(0xFF).len(), 8);
+        assert!(DetailPart::SHOW.contains(&P::Unwatched) && !DetailPart::MOVIE.contains(&P::Unwatched));
+        let ticked = DetailParts::of(&[P::Score, P::Unwatched, P::Year, P::Seasons]);
+        assert_eq!(ticked.iter().collect::<Vec<_>>(), [P::Year, P::Seasons, P::Unwatched, P::Score]);
+        assert_eq!(ticked.for_movies(), DetailParts::of(&[P::Year, P::Score]), "a movie has no unwatched part");
+        assert_eq!(DetailParts::from_bits(0xFF).for_shows().iter().collect::<Vec<_>>(), [P::Year, P::Seasons, P::Unwatched, P::Genre]);
+        assert_eq!(P::from_name("unwatched"), Some(P::Unwatched));
+        assert!(!DetailParts::SHOW_DEFAULT.contains(P::Unwatched), "opt-in: the default line does not tick it");
+    }
+
+    /// The count is `leafCount − viewedLeafCount`, and absent when the server sent no count (or 0)
+    /// and when nothing is left.
+    #[test]
+    fn unwatched_leaves_is_leaf_minus_viewed_and_absent_without_a_count_or_a_remainder() {
+        assert_eq!(unwatched_leaves(Some(10), Some(7)), Some(3));
+        assert_eq!(unwatched_leaves(Some(62), Some(0)), Some(62), "nothing watched: every episode counts");
+        assert_eq!(unwatched_leaves(Some(62), None), Some(62));
+        assert_eq!(unwatched_leaves(Some(10), Some(10)), None, "fully watched");
+        assert_eq!(unwatched_leaves(Some(10), Some(12)), None, "a server over-count is not negative");
+        assert_eq!(unwatched_leaves(Some(0), Some(0)), None, "leafCount 0");
+        assert_eq!(unwatched_leaves(None, Some(3)), None, "leafCount missing");
     }
 }

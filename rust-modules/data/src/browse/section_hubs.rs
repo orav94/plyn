@@ -893,15 +893,20 @@ impl super::BrowseState {
             .unwrap_or(false)
     }
 
-    pub(super) fn hubs_set_watched_local(&mut self, at: &crate::viewstate::ViewAt, on: bool) -> bool {
+    /// A press (`Watched`) or a read-back (`Facts`) on every shelf card it covers, published and
+    /// staged alike. A read-back counts as a change only where it differs from the card
+    /// ([`crate::viewstate::ViewEdit::changes`]), so one the shelves already agree with republishes
+    /// nothing; it reaches the cards at once rather than through the shelves' re-read, so a show's
+    /// unwatched count steps with the grid's and Home's.
+    pub(super) fn hubs_apply_view_local(&mut self, at: &crate::viewstate::ViewAt, edit: crate::viewstate::ViewEdit) -> bool {
         let mut hit = false;
         for st in self.states_mut() {
-            if edit_watched(&mut st.hubs.committed, at, on) {
+            if edit_view(&mut st.hubs.committed, at, edit) {
                 st.hubs.revised();
                 hit = true;
             }
             if let Some(staged) = st.hubs.staged.as_mut() {
-                edit_watched(staged, at, on);
+                edit_view(staged, at, edit);
             }
         }
         hit
@@ -976,11 +981,11 @@ pub(super) fn replay_since_request(ledger: &crate::viewledger::ViewLedger, stamp
     }
 }
 
-fn edit_watched(shelves: &mut Arc<Vec<Shelf>>, at: &crate::viewstate::ViewAt, on: bool) -> bool {
+fn edit_view(shelves: &mut Arc<Vec<Shelf>>, at: &crate::viewstate::ViewAt, edit: crate::viewstate::ViewEdit) -> bool {
     if !shelves
         .iter()
         .flat_map(|shelf| shelf.items.iter())
-        .any(|item| at.covers(item))
+        .any(|item| at.covers(item) && edit.changes(item))
     {
         return false;
     }
@@ -989,7 +994,7 @@ fn edit_watched(shelves: &mut Arc<Vec<Shelf>>, at: &crate::viewstate::ViewAt, on
         .flat_map(|shelf| shelf.items.iter_mut())
     {
         if at.covers(item) {
-            crate::viewstate::ViewEdit::Watched(on).apply(item);
+            edit.apply(item);
         }
     }
     true
@@ -2109,9 +2114,9 @@ mod tests {
         let revision = before.view().revision();
         let item = &before.view().shelves()[0].items[0];
         let (sid, rk) = (item.sid, item.rk.clone());
-        assert!(!state.hubs_set_watched_local(&crate::viewstate::ViewAt::leaf(sid, "absent-item"), true));
+        assert!(!state.hubs_apply_view_local(&crate::viewstate::ViewAt::leaf(sid, "absent-item"), crate::viewstate::ViewEdit::Watched(true)));
         assert_eq!(state.hubs_snapshot(sec).view().revision(), revision);
-        assert!(state.hubs_set_watched_local(&crate::viewstate::ViewAt::leaf(sid, &rk), true));
+        assert!(state.hubs_apply_view_local(&crate::viewstate::ViewAt::leaf(sid, &rk), crate::viewstate::ViewEdit::Watched(true)));
         let edited = state.hubs_snapshot(sec);
         assert_ne!(edited.view().revision(), revision);
         assert!(!before.view().shelves()[0].items[0].watched);
@@ -2128,7 +2133,7 @@ mod tests {
             .unwrap()
             .hubs
             .land_ok(vec![staged]);
-        assert!(!state.hubs_set_watched_local(&crate::viewstate::ViewAt::leaf(sid, "staged-only"), true));
+        assert!(!state.hubs_apply_view_local(&crate::viewstate::ViewAt::leaf(sid, "staged-only"), crate::viewstate::ViewEdit::Watched(true)));
         assert_eq!(state.hubs_snapshot(sec).view().revision(), edited.view().revision());
         assert!(state.hubs_commit_staged(sec, true));
         let published = state.hubs_snapshot(sec);
@@ -2236,7 +2241,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .clone();
-        assert!(!state.hubs_set_watched_local(&crate::viewstate::ViewAt::leaf(sid, "not-present"), true));
+        assert!(!state.hubs_apply_view_local(&crate::viewstate::ViewAt::leaf(sid, "not-present"), crate::viewstate::ViewEdit::Watched(true)));
         let after_miss = state.hubs_snapshot(sec);
         assert!(Arc::ptr_eq(
             retained.data.as_ref().unwrap(),
@@ -2252,7 +2257,7 @@ mod tests {
                 .unwrap()
         ));
 
-        assert!(state.hubs_set_watched_local(&crate::viewstate::ViewAt::leaf(sid, &rk), true));
+        assert!(state.hubs_apply_view_local(&crate::viewstate::ViewAt::leaf(sid, &rk), crate::viewstate::ViewEdit::Watched(true)));
         let edited = state.hubs_snapshot(sec);
         assert!(!Arc::ptr_eq(
             retained.data.as_ref().unwrap(),

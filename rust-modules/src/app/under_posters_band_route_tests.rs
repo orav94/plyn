@@ -75,7 +75,7 @@ fn grade_grid_bands(w: &mut World, surface: &str) {
             _ => (band, want),
         };
         set(w, title, details);
-        let mut policy: CaptionPolicy = caption_policy_of(plx_plex::plex::session::UnderPosters { title, details: details.movie_parts(), show_details: details.show_parts(), sort_value: false });
+        let mut policy: CaptionPolicy = caption_policy_of(plx_plex::plex::session::UnderPosters { title, details: details.movie_parts(), show_details: details.show_parts(), sort_value: false, count_badge: false });
         if status { policy = plx_screens::registry::captions::status_policy(&policy); }
         assert_eq!(band_h(&policy), band, "{surface}: premise: the policy's band");
         let (card, next) = (w.poster_cell(0), below(w));
@@ -177,10 +177,10 @@ fn grade_shelf_bands(w: &mut World, surface: &str, focused: &str, next: &str) {
         to - from
     };
     let closed = pitch(w, false, Details::None);
-    let baseline = band_open_for(band_h(&caption_policy_of(plx_plex::plex::session::UnderPosters { title: false, details: Details::None.movie_parts(), show_details: Details::None.show_parts(), sort_value: false })));
+    let baseline = band_open_for(band_h(&caption_policy_of(plx_plex::plex::session::UnderPosters { title: false, details: Details::None.movie_parts(), show_details: Details::None.show_parts(), sort_value: false, count_badge: false })));
     for (title, details, band, grows) in [(true, Details::YearLength, 112.0, 72.0), (false, Details::YearLength, 80.0, 40.0),
         (true, Details::None, 80.0, 40.0), (false, Details::None, 0.0, 0.0), (true, Details::Genre, 112.0, 72.0)] {
-        let policy: CaptionPolicy = caption_policy_of(plx_plex::plex::session::UnderPosters { title, details: details.movie_parts(), show_details: details.show_parts(), sort_value: false });
+        let policy: CaptionPolicy = caption_policy_of(plx_plex::plex::session::UnderPosters { title, details: details.movie_parts(), show_details: details.show_parts(), sort_value: false, count_badge: false });
         assert_eq!(band_h(&policy), band, "{surface}: premise: the policy's band for title {title}, {details:?}");
         assert!((band_open_for(band) - grows).abs() < 0.5, "{surface}: premise: the layout's growth for a {band} band");
         let (band, grows) = (band_h(&policy), band_open_for(band_h(&policy)) - baseline);

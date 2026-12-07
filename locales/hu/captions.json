@@ -2,5 +2,9 @@
   "captions.new_episodes": {
     "one": "{count} új epizód",
     "other": "{count} új epizód"
+  },
+  "captions.unwatched": {
+    "one": "{count} nem látott",
+    "other": "{count} nem látott"
   }
 }

@@ -2,5 +2,9 @@
   "captions.new_episodes": {
     "one": "{count} episod i ri",
     "other": "{count} episode të reja"
+  },
+  "captions.unwatched": {
+    "one": "{count} i paparë",
+    "other": "{count} të papara"
   }
 }
