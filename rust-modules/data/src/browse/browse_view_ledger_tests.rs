@@ -414,3 +414,34 @@ fn relist_regression_a_failed_later_page_still_retains_notifications() {
     browse.maybe_spawn();
     assert!(browse.jobs.is_empty(), "the re-list waits for that backoff before reading");
 }
+
+/// A read-back's episode counts reach a Library's own section shelves at once, as they reach Home's
+/// shelves and the grid: a Recommended shelf's show steps its unwatched count after one episode is
+/// watched, without waiting on the shelves' re-read (which a burst owes, but which can fail or land
+/// later). A read-back that agrees with the card moves nothing.
+#[test]
+fn a_read_backs_episode_counts_step_a_section_shelfs_show_at_once() {
+    const ID: &str = "tv.row0";
+    let _g = plx_base::testlock::serial();
+    let (_cleanup, mut browse, sid, _client) = loopback_source_at(9, SecKind::Show);
+    section_hubs::seed_named_shelves_for_owner_test(&mut browse.state, 0, &[(ID, "/hubs/sections/1/row0", "Row")], 3);
+    section_hubs::edit_shelf_items_for_owner_test(&mut browse.state, 0, &|m| {
+        m.sid = sid;
+        m.kind = crate::pms::KIND_SHOW;
+        m.unwatched = true;
+        m.leaf_count = Some(10);
+        m.viewed_leaf_count = Some(3);
+    });
+    let facts = |viewed| ViewEdit::Facts {
+        watched: false, unwatched: false, resume_ms: 0, sort: None,
+        leaves: Some(crate::viewstate::LeafFacts { leaves: 10, viewed }),
+    };
+    let mut apply = |edit| browse.state.run_owned(&browse.adapter, crate::stores::browse::BrowseCmd::ApplyView {
+        at: ViewAt::leaf(sid, &format!("{ID}-1")), edit }, &ClientKeys::default(), &plx_plex::plex::session::peek(), &mut Vec::new());
+    assert!(apply(facts(4)), "the shelf's card moved");
+    assert!(!apply(facts(4)), "the same counts again move nothing");
+    let counts: Vec<_> = browse.state.states()[0].hubs.shelves()[0].items.iter()
+        .map(|m| (m.rk.as_str(), m.viewed_leaf_count)).collect();
+    assert_eq!(counts, [("tv.row0-0", Some(3)), ("tv.row0-1", Some(4)), ("tv.row0-2", Some(3))],
+        "the read-back's show steps by one; its neighbours are untouched");
+}

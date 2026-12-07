@@ -3570,15 +3570,16 @@ impl BrowseState {
             }
             BrowseCmd::ListingsChanged { sid, library_on_stack } => self.listings_changed(sid, library_on_stack),
             BrowseCmd::ApplyView { at, edit } => match edit {
-                crate::viewstate::ViewEdit::Watched(on) => {
+                // A read-back reaches the section shelves too: its episode counts are what a show's
+                // unwatched count reads, and the shelves' re-read after the burst can fail or land later.
+                crate::viewstate::ViewEdit::Watched(_) | crate::viewstate::ViewEdit::Facts { .. } => {
                     let listing = self.apply_view_local(&at, edit);
-                    let hubs = self.hubs_set_watched_local(&at, on);
+                    let hubs = self.hubs_apply_view_local(&at, edit);
                     listing || hubs
                 }
-                // The section shelves are re-read whole after every burst (`HubsInvalidateAll`).
-                crate::viewstate::ViewEdit::Facts { .. } | crate::viewstate::ViewEdit::Offset { .. } => {
-                    self.apply_view_local(&at, edit)
-                }
+                // A resume point on a section shelf is reconciled by the shelves' re-read after the
+                // burst (`HubsInvalidateAll`).
+                crate::viewstate::ViewEdit::Offset { .. } => self.apply_view_local(&at, edit),
                 crate::viewstate::ViewEdit::LeftDeck => self.hubs_left_the_deck(at.sid, &at.rk),
             },
         }
