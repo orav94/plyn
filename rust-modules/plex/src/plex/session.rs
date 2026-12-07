@@ -63,7 +63,7 @@ pub use playback_options::{DetailAutoplay, DolbyVisionMode, InstantDpadSeeking, 
 pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, UriEnginePref, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, put_own, stored_marker_grants, stored_server_catalog, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
     DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsPref,
     ProfilePrefsRecord, ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipIntervalPref,
-    SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, UnderPostersPref};
+    SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, AnimationSpeedPref, UnderPostersPref};
 use prefs::ProfileMemory;
 use plx_os::tv::authority::{authority as storage_authority, Authority};
 use serde::de::DeserializeOwned;
@@ -1598,6 +1598,52 @@ impl UiResolution {
     }
 }
 
+/// **How fast the interface animates** (Settings > System > Animation speed): one factor on every
+/// moving animation, the springs' natural frequency and the timed ramps tied to a move alike
+/// (`plx_machine::motion::omega`), so the curves keep their shape and only their pace changes. The
+/// frame clock, the marquee, the spinners and every wait on the viewer keep real time.
+/// Install-wide (a property of the television, not of a person) and applied on the next frame: the
+/// runner reads it from the captured session once per frame. Absence, and any spelling this build
+/// does not know, is `Normal`, the interface as authored.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnimationSpeed {
+    #[default]
+    #[serde(rename = "normal")]
+    Normal,
+    #[serde(rename = "fast")]
+    Fast,
+    #[serde(rename = "faster")]
+    Faster,
+    #[serde(rename = "fastest")]
+    Fastest,
+}
+
+impl AnimationSpeed {
+    /// Every option, the order the picker lists them in.
+    pub const LADDER: [AnimationSpeed; 4] =
+        [AnimationSpeed::Normal, AnimationSpeed::Fast, AnimationSpeed::Faster, AnimationSpeed::Fastest];
+
+    /// The factor the frame's animation time runs at: 1x, 1.5x, 2x, 3x.
+    pub fn factor(self) -> f32 {
+        match self {
+            AnimationSpeed::Normal => 1.0,
+            AnimationSpeed::Fast => 1.5,
+            AnimationSpeed::Faster => 2.0,
+            AnimationSpeed::Fastest => 3.0,
+        }
+    }
+
+    /// The serialized spelling, for an identity comparison that must not depend on the language.
+    pub fn tag(self) -> &'static str {
+        match self {
+            AnimationSpeed::Normal => "normal",
+            AnimationSpeed::Fast => "fast",
+            AnimationSpeed::Faster => "faster",
+            AnimationSpeed::Fastest => "fastest",
+        }
+    }
+}
+
 /// **How bright the player's overlay and captions are drawn while the picture is HDR** — one per
 /// profile, like [`SubtitleTone`]. A television maps graphics white in an HDR picture to a far
 /// brighter level than the same white in SDR (the HUD and the captions are graphics; the panel
@@ -2681,6 +2727,18 @@ impl Session {
     /// The Interface resolution the NEXT launch draws at; see [`UiResolution`].
     pub fn ui_resolution(&self) -> UiResolution {
         self.prefs.ui_resolution
+    }
+
+    /// How fast the interface animates; see [`AnimationSpeed`].
+    pub fn animation_speed(&self) -> AnimationSpeed {
+        self.prefs.animation_speed
+    }
+
+    /// This session with the Animation speed set, every other field intact.
+    pub fn with_animation_speed(&self, speed: AnimationSpeed) -> Self {
+        let mut next = self.clone();
+        next.prefs.animation_speed = speed;
+        next
     }
 
     /// Which hold hints this install has been taught; see [`HoldHintTaught`].
@@ -4623,6 +4681,19 @@ fn kept_for_next_launch(write: &async_persistence::LiveWrite) -> bool {
         | async_persistence::CompletionOutcome::ProtectionUncertain(_)
         | async_persistence::CompletionOutcome::Superseded => false,
     }
+}
+
+/// Blocking persistence seam for the Animation speed picker, dispatched on the storage worker. The
+/// session cache this writes is what the runner reads the speed from, so the pick applies on the
+/// frame after the write lands; it is claimed (the picker's tick) only once it is durable, exactly as
+/// [`set_ui_resolution`] claims its own.
+pub fn set_animation_speed(speed: AnimationSpeed) -> bool {
+    let mut already = false;
+    let write = update_with_outcome(|current| {
+        already = current.animation_speed() == speed;
+        (!already).then(|| current.with_animation_speed(speed))
+    });
+    already || write.is_some_and(|write| kept_for_next_launch(&write))
 }
 
 /// Blocking persistence seam for the Interface resolution picker, dispatched on the storage

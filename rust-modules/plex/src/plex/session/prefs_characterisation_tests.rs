@@ -764,3 +764,29 @@ fn remote_control_is_omitted_at_default_and_round_trips_off() {
         assert!(legacy_key(&parsed, "remote_control").is_none());
     }
 }
+
+/// **Animation speed round-trips and is omitted at its default** (Settings > System > Animation
+/// speed): a session that never chose it serializes exactly as before the key existed, every rung
+/// reads back from both stored forms, and a spelling this build does not know is Normal.
+#[test]
+fn animation_speed_is_omitted_at_default_and_round_trips_every_rung() {
+    use super::AnimationSpeed;
+    assert_eq!(Preferences::default().animation_speed, AnimationSpeed::Normal);
+    assert!(legacy(&Session::default()).get("animation_speed").is_none());
+    assert!(public(&Session::default())["preferences"].get("animation_speed").is_none());
+    assert_eq!(legacy_from(json!({})).animation_speed(), AnimationSpeed::Normal);
+
+    for (speed, tag) in [(AnimationSpeed::Fast, "fast"), (AnimationSpeed::Faster, "faster"), (AnimationSpeed::Fastest, "fastest")] {
+        let chosen = Session::default().with_animation_speed(speed);
+        assert_eq!(legacy_key(&chosen, "animation_speed"), Some(json!(tag)));
+        assert_eq!(canonical_key(&chosen, "animation_speed"), Some(json!(tag)));
+        assert_eq!(legacy_from(json!({ "animation_speed": tag })).animation_speed(), speed);
+        assert_eq!(speed.tag(), tag);
+    }
+    for bad in [json!("ludicrous"), json!(null), json!(3), json!(true)] {
+        let parsed = legacy_from(json!({ "animation_speed": bad }));
+        assert_eq!(parsed.animation_speed(), AnimationSpeed::Normal);
+        assert!(legacy_key(&parsed, "animation_speed").is_none());
+    }
+    assert_eq!(AnimationSpeed::LADDER.map(AnimationSpeed::factor), [1.0, 1.5, 2.0, 3.0]);
+}
