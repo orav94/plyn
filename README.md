@@ -48,6 +48,12 @@ episodes), every card shows the value it is sorted by on one line under it (a sc
 Yesterday, 27 Oct or Oct 2024), in place of the title and details line; a sort with no value to show, such as
 the Show order of Seasons and Episodes, keeps the usual captions. It uses the existing sort menu; other poster
 surfaces keep their usual captions.
+Settings → Libraries → **Hide spoilers** (Off by default, per profile) keeps an episode you have not
+started from giving itself away: **Blur thumbnails** blurs its still wherever it appears (the detail page's
+episode strip and the episode's own page, Continue Watching and episode shelves, the Episodes grid, Search, the
+player's Up Next and Info), and **Blur thumbnails and hide descriptions** also replaces its synopsis with
+*Description hidden until watched*. Titles stay; an episode in progress or watched, and movies and shows, are
+never hidden, and marking an episode watched shows it at once.
 
 ![Search](docs/screenshots/search.jpg)
 
