@@ -39,7 +39,7 @@ use plx_plex::plex::session::{
     DetailAutoplay, DetailAutoplayPref, MarkerSkipMode, IntroSkipPref, CreditsSkipPref, DolbyVisionMode, DolbyVisionModePref, InstantDpadSeeking, InstantDpadSeekingPref, RemoteControl, RemoteControlPref, UriEngine, UriEnginePref, effective, own_prefs, persist_profile_pref, AudioEnhancementsPref, DeckPress, DeckPressPref, DirectPlayMode,
     DirectPlayModePref, HdrOverlayBrightness, HdrOverlayBrightnessPref, NextEpisodeMode, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsRecord,
     ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipInterval, SkipIntervalPref, SubtitlePosition,
-    SubtitlePositionPref, SubtitleSize, SubtitleSizePref, SubtitleTone, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPosters,
+    SubtitleBackground, SubtitleBackgroundPref, SubtitlePositionPref, SubtitleSize, SubtitleSizePref, SubtitleTone, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPosters,
     UnderPostersPref,
 };
 use plx_plex::plex::session::prefs::{
@@ -143,7 +143,7 @@ macro_rules! packed_by_index {
         }
     )*};
 }
-packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleSize = 1, SubtitlePosition = 0, SubtitleTone = 0, HdrOverlayBrightness = 1);
+packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleSize = 1, SubtitlePosition = 0, SubtitleBackground = 0, SubtitleTone = 0, HdrOverlayBrightness = 1);
 
 impl Packed for DirectPlayMode {
     const SEED: u16 = 0;
@@ -277,6 +277,11 @@ live_cell!(
     pub(super) SUBTITLE_POSITION: SubtitlePosition, "subtitle position preference"
 );
 live_cell!(
+    /// The box behind a client-rendered TEXT subtitle's lines (`player::text_style::TextStyle`). Image
+    /// (PGS/VobSub) captions and native ASS/SSA keep their own look.
+    pub(super) SUBTITLE_BACKGROUND: SubtitleBackground, "subtitle background preference"
+);
+live_cell!(
     /// How bright the player's overlay and captions are drawn while the picture is HDR. Read once per
     /// frame by the app's player draw (`route::overlay_gain`).
     pub(super) HDR_OVERLAY_BRIGHTNESS: HdrOverlayBrightness, "HDR overlay brightness preference"
@@ -363,6 +368,7 @@ live_setting!(DeckPressPref, DECK_PRESS, "deck press");
 live_setting!(UnderPostersPref, UNDER_POSTERS, "under posters");
 live_setting!(SubtitleSizePref, SUBTITLE_SIZE, "subtitle size");
 live_setting!(SubtitlePositionPref, SUBTITLE_POSITION, "subtitle position");
+live_setting!(SubtitleBackgroundPref, SUBTITLE_BACKGROUND, "subtitle background");
 live_setting!(HdrOverlayBrightnessPref, HDR_OVERLAY_BRIGHTNESS, "HDR overlay brightness");
 live_setting!(SubtitleTonePref, crate::player::SUBTITLE_TONE, "subtitle tone");
 live_setting!(AudioEnhancementsPref, crate::player::AUDIO_ENHANCEMENTS, "audio enhancements");
@@ -428,6 +434,7 @@ pub const LIVE_ROWS: &[LiveRow] = &[
     LiveRow::of::<SubtitleTonePref>(),
     LiveRow::of::<SubtitleSizePref>(),
     LiveRow::of::<SubtitlePositionPref>(),
+    LiveRow::of::<SubtitleBackgroundPref>(),
     LiveRow::of::<HdrOverlayBrightnessPref>(),
     LiveRow::of::<NextEpisodeModePref>(),
     LiveRow::of::<SkipIntervalPref>(),
@@ -883,6 +890,7 @@ choices! {
     HudEndTime => HudEndTimePref,
     SubtitleSize => SubtitleSizePref,
     SubtitlePosition => SubtitlePositionPref,
+    SubtitleBackground => SubtitleBackgroundPref,
     SubtitleTone => SubtitleTonePref,
     HdrOverlayBrightness => HdrOverlayBrightnessPref,
 }
@@ -1053,6 +1061,11 @@ pub fn restore_subtitle_position(position: SubtitlePosition) { restore_live::<Su
 pub fn select_subtitle_position(position: SubtitlePosition, reply: Option<Sender<bool>>) {
     choose::<SubtitlePositionPref>(position, How::Optimistic(reply));
 }
+
+/// The seated profile's text-subtitle background: read by `player::text_style::TextStyle::current`,
+/// so a pick restyles the selected text track in place, like the size and the position.
+pub fn subtitle_background() -> SubtitleBackground { SubtitleBackgroundPref::live() }
+pub fn restore_subtitle_background(background: SubtitleBackground) { restore_live::<SubtitleBackgroundPref>(background) }
 
 pub fn hdr_overlay_brightness() -> HdrOverlayBrightness { HdrOverlayBrightnessPref::live() }
 pub fn restore_hdr_overlay_brightness(brightness: HdrOverlayBrightness) {

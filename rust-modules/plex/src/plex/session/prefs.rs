@@ -38,7 +38,7 @@
 //! ([`SubtitleOffsetsPref`], [`VersionChoicesPref`], [`RecentChannelsPref`]).
 use super::{
     DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, LastLibrary, LibraryOrder, LibraryViews, NativeAudioRefusal, NextEpisodeMode, OpaqueExtensions,
-    PlaintextConsent, HoldHintTaught, PlaybackQuality, ServerKeyPin, Session, SkipInterval, SubtitleOffsetEntry, SubtitleOffsets, SubtitlePosition,
+    PlaintextConsent, HoldHintTaught, PlaybackQuality, ServerKeyPin, Session, SkipInterval, SubtitleBackground, SubtitleOffsetEntry, SubtitleOffsets, SubtitlePosition,
     SubtitleSize, SubtitleTone, UiResolution, UnderPosters, VersionChoiceEntry, VersionChoices,
 };
 use serde::de::DeserializeOwned;
@@ -112,6 +112,12 @@ pub struct Preferences {
     /// the default for the same reason as [`Preferences::subtitle_size`].
     #[serde(default, deserialize_with = "de_soft_subtitle_position", skip_serializing_if = "is_default_subtitle_position")]
     pub subtitle_position: SubtitlePosition,
+    /// **The box behind a text subtitle's lines** — see [`SubtitleBackground`]. A frozen fallback like
+    /// [`Preferences::subtitle_tone`]: each profile keeps its own pick in `profile_prefs`. Absence is
+    /// None, the outline-only look every build before the field drew. Skipped at the default for the
+    /// same reason as [`Preferences::subtitle_size`].
+    #[serde(default, deserialize_with = "de_soft_subtitle_background", skip_serializing_if = "SubtitleBackground::is_default")]
+    pub subtitle_background: SubtitleBackground,
     /// **How bright the player's overlay and captions are while the picture is HDR** — see
     /// [`HdrOverlayBrightness`]. A frozen fallback like [`Preferences::subtitle_tone`]. Absence is
     /// ThreeQuarters (the default dim). Skipped at the default for the same reason as [`Preferences::subtitle_size`].
@@ -610,6 +616,8 @@ setting!(SubtitleSizePref: SubtitleSize = subtitle_size, "subtitle_size", Profil
     account false, live true, settings Some(SettingsWrite::Optimistic), parse Soft);
 setting!(SubtitlePositionPref: SubtitlePosition = subtitle_position, "subtitle_position", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Optimistic), parse Soft);
+setting!(SubtitleBackgroundPref: SubtitleBackground = subtitle_background, "subtitle_background", Profile fallback LegacyInstallKey,
+    account false, live true, settings Some(SettingsWrite::Optimistic), parse Soft);
 setting!(HdrOverlayBrightnessPref: HdrOverlayBrightness = hdr_overlay_brightness, "hdr_overlay_brightness",
     Profile fallback LegacyInstallKey, account false, live true, settings Some(SettingsWrite::Optimistic), parse Soft);
 // The tone is the player panel's Color section AND Settings > Audio & subtitles' Subtitle colour row.
@@ -774,6 +782,7 @@ pub const DESCRIPTORS: &[Descriptor] = &[
     Descriptor::of::<SubtitleTonePref>(),
     Descriptor::of::<SubtitleSizePref>(),
     Descriptor::of::<SubtitlePositionPref>(),
+    Descriptor::of::<SubtitleBackgroundPref>(),
     Descriptor::of::<HdrOverlayBrightnessPref>(),
     Descriptor::of::<NextEpisodeModePref>(),
     Descriptor::of::<SkipIntervalPref>(),
@@ -1669,6 +1678,18 @@ where
         return Ok(SubtitlePosition::Low);
     };
     Ok(serde_json::from_value::<SubtitlePosition>(v).unwrap_or_default())
+}
+
+/// The subtitle background is a preference too: a spelling this build does not know degrades to None,
+/// the look every earlier build drew.
+fn de_soft_subtitle_background<'de, D>(d: D) -> Result<SubtitleBackground, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Ok(v) = serde_json::Value::deserialize(d) else {
+        return Ok(SubtitleBackground::default());
+    };
+    Ok(serde_json::from_value::<SubtitleBackground>(v).unwrap_or_default())
 }
 
 /// `skip_serializing_if` needs a function, not just `PartialEq` with `Default::default()`.

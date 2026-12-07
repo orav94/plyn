@@ -1,5 +1,5 @@
 use super::*;
-use plx_plex::plex::session::{SubtitlePosition, SubtitleSize, SubtitleTone};
+use plx_plex::plex::session::{SubtitleBackground, SubtitlePosition, SubtitleSize, SubtitleTone};
 
 const ZW: char = '\u{200B}';
 
@@ -824,4 +824,66 @@ fn sub_text(payload: &[u8]) -> String {
         }
     }
     out.trim().to_string()
+}
+
+// ---- background -------------------------------------------------------------------------------
+
+/// The header every build before the background pick wrote, byte for byte, for the default picks
+/// and for the largest, highest, yellow ones. With no box the pick must leave it exactly so: an
+/// existing viewer's subtitles look as they did, and a stored header compares equal.
+const HEADER_BEFORE_BACKGROUND: [&str; 2] = [
+    "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 1\nScaledBorderAndShadow: yes\nYCbCr Matrix: None\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,2,580,580,97,-1\nStyle: An1,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,1,580,580,97,-1\nStyle: An3,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,3,580,580,97,-1\nStyle: An4,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,4,580,580,0,-1\nStyle: An5,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,5,580,580,0,-1\nStyle: An6,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,6,580,580,0,-1\nStyle: An7,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,7,580,580,100,-1\nStyle: An8,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,8,580,580,100,-1\nStyle: An9,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,9,580,580,100,-1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+    "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 1\nScaledBorderAndShadow: yes\nYCbCr Matrix: None\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,PlxSubs,92.68,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,2,276,276,417,-1\nStyle: An1,PlxSubs,92.68,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,1,276,276,417,-1\nStyle: An3,PlxSubs,92.68,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,3,276,276,417,-1\nStyle: An4,PlxSubs,92.68,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,4,276,276,0,-1\nStyle: An5,PlxSubs,92.68,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,5,276,276,0,-1\nStyle: An6,PlxSubs,92.68,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,6,276,276,0,-1\nStyle: An7,PlxSubs,92.68,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,7,276,276,100,-1\nStyle: An8,PlxSubs,92.68,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,8,276,276,100,-1\nStyle: An9,PlxSubs,92.68,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,9,276,276,100,-1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+];
+
+#[test]
+fn no_background_leaves_the_header_byte_for_byte_as_it_was() {
+    let huge = TextStyle { size: SubtitleSize::Huge, position: SubtitlePosition::High, tone: SubtitleTone::Yellow, background: SubtitleBackground::None };
+    assert_eq!(TextStyle::default().background, SubtitleBackground::None);
+    assert_eq!(header(&TextStyle::default()), HEADER_BEFORE_BACKGROUND[0]);
+    assert_eq!(header(&huge), HEADER_BEFORE_BACKGROUND[1]);
+}
+
+/// A box is `BorderStyle` 4 with the box colour as `BackColour` and the padding as `Shadow`, on every
+/// alignment's style; everything else in the line (font, size, colours, outline, margins) is the
+/// line without a box, so the ink is laid out where it was.
+#[test]
+fn a_background_is_a_box_behind_each_event_and_changes_nothing_else() {
+    for size in SubtitleSize::LADDER {
+        for tone in [SubtitleTone::White, SubtitleTone::Yellow] {
+            let plain = TextStyle { size, tone, ..TextStyle::default() };
+            let pad = text_style::box_padding(plain.scale());
+            for (background, colour) in [(SubtitleBackground::Translucent, "&H60000000"), (SubtitleBackground::Solid, "&H00000000")] {
+                let boxed = header(&TextStyle { background, ..plain });
+                let (plain_h, boxed_lines) = (header(&plain), style_lines(&boxed));
+                assert_eq!(boxed_lines.len(), 9);
+                for (before, after) in style_lines(&plain_h).into_iter().zip(boxed_lines) {
+                    let (b, a): (Vec<&str>, Vec<&str>) = (before.split(',').collect(), after.split(',').collect());
+                    assert_eq!(a.len(), b.len(), "{after}");
+                    for (i, (x, y)) in b.iter().zip(&a).enumerate() {
+                        match i {
+                            6 => assert_eq!((*x, *y), ("&HFF000000", colour), "BackColour: {after}"),
+                            15 => assert_eq!((*x, *y), ("1", "4"), "BorderStyle: {after}"),
+                            16 => assert_eq!((*x, *y), ("2", "2"), "the outline stays: {after}"),
+                            17 => assert_eq!((*x, y.to_string()), ("0", pad.to_string()), "Shadow is the padding: {after}"),
+                            _ => assert_eq!(x, y, "field {i} of {after}"),
+                        }
+                    }
+                }
+                assert_eq!(&boxed[..boxed.find("[V4+ Styles]").unwrap()], &plain_h[..plain_h.find("[V4+ Styles]").unwrap()]);
+            }
+        }
+    }
+    assert_eq!([0.78, 1.0, 1.25, 1.5, 1.8].map(text_style::box_padding), [8, 10, 13, 15, 18], "the padding scales with the face");
+}
+
+/// The box's colour is never the colour pick's: a yellow (or any) tone leaves the box near-black.
+#[test]
+fn the_colour_pick_never_reaches_the_box() {
+    for tone in SubtitleTone::LADDER {
+        let h = header(&TextStyle { tone: text_style::header_tone(tone), background: SubtitleBackground::Solid, ..TextStyle::default() });
+        for line in style_lines(&h) {
+            assert_eq!(line.split(',').nth(6), Some("&H00000000"), "{tone:?}: {line}");
+        }
+    }
 }

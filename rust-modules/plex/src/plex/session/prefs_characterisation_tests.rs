@@ -764,3 +764,26 @@ fn remote_control_is_omitted_at_default_and_round_trips_off() {
         assert!(legacy_key(&parsed, "remote_control").is_none());
     }
 }
+
+#[test]
+fn subtitle_background_is_omitted_at_default_and_round_trips_each_rung() {
+    use crate::plex::session::SubtitleBackground;
+    assert_eq!(Preferences::default().subtitle_background, SubtitleBackground::None);
+    assert!(legacy(&Session::default()).get("subtitle_background").is_none());
+    assert!(public(&Session::default())["preferences"].get("subtitle_background").is_none());
+
+    for (rung, spelling) in [(SubtitleBackground::Translucent, "translucent"), (SubtitleBackground::Solid, "solid")] {
+        let mut session = Session::default();
+        session.prefs.subtitle_background = rung;
+        assert_eq!(legacy_key(&session, "subtitle_background"), Some(json!(spelling)));
+        assert_eq!(canonical_key(&session, "subtitle_background"), Some(json!(spelling)));
+        let parsed: Session = legacy_from(json!({ "subtitle_background": spelling }));
+        assert_eq!(parsed.prefs.subtitle_background, rung);
+    }
+
+    for bad in [json!("future"), json!(null), json!(42), json!(false), json!("none")] {
+        let parsed: Session = legacy_from(json!({ "subtitle_background": bad }));
+        assert_eq!(parsed.prefs.subtitle_background, SubtitleBackground::None);
+        assert!(legacy_key(&parsed, "subtitle_background").is_none());
+    }
+}

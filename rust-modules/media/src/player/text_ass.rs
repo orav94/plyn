@@ -585,10 +585,22 @@ fn number(x: f64) -> String {
 /// The synthesized header of a text-origin script for the viewer's picks (plan §2.2): PlayRes
 /// 1920x1080, `WrapStyle 1`, one style per numpad alignment, ending after the `[Events]` format
 /// line so events can be appended.
+///
+/// The background pick decides three fields and nothing else. With no box they are `BorderStyle`
+/// 1, a transparent `BackColour` and `Shadow` 0, the header every earlier build wrote. With a box
+/// they are `BorderStyle` 4 (libass's box behind the whole event: one rectangle around every line
+/// of a cue, so wrapped lines have no gap between them), the box's colour
+/// ([`text_style::box_colour`]) and its padding ([`text_style::box_padding`]), which libass reads
+/// from `Shadow` under that border style and draws no shadow. The outline stays as it is, so the ink
+/// is laid out and drawn exactly as without a box.
 pub fn header(style: &TextStyle) -> String {
     let scale = style.scale();
     let fs = number(text_style::font_size(scale));
     let margin = text_style::side_margin(scale);
+    let (border_style, back, shadow) = match text_style::box_colour(style.background) {
+        None => (1, "&HFF000000", 0),
+        Some(colour) => (4, colour, text_style::box_padding(scale)),
+    };
     let mut h = String::from(
         "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 1\n\
          ScaledBorderAndShadow: yes\nYCbCr Matrix: None\n\n[V4+ Styles]\n\
@@ -598,8 +610,8 @@ pub fn header(style: &TextStyle) -> String {
     );
     for (align, margin_v) in style_margins(style) {
         h.push_str(&format!(
-            "Style: {name},{STYLE_FONT},{fs},{primary},{primary},&H26000000,&HFF000000,\
-             0,0,0,0,100,100,0,0,1,2,0,{align},{margin},{margin},{margin_v},-1\n",
+            "Style: {name},{STYLE_FONT},{fs},{primary},{primary},&H26000000,{back},\
+             0,0,0,0,100,100,0,0,{border_style},2,{shadow},{align},{margin},{margin},{margin_v},-1\n",
             name = style_name(align),
             primary = text_style::primary_colour(style.tone),
         ));
