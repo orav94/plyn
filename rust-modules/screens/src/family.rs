@@ -88,6 +88,8 @@ pub enum PickerKind {
     SubtitlePosition,
     /// The caption colour (`SubtitleTone`): white, yellow or a gray. Next to Size and Position.
     SubtitleColor,
+    /// The box behind a text subtitle's lines (`SubtitleBackground`): none, translucent or solid. After Color.
+    SubtitleBackground,
     HdrOverlay,
     NextEpisode,
     SkipInterval,
@@ -177,7 +179,7 @@ impl PickerKind {
     pub fn parent(self) -> SettingsPage {
         match self {
             PickerKind::Quality | PickerKind::DirectPlay | PickerKind::HdrOverlay | PickerKind::NextEpisode | PickerKind::DeckPress | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::UriEngine | PickerKind::DolbyVision | PickerKind::IntroSkip | PickerKind::CreditsSkip | PickerKind::RemoteControl => SettingsPage::Playback,
-            PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::SubtitleColor => SettingsPage::AudioSubtitles,
+            PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::SubtitleColor | PickerKind::SubtitleBackground => SettingsPage::AudioSubtitles,
             PickerKind::UiResolution | PickerKind::DetailAutoplay => SettingsPage::Root,
         }
     }

@@ -847,6 +847,26 @@
     "value": "The color of subtitle text. Styled subtitles keep their own colors, and white text in them follows the pick; picture subtitles never do. The grays dim every subtitle. Also under Color in the player's Subtitles menu.",
     "description": "Explanation under the title of the Subtitle color picker. Styled (ASS/SSA) subtitles keep their own colors, but text they draw in plain white (the default ink) follows the chosen color; picture subtitles (PGS, VobSub) carry their own colors and a color choice such as yellow never reaches them; the gray choices dim every subtitle. The same control is the Color row on the Subtitles tab of the player's track menu."
   },
+  "settings.playback.subtitle_background": {
+    "value": "Subtitle background",
+    "description": "Settings row title and picker title (Audio & subtitles, Look): a dark box drawn behind the text of client-rendered text subtitles."
+  },
+  "settings.playback.subtitle_background.none": {
+    "value": "None",
+    "description": "Subtitle background picker option (the default): no box, the text keeps only its thin dark outline."
+  },
+  "settings.playback.subtitle_background.translucent": {
+    "value": "Translucent",
+    "description": "Subtitle background picker option: a dark, partly see-through box behind each subtitle."
+  },
+  "settings.playback.subtitle_background.solid": {
+    "value": "Solid",
+    "description": "Subtitle background picker option: an opaque dark box behind each subtitle."
+  },
+  "settings.playback.subtitle_background.copy": {
+    "value": "A dark box behind subtitle text, so it stays readable over a bright picture. Picture and styled subtitles keep their own look.",
+    "description": "Explanation under the title of the Subtitle background picker. Picture subtitles (PGS, VobSub) and styled (ASS/SSA) subtitles carry their own look, so the setting does not reach them. Text subtitles (SubRip, WebVTT and similar) take it."
+  },
   "settings.playback.hdr_overlay.copy": {
     "value": "How bright the player's controls and subtitles are during HDR and Dolby Vision, when the TV draws them much brighter. Lower it if they dazzle. 100% leaves them as they are.",
     "description": "Explanation under the title of the HDR overlay brightness picker. A television raises graphics white in an HDR picture, so the on-screen controls and the subtitles look far brighter than in SDR; this scales their colours down, only while the playing picture is HDR or Dolby Vision. It never changes an SDR picture."

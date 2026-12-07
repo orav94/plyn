@@ -19,7 +19,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::sync::mpsc::{self, Receiver};
 use plx_appkit::skip_policy::MarkerPrefsView;
-use plx_plex::plex::session::{MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, UiResolution, UriEngine, DetailAutoplay, QualityPref, DirectPlayModePref, SubtitleSizePref, SubtitlePositionPref, SubtitleTonePref, HdrOverlayBrightnessPref, NextEpisodeModePref, DeckPressPref, SkipIntervalPref, InstantDpadSeekingPref, RemoteControlPref, UriEnginePref, DolbyVisionModePref, DetailAutoplayPref};
+use plx_plex::plex::session::{SubtitleBackground, SubtitleBackgroundPref, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, UiResolution, UriEngine, DetailAutoplay, QualityPref, DirectPlayModePref, SubtitleSizePref, SubtitlePositionPref, SubtitleTonePref, HdrOverlayBrightnessPref, NextEpisodeModePref, DeckPressPref, SkipIntervalPref, InstantDpadSeekingPref, RemoteControlPref, UriEnginePref, DolbyVisionModePref, DetailAutoplayPref};
 use plx_plex::plex::account::{AudioPreferences, PreferenceError, PreferenceRequest, PreferenceSnapshot, PreferenceUpdate};
 use plx_media::route::{Choice, DeckPress, DirectPlayMode, NextEpisodeMode, Quality, SkipInterval, SubtitlePosition, SubtitleSize, SubtitleTone, HdrOverlayBrightness};
 use plx_ui::form::{Form, FormId, FormSection, FormTable, RowKey, RowKind};
@@ -47,6 +47,7 @@ impl PickerKind {
         Self::Quality => plx_os::i18n::msg::settings_playback_quality(), Self::DirectPlay => plx_os::i18n::msg::settings_playback_direct_play(),
         Self::SubtitleSize => plx_os::i18n::msg::settings_playback_subtitle_size(), Self::SubtitlePosition => plx_os::i18n::msg::settings_playback_subtitle_position(),
         Self::SubtitleColor => plx_os::i18n::msg::settings_playback_subtitle_color(),
+        Self::SubtitleBackground => plx_os::i18n::msg::settings_playback_subtitle_background(),
         Self::HdrOverlay => plx_os::i18n::msg::settings_playback_hdr_overlay(),
         Self::NextEpisode => plx_os::i18n::msg::settings_playback_next_episode(),
         Self::DeckPress => plx_os::i18n::msg::settings_playback_deck_press(),
@@ -70,6 +71,7 @@ impl PickerKind {
         Self::SubtitleSize => plx_os::i18n::msg::settings_playback_subtitle_size_copy(),
         Self::SubtitlePosition => plx_os::i18n::msg::settings_playback_subtitle_position_copy(),
         Self::SubtitleColor => plx_os::i18n::msg::settings_playback_subtitle_color_copy(),
+        Self::SubtitleBackground => plx_os::i18n::msg::settings_playback_subtitle_background_copy(),
         Self::HdrOverlay => plx_os::i18n::msg::settings_playback_hdr_overlay_copy(),
         Self::NextEpisode => plx_os::i18n::msg::settings_playback_next_episode_copy(),
         Self::DeckPress => plx_os::i18n::msg::settings_playback_deck_press_copy(),
@@ -88,7 +90,7 @@ impl PickerKind {
     fn kind(self) -> Option<Kind> {
         match self {
             Self::Quality | Self::DirectPlay | Self::HdrOverlay | Self::NextEpisode | Self::DeckPress | Self::SkipInterval | Self::InstantDpadSeeking | Self::UriEngine | Self::DolbyVision | Self::IntroSkip | Self::CreditsSkip | Self::RemoteControl => Some(Kind::Playback),
-            Self::AudioLanguage | Self::SubtitleMode | Self::SubtitleLanguage | Self::ForcedSubtitles | Self::SubtitleSize | Self::SubtitlePosition | Self::SubtitleColor => Some(Kind::AudioSubtitles),
+            Self::AudioLanguage | Self::SubtitleMode | Self::SubtitleLanguage | Self::ForcedSubtitles | Self::SubtitleSize | Self::SubtitlePosition | Self::SubtitleColor | Self::SubtitleBackground => Some(Kind::AudioSubtitles),
             Self::UiResolution | Self::DetailAutoplay => None,
         }
     }
@@ -113,7 +115,7 @@ impl Kind {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Value { IntroSkip(MarkerSkipMode, u64), CreditsSkip(MarkerSkipMode, u64), InstantDpadSeeking(InstantDpadSeeking), RemoteControl(RemoteControl), UriEngine(UriEngine), DolbyVision(DolbyVisionMode), DetailAutoplay(DetailAutoplay), Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleTone(SubtitleTone), HdrOverlay(HdrOverlayBrightness), NextEpisode(NextEpisodeMode), DeckPress(DeckPress), SkipInterval(SkipInterval), UiResolution(UiResolution), Language(String), Mode(i64), Forced(i64) }
+enum Value { IntroSkip(MarkerSkipMode, u64), CreditsSkip(MarkerSkipMode, u64), InstantDpadSeeking(InstantDpadSeeking), RemoteControl(RemoteControl), UriEngine(UriEngine), DolbyVision(DolbyVisionMode), DetailAutoplay(DetailAutoplay), Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleTone(SubtitleTone), SubtitleBackground(SubtitleBackground), HdrOverlay(HdrOverlayBrightness), NextEpisode(NextEpisodeMode), DeckPress(DeckPress), SkipInterval(SkipInterval), UiResolution(UiResolution), Language(String), Mode(i64), Forced(i64) }
 
 /// The hashed half of a transaction: what the page shows while a load or save is in flight.
 struct Io { busy: bool, status: String }
@@ -283,6 +285,7 @@ impl Txn {
             Value::SubtitleSize(size) => PreferenceCmd::Choose(Choice::SubtitleSize(size), reply),
             Value::SubtitlePosition(position) => PreferenceCmd::Choose(Choice::SubtitlePosition(position), reply),
             Value::SubtitleTone(tone) => PreferenceCmd::Choose(Choice::SubtitleTone(tone), reply),
+            Value::SubtitleBackground(background) => PreferenceCmd::Choose(Choice::SubtitleBackground(background), reply),
             Value::HdrOverlay(brightness) => PreferenceCmd::Choose(Choice::HdrOverlayBrightness(brightness), reply),
             Value::NextEpisode(mode) => PreferenceCmd::Choose(Choice::NextEpisode(mode), reply),
             Value::DeckPress(mode) => PreferenceCmd::Choose(Choice::DeckPress(mode), reply),
@@ -369,6 +372,7 @@ impl FormId for RowId {
             Self::Field(PickerKind::SubtitleSize) => 15,
             Self::Field(PickerKind::SubtitlePosition) => 16,
             Self::Field(PickerKind::SubtitleColor) => 18,
+            Self::Field(PickerKind::SubtitleBackground) => 22,
             Self::Field(PickerKind::NextEpisode) => 4,
             Self::Field(PickerKind::SkipInterval) => 5,
             Self::Field(PickerKind::DeckPress) => 7,
@@ -393,6 +397,7 @@ impl FormId for RowId {
             Self::Field(PickerKind::SubtitleSize) => "subtitle_size",
             Self::Field(PickerKind::SubtitlePosition) => "subtitle_position",
             Self::Field(PickerKind::SubtitleColor) => "subtitle_color",
+            Self::Field(PickerKind::SubtitleBackground) => "subtitle_background",
             Self::Field(PickerKind::HdrOverlay) => "hdr_overlay",
             Self::Field(PickerKind::NextEpisode) => "next_episode",
             Self::Field(PickerKind::SkipInterval) => "skip_interval",
@@ -450,6 +455,8 @@ pub struct PreferencesPage {
     /// notices a pick made elsewhere (the player's Style pages, or this page's picker, which
     /// publish the live value before their write lands) so the cached read-outs are rebuilt.
     look: (SubtitleSize, SubtitlePosition, SubtitleTone, HdrOverlayBrightness),
+    /// The subtitle background the rows were last built from (not canonical state, like `look`).
+    subtitle_background: SubtitleBackground,
     /// The next-episode mode, deck press and skip interval the rows were last built from (not
     /// canonical state, like `look`).
     next_episode: NextEpisodeMode,
@@ -470,6 +477,7 @@ impl PreferencesPage {
                 quality: inputs.preference::<QualityPref>(), direct_play: inputs.preference::<DirectPlayModePref>(), values: Vec::new() },
             copy: String::new(), follow: plx_ui::follow_copy::FollowCopy::new(""), txn: Txn::new(false, &inputs.profile),
             look: preference_look(inputs),
+            subtitle_background: inputs.preference::<SubtitleBackgroundPref>(),
             next_episode: inputs.preference::<NextEpisodeModePref>(), deck_press: inputs.preference::<DeckPressPref>(),
             skip_interval: inputs.preference::<SkipIntervalPref>(), instant_dpad_seeking: inputs.preference::<InstantDpadSeekingPref>(),
             remote_control: inputs.preference::<RemoteControlPref>(),
@@ -506,6 +514,7 @@ impl PreferencesPage {
         self.state.quality = self.inputs.preference::<QualityPref>();
         self.state.direct_play = self.inputs.preference::<DirectPlayModePref>();
         self.look = preference_look(&self.inputs);
+        self.subtitle_background = self.inputs.preference::<SubtitleBackgroundPref>();
         self.next_episode = self.inputs.preference::<NextEpisodeModePref>();
         self.deck_press = self.inputs.preference::<DeckPressPref>();
         self.skip_interval = self.inputs.preference::<SkipIntervalPref>();
@@ -560,7 +569,7 @@ fn groups_of(kind: Kind) -> [(&'static str, &'static [PickerKind]); 3] {
         Kind::AudioSubtitles => [
             (msg::settings_audio_group_audio(), &[PickerKind::AudioLanguage]),
             (msg::settings_audio_group_subtitles(), &[PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles]),
-            (msg::settings_audio_group_look(), &[PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor]),
+            (msg::settings_audio_group_look(), &[PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor, PickerKind::SubtitleBackground]),
         ],
     }
 }
@@ -572,7 +581,7 @@ fn groups_of(kind: Kind) -> [(&'static str, &'static [PickerKind]); 3] {
 /// seats its top row.
 fn shown(field: PickerKind, inputs: &FieldListInputs<'_>) -> bool {
     match field {
-        PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::SubtitleColor => inputs.prefs.is_some() || (inputs.show_retry && !inputs.busy),
+        PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::SubtitleColor | PickerKind::SubtitleBackground => inputs.prefs.is_some() || (inputs.show_retry && !inputs.busy),
         PickerKind::IntroSkip => inputs.marker_prefs.intro_granted,
         PickerKind::CreditsSkip => inputs.marker_prefs.credits_granted,
         PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles => inputs.prefs.is_some(),
@@ -622,6 +631,7 @@ fn resolve_value(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::SubtitleSize => Value::SubtitleSize(local.preference::<SubtitleSizePref>()),
         PickerKind::SubtitlePosition => Value::SubtitlePosition(local.preference::<SubtitlePositionPref>()),
         PickerKind::SubtitleColor => Value::SubtitleTone(local.preference::<SubtitleTonePref>()),
+        PickerKind::SubtitleBackground => Value::SubtitleBackground(local.preference::<SubtitleBackgroundPref>()),
         PickerKind::HdrOverlay => Value::HdrOverlay(local.preference::<HdrOverlayBrightnessPref>()),
         PickerKind::NextEpisode => Value::NextEpisode(local.preference::<NextEpisodeModePref>()),
         PickerKind::DeckPress => Value::DeckPress(local.preference::<DeckPressPref>()),
@@ -653,6 +663,8 @@ fn field_options(field: PickerKind, _quality: Quality, _direct_play: DirectPlayM
             .map(|p| (subtitle_position_label(p).into(), Value::SubtitlePosition(p))).collect(),
         PickerKind::SubtitleColor => SubtitleTone::LADDER.into_iter()
             .map(|t| (subtitle_tone_label(t).into(), Value::SubtitleTone(t))).collect(),
+        PickerKind::SubtitleBackground => SubtitleBackground::LADDER.into_iter()
+            .map(|b| (subtitle_background_label(b).into(), Value::SubtitleBackground(b))).collect(),
         PickerKind::HdrOverlay => HdrOverlayBrightness::LADDER.into_iter()
             .map(|b| (hdr_overlay_label(b).into(), Value::HdrOverlay(b))).collect(),
         PickerKind::NextEpisode => NextEpisodeMode::LADDER.into_iter()
@@ -705,6 +717,7 @@ fn field_readout(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::SubtitleSize => subtitle_size_label(local.preference::<SubtitleSizePref>()).into(),
         PickerKind::SubtitlePosition => subtitle_position_label(local.preference::<SubtitlePositionPref>()).into(),
         PickerKind::SubtitleColor => subtitle_tone_label(local.preference::<SubtitleTonePref>()).into(),
+        PickerKind::SubtitleBackground => subtitle_background_label(local.preference::<SubtitleBackgroundPref>()).into(),
         PickerKind::HdrOverlay => hdr_overlay_label(local.preference::<HdrOverlayBrightnessPref>()).into(),
         PickerKind::RemoteControl => remote_control_label(local.preference::<RemoteControlPref>()).into(),
         _ => {
@@ -769,6 +782,14 @@ fn mode_label(mode: DirectPlayMode) -> &'static str {
     match mode { DirectPlayMode::Auto => plx_os::i18n::msg::settings_playback_auto(), DirectPlayMode::Forced => plx_os::i18n::msg::settings_playback_forced(), DirectPlayMode::Disabled => plx_os::i18n::msg::settings_playback_disabled() }
 }
 use plx_appkit::track_menu::{subtitle_position_label, subtitle_size_label, subtitle_tone_label};
+/// What the Subtitle background reads, on its row and in its picker.
+fn subtitle_background_label(background: SubtitleBackground) -> &'static str {
+    match background {
+        SubtitleBackground::None => plx_os::i18n::msg::settings_playback_subtitle_background_none(),
+        SubtitleBackground::Translucent => plx_os::i18n::msg::settings_playback_subtitle_background_translucent(),
+        SubtitleBackground::Solid => plx_os::i18n::msg::settings_playback_subtitle_background_solid(),
+    }
+}
 fn hdr_overlay_label(brightness: HdrOverlayBrightness) -> &'static str {
     match brightness {
         HdrOverlayBrightness::Full => plx_os::i18n::msg::settings_playback_hdr_overlay_full(),
@@ -890,6 +911,7 @@ impl Machine<InnerHost> for PreferencesPage {
                 if landed || stale || started || adopted || self.state.quality != self.inputs.preference::<QualityPref>()
                     || self.state.direct_play != self.inputs.preference::<DirectPlayModePref>()
                     || self.look != preference_look(&self.inputs)
+                    || self.subtitle_background != self.inputs.preference::<SubtitleBackgroundPref>()
                     || self.next_episode != self.inputs.preference::<NextEpisodeModePref>()
                     || self.deck_press != self.inputs.preference::<DeckPressPref>()
                     || self.skip_interval != self.inputs.preference::<SkipIntervalPref>()
