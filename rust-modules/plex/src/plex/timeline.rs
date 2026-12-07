@@ -889,7 +889,9 @@ mod tests {
 
 /// What a POST /playQueues gives the app: the two ids the `/:/timeline` report carries, plus the
 /// queue's own view of what comes next. Kept as a struct rather than a tuple because `next` made
-/// the third and fourth members meaningless positionally.
+/// the third and fourth members meaningless positionally. `Default` is the empty answer: no queue,
+/// nothing selected.
+#[derive(Default)]
 pub struct PlayQueueResult {
     pub id: i64,
     pub selected_item_id: i64,

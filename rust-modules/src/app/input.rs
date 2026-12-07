@@ -395,9 +395,9 @@ pub(crate) struct MenuPlayAwait {
     api: bool,
 }
 
-/// Which asynchronous load a [`MenuPlayAwait`] is waiting on. Both phases are polled by the one
+/// Which asynchronous load a [`MenuPlayAwait`] is waiting on. Every phase is polled by the one
 /// [`menu_play_tick`] and bounded by the one `deadline`.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum MenuPlayPhase {
     /// The parent detail request `activate_card` issued.
     Detail,
@@ -407,6 +407,9 @@ enum MenuPlayPhase {
     /// page change replaced the fetch, and the wait is no longer the landing's owner (the season
     /// mailbox's own staleness rule, `metadata::pump_season`, applied to the continuation).
     Season { gen: u32, idx: usize },
+    /// A Shuffle press: the shuffled PlayQueue its worker is asking for (`app::shuffle`). The
+    /// landing plays the queue's selected episode; no queue lands on the page `expect` names.
+    Shuffle(super::shuffle::Ticket),
 }
 
 impl MenuPlayAwait {
@@ -458,6 +461,12 @@ impl MenuPlayAwait {
 
     pub(crate) fn is_companion(&self) -> bool {
         self.from_companion
+    }
+
+    /// The wait a Shuffle press arms (`apply_item_action`): `ticket` is the queue being asked for,
+    /// and `page` the show whose page a press with no queue lands on.
+    pub(crate) fn for_shuffle(sid: plx_plex::plex::ServerId, page: String, ticket: super::shuffle::Ticket, hud_ms: u32, now: u32) -> Self {
+        Self { phase: MenuPlayPhase::Shuffle(ticket), ..Self::new(sid, page, None, hud_ms, now) }
     }
 
     #[cfg(feature = "devtriggers")]
@@ -643,7 +652,7 @@ pub(crate) unsafe fn menu_play_tick_with(
         season_index,
         hud_ms,
         deadline,
-        phase,
+        ref phase,
         open,
         stay_on_miss,
         offset_ns,
@@ -670,7 +679,37 @@ pub(crate) unsafe fn menu_play_tick_with(
         }
         return;
     }
-    if let MenuPlayPhase::Season { gen, idx } = phase {
+    if let MenuPlayPhase::Shuffle(ticket) = phase {
+        match ticket.poll() {
+            super::shuffle::Poll::Asking if !expired => return, // still asking — try again next frame
+            super::shuffle::Poll::Landed => {
+                if !play_door_open(ps, pa, pages, bridge, menu_play_await, (sid, expect, stay_on_miss), expired) {
+                    return;
+                }
+                *menu_play_await = None;
+                let played = ticket.take().is_some_and(|queue|
+                    super::playback::play_shuffled(ps, pa, &queue, hud_ms, pages, bridge));
+                if !played {
+                    super::bridge::open_detail(pages, bridge, sid, expect, None, None);
+                }
+            }
+            // No queue, or none by the ceiling: the show's page, as a card's Play whose page never
+            // loaded lands there (the container's reuse rule keeps a press made ON that page from
+            // stacking a second copy of it).
+            super::shuffle::Poll::Asking | super::shuffle::Poll::Failed => {
+                *menu_play_await = None;
+                plx_base::eventlog::log(&format!("shuffle: not started, rk={expect} ({})",
+                    if expired { "timed out" } else { "no queue" }));
+                if plx_plex::plex::is_ephemeral_server(sid) {
+                    super::playback::retire_ephemeral_if_live(sid);
+                } else {
+                    super::bridge::open_detail(pages, bridge, sid, expect, None, None);
+                }
+            }
+        }
+        return;
+    }
+    if let MenuPlayPhase::Season { gen, idx } = *phase {
         // The season fetch is still ours only while its generation stands and the item it hangs
         // off is still the loaded one: another season press, a new detail request or a page's
         // `Clear` (BACK) each move one of the two, and a landing after that must play nothing.
@@ -1344,6 +1383,15 @@ pub(super) unsafe fn apply_item_action<R: super::playback::PlaybackResources>(
                 }
             }
         }
+        // A show card's, a season tab's or the show page's … Shuffle: ask the server for the shuffled
+        // queue off the frame and arm the menu-play wait on it, the wait a show card's Play uses for its
+        // page ([`MenuPlayAwait::for_shuffle`], `app::shuffle`). The page a press with no queue lands
+        // on is the show: a season tab's show, else the row's own key (a show card, the show page).
+        Action::Shuffle(rk) => {
+            let page = season.as_ref().map_or_else(|| rk.clone(), |(show, _)| show.clone());
+            retire_menu_play_await(menu_play_await);
+            *menu_play_await = Some(MenuPlayAwait::for_shuffle(sid, page, super::shuffle::ask(sid, &rk), HUD_LINGER_MS, now));
+        }
         Action::PlayFromStart(rk) => {
             // On the detail page the target is an episode of the LOADED SEASON, which the hub
             // catalog usually doesn't hold at all (only the one Continue Watching is showing
@@ -1435,6 +1483,10 @@ pub(super) unsafe fn apply_item_action<R: super::playback::PlaybackResources>(
 #[cfg(test)]
 #[path = "menu_play_season_tests.rs"]
 mod menu_play_season_tests;
+
+#[cfg(test)]
+#[path = "menu_play_shuffle_tests.rs"]
+mod menu_play_shuffle_tests;
 
 #[cfg(all(test, feature = "sim"))]
 #[path = "item_menu_player_return_tests.rs"]

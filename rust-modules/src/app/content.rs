@@ -117,6 +117,7 @@ pub(crate) fn execute_resource_command(
                 plx_screens::registry::ItemMenuAction::Play(_)
                     | plx_screens::registry::ItemMenuAction::PlayFromStart(_)
                     | plx_screens::registry::ItemMenuAction::PlayTrailer { .. }
+                    | plx_screens::registry::ItemMenuAction::Shuffle(_)
             ) {
                 app.theme_music.stop_immediate();
             }
