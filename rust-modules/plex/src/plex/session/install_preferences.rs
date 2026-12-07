@@ -1,4 +1,5 @@
-//! Credential-free install-wide choices (the UI language and the Interface resolution) retained by
+//! Credential-free install-wide choices (the UI language, the Interface resolution and the Animation
+//! speed) retained by
 //! file stores and explicitly supported file fallbacks.
 //! The storage helper (DB8) remains authoritative whenever the platform states one
 //! ([`Authority::Helper`]) and it answers; these files cannot authorize login.
@@ -12,23 +13,26 @@ use plx_os::tv::secure::{mode, StoreMode};
 use std::path::PathBuf;
 
 /// The install-wide choices a sign-out keeps, because the next launch reads them before anyone is
-/// signed in: the language, and the window size `construct` asks `SDL_CreateWindow` for.
+/// signed in: the language, the window size `construct` asks `SDL_CreateWindow` for, and the
+/// Animation speed the frame loop runs the sign-in and profile screens at.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Retained {
     pub language: plx_os::i18n::Preference,
     pub ui_resolution: UiResolution,
+    pub animation_speed: AnimationSpeed,
 }
 
 impl Retained {
     /// The signed-out session: defaults, plus exactly what is retained. The one place a
     /// Cleared/Locked read becomes a [`Session`].
     pub(super) fn into_session(self) -> Session {
-        Session { language: self.language, prefs: Preferences { ui_resolution: self.ui_resolution, ..Default::default() }, ..Default::default() }
+        Session { language: self.language, prefs: Preferences { ui_resolution: self.ui_resolution,
+            animation_speed: self.animation_speed, ..Default::default() }, ..Default::default() }
     }
 
     /// What a session being signed out leaves behind.
     pub(super) fn of(session: &Session) -> Self {
-        Retained { language: session.language, ui_resolution: session.ui_resolution() }
+        Retained { language: session.language, ui_resolution: session.ui_resolution(), animation_speed: session.animation_speed() }
     }
 }
 
@@ -44,6 +48,12 @@ struct Saved {
     /// a spelling this build does not know costs the resolution, never the language.
     #[serde(default, deserialize_with = "prefs::de_soft_ui_resolution", skip_serializing_if = "prefs::is_default_ui_resolution")]
     ui_resolution: UiResolution,
+    /// Absent (every file written before the setting) is Normal, and Normal is not written, so a
+    /// file for an owner who never chose is byte-identical to one an older build wrote. Soft, like the
+    /// resolution. An older build refuses a file that carries it (`deny_unknown_fields`) and falls
+    /// back to the defaults: that build has no such setting to keep.
+    #[serde(default, deserialize_with = "prefs::de_soft_animation_speed", skip_serializing_if = "prefs::is_default_animation_speed")]
+    animation_speed: AnimationSpeed,
     /// The install's client id: present in a version 2 file and in no other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     client_id: Option<String>,
@@ -57,7 +67,8 @@ impl Saved {
             2 => self.client_id.as_deref().is_some_and(|id| !id.is_empty()),
             _ => false,
         };
-        id_ok.then_some((Retained { language: self.language, ui_resolution: self.ui_resolution }, self.client_id))
+        id_ok.then_some((Retained { language: self.language, ui_resolution: self.ui_resolution,
+            animation_speed: self.animation_speed }, self.client_id))
     }
 }
 
@@ -110,22 +121,27 @@ fn write_first(bytes: &[u8]) -> bool {
 
 /// Called under Session IO on the persistence worker, before credentials are cleared.
 pub(super) fn save(kept: Retained) -> bool {
-    // Absence already means System and Automatic, and need not create a file on a fresh installation.
+    // Absence already means System, Automatic and Normal, and need not create a file on a fresh installation.
     if kept == Retained::default() && load().is_none() { return true; }
-    let bytes = serde_json::to_vec(&Saved { version: 1, language: kept.language, ui_resolution: kept.ui_resolution, client_id: None })
+    let bytes = serde_json::to_vec(&Saved { version: 1, language: kept.language, ui_resolution: kept.ui_resolution,
+        animation_speed: kept.animation_speed, client_id: None })
         .expect("install preference serialization");
     write_first(&bytes)
 }
 
-/// The [`StoreMode::MemoryOnly`] write: the same choices plus the install's client id, version 2.
-/// An empty id has nothing to carry yet and writes the version 1 file.
+/// The [`StoreMode::MemoryOnly`] write: the install's client id, the language and the Interface
+/// resolution, version 2, and nothing else (owner Decision 7, `docs/platform-ports.md`): the
+/// Animation speed is not carried there, so on a memory-only platform it lasts the run, like every
+/// other preference. An empty id has nothing to carry yet and writes the version 1 file.
 pub(super) fn save_v2(kept: Retained, client_id: &str) -> bool {
+    let kept = Retained { animation_speed: AnimationSpeed::default(), ..kept };
     if client_id.is_empty() { return save(kept); }
     if read() == Some((kept, Some(client_id.to_owned()))) { return true; }
     let bytes = serde_json::to_vec(&Saved {
         version: 2,
         language: kept.language,
         ui_resolution: kept.ui_resolution,
+        animation_speed: kept.animation_speed,
         client_id: Some(client_id.to_owned()),
     }).expect("install preference serialization");
     write_first(&bytes)
