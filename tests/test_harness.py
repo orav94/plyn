@@ -832,6 +832,9 @@ class ReplayFixtures(unittest.TestCase):
             changed = copy.deepcopy(header)
             changed['init']['data']['ui_preferences']['under_posters'].update(title=True, sort_value_off=True)
             check(changed, 0)
+            changed = copy.deepcopy(header)
+            changed['init']['data']['ui_preferences']['under_posters'].update(unwatched_badge=True)
+            check(changed, 0)
             for key in prefs:
                 for invalid in ('PrivateCredentialSentinel', 'unknown', 'ORIGINAL', None, True, 42, [], {}):
                     changed = copy.deepcopy(header)
@@ -849,6 +852,8 @@ class ReplayFixtures(unittest.TestCase):
                 lambda h: h['init']['data']['ui_preferences']['under_posters'].update(detail_parts=['year', 'PrivateCredentialSentinel']),
                 lambda h: h['init']['data']['ui_preferences']['under_posters'].update(detail_parts=['year', 'year']),
                 lambda h: h['init']['data']['ui_preferences']['under_posters'].update(title=1),
+                lambda h: h['init']['data']['ui_preferences']['under_posters'].update(unwatched_badge=False),
+                lambda h: h['init']['data']['ui_preferences']['under_posters'].update(unwatched_badge='PrivateCredentialSentinel'),
                 lambda h: h['init']['data'].pop('running_language'),
                 lambda h: h['init'].update(probe='seed=0'),
                 lambda h: h.update(fake={'install_language': 'system'}),
