@@ -3315,7 +3315,7 @@ fn run_proxy_worker(
     wake_gate: Arc<(Mutex<bool>, Condvar)>,
     proxy_tx: SyncSender<(u64, Arrival)>,
     arrival_order: Arc<Mutex<ArrivalOrderState>>,
-    _poll_floor: Duration,
+    poll_floor: Duration,
     #[cfg(test)] proxy_poll_pre_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
 ) {
     plx_base::eventlog::log("companion: proxy poll start");
@@ -3327,6 +3327,10 @@ fn run_proxy_worker(
     let mut backoff_ms: u64 = PROXY_BACKOFF_BASE_MS;
     let mut overflow_logged = false;
     let mut pending_envelope: Option<(u64, Vec<u8>)> = None;
+    // The rest of the pacing floor still owed before the next poll (`companion_proxy`, "Pacing").
+    // It is waited out only once a retained envelope has gone, so a full arrival queue keeps its
+    // 50 ms retry and the retries count toward the floor.
+    let mut floor_rest = Duration::ZERO;
 
     while !cancel.load(Ordering::Acquire) {
         if let Some((seq, xml_bytes)) = pending_envelope.take() {
@@ -3362,11 +3366,16 @@ fn run_proxy_worker(
                         );
                     }
                     wait_cancellable_duration(&cancel, &wake_gate, Duration::from_millis(50));
+                    floor_rest = floor_rest.saturating_sub(Duration::from_millis(50));
                     continue;
                 }
                 Err(mpsc::TrySendError::Full(_)) => {}
                 Err(mpsc::TrySendError::Disconnected(_)) => break,
             }
+        }
+        if !floor_rest.is_zero() {
+            wait_cancellable_duration(&cancel, &wake_gate, std::mem::take(&mut floor_rest));
+            continue;
         }
         let Some(client) = plx_plex::plex::client_for(sid) else {
             break;
@@ -3381,15 +3390,26 @@ fn run_proxy_worker(
                 hook();
             }
         }
-        match plx_plex::plex::companion_proxy::poll_once(
+        let (outcome, held) = plx_plex::plex::companion_proxy::poll_once_timed(
             &client,
             poll_cmd_id,
             Some(worker_grant_epoch),
             &cancel,
-        ) {
+        );
+        match outcome {
             plx_plex::plex::companion_proxy::ProxyPollOutcome::Ok { xml_bytes } => {
                 backoff_ms = PROXY_BACKOFF_BASE_MS;
                 poll_cmd_id = poll_cmd_id.saturating_add(1);
+                // An answer with no command (a 204, an empty container, a body that does not
+                // parse) that came back sooner than the floor means the server is not holding
+                // the poll: pace the next one. A command is re-polled at once.
+                let carries_command = !xml_bytes.is_empty()
+                    && super::super::companion::wire::parse_proxy_envelope(&xml_bytes)
+                        .is_ok_and(|cmds| !cmds.is_empty());
+                if !carries_command {
+                    floor_rest =
+                        plx_plex::plex::companion_proxy::poll_floor_wait(poll_floor, held);
+                }
                 if !xml_bytes.is_empty() {
                     match reserve_seq_and_try_send(
                         &arrival_order,

@@ -4304,6 +4304,15 @@ fn shutdown_paced_rig(mut rig: LoopbackRig, srv: &MockProxyServer) {
 }
 
 #[test]
+fn production_config_paces_proxy_polls_and_loopback_does_not() {
+    assert_eq!(
+        CompanionNetConfig::for_flavour(None).proxy_poll_floor,
+        plx_plex::plex::companion_proxy::PROXY_POLL_MIN_INTERVAL
+    );
+    assert_eq!(CompanionNetConfig::loopback(0, 0, 0).proxy_poll_floor, Duration::ZERO);
+}
+
+#[test]
 fn suite27_instant_empty_proxy_answers_are_paced_by_the_floor() {
     let _serial = plx_base::testlock::serial();
     plx_plex::plex::reset_servers_for_test();
