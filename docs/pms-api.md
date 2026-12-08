@@ -1834,8 +1834,10 @@ An owned server relays remote-control commands to this client through a long pol
 and takes the reply at `POST /player/proxy/response?commandID=…`
 (`rust-modules/plex/src/plex/companion_proxy.rs`). The poll answers `200` with a
 `MediaContainer` of `Command` elements, or `204`. **How long a server holds a poll that has no
-command is not documented here** and no capture backs it: the module header's "about 30 s against
-PMS 1.43.5" is the only statement, and every test server in this repository answers at once.
+command is not documented here** and no capture backs it: the "~30 s hold" in the doc of
+`PROXY_POLL_IDLE` (the poll's 75 s idle timeout) is the only statement. `tests/mock_pms.py` and the
+module's unit-test servers answer at once; the companion loopback tests' mock holds a poll only when
+a test scripts it.
 
 So the client does not rely on the hold. After an answer with no command (a `204`, an empty
 container, a body that does not parse) the next poll starts no sooner than

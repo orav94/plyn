@@ -3446,6 +3446,7 @@ fn run_proxy_worker(
                                 &wake_gate,
                                 Duration::from_millis(50),
                             );
+                            floor_rest = floor_rest.saturating_sub(Duration::from_millis(50));
                         }
                         Err(mpsc::TrySendError::Full(_)) => {}
                         Err(mpsc::TrySendError::Disconnected(_)) => break,

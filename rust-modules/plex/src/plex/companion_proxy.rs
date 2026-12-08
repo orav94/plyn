@@ -26,8 +26,8 @@ pub const PROXY_POLL_IDLE: Duration = Duration::from_secs(75);
 
 /// Minimum spacing between the starts of two polls when the first answered with no command
 /// (module doc, "Pacing"). One second keeps a server that never holds the poll at one request a
-/// second, the same rate as the first step of the error backoff, while a held poll (about 30 s
-/// against PMS 1.43.5, per the module header) is far above it and is never delayed.
+/// second, the same rate as the first step of the error backoff, while a held poll (the "~30 s
+/// hold" [`PROXY_POLL_IDLE`] assumes, unmeasured here) is far above it and is never delayed.
 pub const PROXY_POLL_MIN_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Maximum XML bytes accepted from one `/player/proxy/poll` response (aligned with

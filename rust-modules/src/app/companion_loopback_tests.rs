@@ -1401,6 +1401,8 @@ fn suite6_remote_control_off_live_teardown_and_reenable() {
 // =============================================================================
 #[derive(Clone, Debug)]
 struct RecordedHttpRequest {
+    /// When the mock had read the request (stamped on the mock's own thread).
+    at: std::time::Instant,
     method: String,
     path: String,
     head: String,
@@ -1641,6 +1643,7 @@ fn read_mock_http_request(stream: &mut TcpStream) -> RecordedHttpRequest {
     let method = parts.next().unwrap_or("").to_owned();
     let path = parts.next().unwrap_or("").to_owned();
     RecordedHttpRequest {
+        at: std::time::Instant::now(),
         method,
         path,
         head,
@@ -4271,16 +4274,16 @@ fn register_owned_proxy_server(srv: &MockProxyServer, machine_id: &str, client_i
     plx_plex::plex::set_current(sid);
 }
 
-/// Pump the rig until the mock records a poll or `within` runs out; the instant it was seen.
+/// Pump the rig (draining its arrivals) until the mock records a poll or `within` runs out.
 fn pump_until_poll(
     rig: &mut LoopbackRig,
     srv: &MockProxyServer,
     within: Duration,
-) -> Option<std::time::Instant> {
+) -> Option<RecordedHttpRequest> {
     let deadline = std::time::Instant::now() + within;
     loop {
-        if srv.polls.try_recv().is_ok() {
-            return Some(std::time::Instant::now());
+        if let Ok(req) = srv.polls.try_recv() {
+            return Some(req);
         }
         if std::time::Instant::now() >= deadline {
             return None;
@@ -4290,14 +4293,14 @@ fn pump_until_poll(
     }
 }
 
-fn shutdown_paced_rig(mut rig: LoopbackRig, srv: &MockProxyServer) {
+fn shutdown_paced_rig(mut rig: LoopbackRig, srv: &MockProxyServer, join_within: Duration) {
     let hold = srv.queue_poll_hold();
     rig.tick = rig.tick.wrapping_add(16);
     rig.owner.shutdown(rig.tick);
     let _ = hold.send(());
     assert!(
-        rig.owner.join_remote_for_test(Duration::from_secs(2)),
-        "the proxy worker must stop promptly, including from a floor wait"
+        rig.owner.join_remote_for_test(join_within),
+        "the proxy worker must stop within {join_within:?}"
     );
     drop(rig.owner);
     plx_plex::plex::reset_servers_for_test();
@@ -4317,21 +4320,25 @@ fn suite27_instant_empty_proxy_answers_are_paced_by_the_floor() {
     let _serial = plx_base::testlock::serial();
     plx_plex::plex::reset_servers_for_test();
 
+    let (mut rig, _) = LoopbackRig::start_with_remote_paced("tv-paced-27", "Living Room TV");
     // A server (or reverse proxy) that answers every poll at once with an empty 200.
     let srv = MockProxyServer::start();
     for _ in 0..40 {
         srv.queue_poll_xml(r#"<MediaContainer size="0"/>"#);
     }
     register_owned_proxy_server(&srv, "m-paced-27", "cid-27");
-    let (mut rig, _) = LoopbackRig::start_with_remote_paced("tv-paced-27", "Living Room TV");
 
-    let first = pump_until_poll(&mut rig, &srv, Duration::from_secs(3));
-    assert!(first.is_some(), "the owned server must be polled");
-    let mut polls = 1usize;
+    let first = pump_until_poll(&mut rig, &srv, Duration::from_secs(3))
+        .expect("the owned server must be polled");
+    // Count, by the mock's own arrival stamps, the polls that start within 1.5 s of the first.
     let window = Duration::from_millis(1_500);
-    let start = std::time::Instant::now();
-    while pump_until_poll(&mut rig, &srv, window.saturating_sub(start.elapsed())).is_some() {
-        polls += 1;
+    let mut polls = 1usize;
+    while first.at.elapsed() < window + Duration::from_millis(300) {
+        if let Some(req) = pump_until_poll(&mut rig, &srv, Duration::from_millis(50)) {
+            if req.at.duration_since(first.at) < window {
+                polls += 1;
+            }
+        }
     }
     // Unpaced, the worker drains all 40 answers in this window; at one poll a second it makes 2.
     assert!(
@@ -4340,7 +4347,8 @@ fn suite27_instant_empty_proxy_answers_are_paced_by_the_floor() {
     );
     assert!(polls >= 2, "the floor paces polling; it must not stop it ({polls} polls)");
 
-    shutdown_paced_rig(rig, &srv);
+    // The worker now sits in a floor wait; stopping must not wait it out.
+    shutdown_paced_rig(rig, &srv, Duration::from_millis(600));
 }
 
 #[test]
@@ -4348,11 +4356,11 @@ fn suite28_held_and_command_proxy_answers_are_not_paced() {
     let _serial = plx_base::testlock::serial();
     plx_plex::plex::reset_servers_for_test();
 
+    let (mut rig, _) = LoopbackRig::start_with_remote_paced("tv-paced-28", "Living Room TV");
     let srv = MockProxyServer::start();
     let hold0 = srv.queue_poll_hold();
     register_owned_proxy_server(&srv, "m-paced-28", "cid-28");
-    let (mut rig, _) = LoopbackRig::start_with_remote_paced("tv-paced-28", "Living Room TV");
-    assert!(pump_until_poll(&mut rig, &srv, Duration::from_secs(3)).is_some(), "poll 0");
+    let _ = pump_until_poll(&mut rig, &srv, Duration::from_secs(3)).expect("poll 0");
 
     // Poll 1 answers at once with a command, poll 2 at once with a 204, poll 3 is held.
     srv.queue_poll_xml(
@@ -4361,28 +4369,34 @@ fn suite28_held_and_command_proxy_answers_are_not_paced() {
     srv.queue_poll_204();
     let hold3 = srv.queue_poll_hold();
 
-    // Poll 0 is held past the floor: the next poll follows its answer at once.
+    // Poll 0 is held past the floor, so the next poll follows its answer at once. A floor
+    // applied regardless would put poll 1 a full second after the release.
     std::thread::sleep(Duration::from_millis(1_100));
     let released = std::time::Instant::now();
     let _ = hold0.send(());
-    let p1 = pump_until_poll(&mut rig, &srv, Duration::from_millis(500))
-        .expect("a held poll must not be followed by a floor wait");
-    assert!(p1.duration_since(released) < Duration::from_millis(500));
+    let p1 = pump_until_poll(&mut rig, &srv, Duration::from_secs(3)).expect("poll 1");
+    let after_hold = p1.at.duration_since(released);
+    assert!(
+        after_hold < Duration::from_millis(700),
+        "a held poll must not be followed by a floor wait ({after_hold:?})"
+    );
 
     // Poll 1 carried a command: the next poll follows at once.
-    let p2 = pump_until_poll(&mut rig, &srv, Duration::from_millis(500))
-        .expect("an answer carrying a command must be re-polled at once");
-    assert!(p2.duration_since(p1) < Duration::from_millis(500));
-
-    // Poll 2 was an instant 204: the next poll waits out the floor, then comes.
+    let p2 = pump_until_poll(&mut rig, &srv, Duration::from_secs(3)).expect("poll 2");
+    let after_command = p2.at.duration_since(p1.at);
     assert!(
-        pump_until_poll(&mut rig, &srv, Duration::from_millis(600)).is_none(),
-        "an instant empty answer must be paced"
+        after_command < Duration::from_millis(700),
+        "an answer carrying a command must be re-polled at once ({after_command:?})"
     );
-    let p3 = pump_until_poll(&mut rig, &srv, Duration::from_millis(1_500))
-        .expect("the poll after the floor");
-    assert!(p3.duration_since(p2) >= Duration::from_millis(600));
+
+    // Poll 2 was an instant 204: the next poll waits out the floor.
+    let p3 = pump_until_poll(&mut rig, &srv, Duration::from_secs(3)).expect("poll 3");
+    let after_empty = p3.at.duration_since(p2.at);
+    assert!(
+        after_empty >= Duration::from_millis(800),
+        "an instant empty answer must be paced ({after_empty:?})"
+    );
 
     let _ = hold3.send(());
-    shutdown_paced_rig(rig, &srv);
+    shutdown_paced_rig(rig, &srv, Duration::from_secs(2));
 }
