@@ -70,13 +70,35 @@ file's index (Matroska Cues) and issues an HTTP Range request for that byte offs
   from the duration alone, and puts the index at the front of the file.
 - A Range request for byte `x` names Cluster `(x - H) / S`. The relay starts (or keeps) its
   pipeline at that Cluster's time and answers. Sequential reading is the same pipeline running on.
-- Keep produced Clusters in memory for the session (the owner's decision: RAM, never the SSD): a
-  re-read returns the same bytes, and a seek back is instant. The cache is bounded and is freed
-  when the session ends. At a constant 40 Mbit/s a 24-minute episode is about 7 GB and a two-hour
-  film about 36 GB, so the bound decides what a seek back costs: within it the answer is instant,
-  beyond it the Cluster is encoded again (and need not be byte-identical, since each Cluster
-  decodes alone). Pick the bound and the eviction rule (least recently read, or a window around
-  the playhead) in the plan.
+- Keep produced Clusters in memory for the session (the owner's decision: RAM, never the SSD),
+  as a window around the playhead, described next.
+
+### The window (owner's decision)
+
+The relay does not encode only what the TV asks for. Every time the playhead moves, by playing or
+by a seek, it keeps a window of Clusters ready on both sides of it:
+
+- **Ahead:** the pipeline runs as fast as the GPU allows, not at playback speed, until the window's
+  leading edge is reached, then waits. A forward skip inside the window is answered from memory.
+- **Behind:** Clusters already played stay. After a seek to somewhere new, the stretch before the
+  new position was never encoded, so the relay fills it in as well, so that a short skip back is
+  answered from memory too.
+- **Priority:** the Cluster the TV is waiting for, then ahead, then the backfill. The backfill
+  wants a second pipeline beside the first (two encodes at once on one GPU: confirm the driver
+  allows it and what it costs the first); otherwise the two are interleaved.
+- **A seek outside the window** restarts the pipeline at the target. Clusters from the old window
+  stay while memory allows, and a stretch that is already held is not encoded again when playback
+  reaches it.
+- **Memory:** the PC has 96 GB. At a constant 40 Mbit/s the stream is 18 GB an hour, so a budget
+  of 48 GB holds 2 h 40 min: a whole episode with room to spare, and most films entire. For most
+  titles the "window" is therefore the whole file, filled outward from the playhead, and the
+  budget is only a ceiling. Past it, the Cluster farthest from the playhead goes first, and one
+  that is needed again is encoded again (it need not be byte-identical, since each Cluster decodes
+  alone). Everything is freed when the session ends.
+
+To settle in the plan: the budget, how far ahead and behind when the file does not fit (ahead
+should be the larger side), and how long an idle session keeps its memory. How quickly the window
+fills is the spike's first measurement: it is the pipeline's speed over real time.
 
 What this buys:
 
@@ -108,7 +130,8 @@ To verify in a spike, before trusting any of it:
   seeks through it by the index alone (no scanning, no reads at the end of the file).
 - NVENC can be held to a hard per-group size at a quality that is still worth the detour.
 - Time from a Range request at a cold position to its first byte (the seek latency the viewer
-  sees).
+  sees outside the window).
+- The pipeline's speed over real time, alone and with the backfill running beside it.
 
 Alternatives considered:
 
@@ -119,9 +142,9 @@ Alternatives considered:
 - **A constant-rate MPEG-TS**, where byte offset is proportional to time. No index to build, but
   libavformat finds a time in a transport stream by bisection: several Range requests per seek,
   each restarting the relay's pipeline.
-- **Encode ahead and serve a real file.** Truly seekable only once it is finished, and it means
-  keeping whole encodes, which the in-memory cache rules out. Nothing survives a session: a second
-  viewing is encoded again.
+- **Encode the whole file first, then serve it.** Seekable only once it is finished. The window
+  gets the same result without the wait, by filling outward from wherever the viewer is. Nothing
+  survives a session: a second viewing is encoded again.
 
 ## The relay (PC side)
 
