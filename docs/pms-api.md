@@ -1845,6 +1845,29 @@ was captured).
 
 ---
 
+## 9a. Companion proxy poll — `/player/proxy/poll` (hold time NOT documented)
+
+An owned server relays remote-control commands to this client through a long poll,
+`GET /player/proxy/poll?wait=1&commandID=N&deviceClass=tv&protocolVersion=3&protocolCapabilities=…`,
+and takes the reply at `POST /player/proxy/response?commandID=…`
+(`rust-modules/plex/src/plex/companion_proxy.rs`). The poll answers `200` with a
+`MediaContainer` of `Command` elements, or `204`. **How long a server holds a poll that has no
+command is not documented here** and no capture backs it: the "~30 s hold" in the doc of
+`PROXY_POLL_IDLE` (the poll's 75 s idle timeout) is the only statement. `tests/mock_pms.py` and the
+module's unit-test servers answer at once; the companion loopback tests' mock holds a poll only when
+a test scripts it.
+
+So the client does not rely on the hold. After an answer with no command (a `204`, an empty
+container, a body that does not parse) the next poll starts no sooner than
+`PROXY_POLL_MIN_INTERVAL` (1 s) after the previous one started; a held poll is longer than that and
+is never delayed, and an answer that carries a command is re-polled at once. A server, older or
+newer PMS, or reverse proxy that answers `2xx` without holding therefore sees one poll a second
+rather than one per connection the TV can open (`tests/mock_pms.py` answers any unknown path with
+an empty `200` at once, and an unpaced client made about 1,250 a second against it). Non-`2xx`
+answers and transport errors back off separately (1 s doubling to 30 s, jittered).
+
+---
+
 ## 10. Live TV — DVRs, guide lineup, airings (measured live 2026-10-20, PMS 1.43.3, one ErsatzTV tuner)
 
 Read-only GETs against a server with one DVR backed by an HDHomeRun-protocol tuner (ErsatzTV) and an

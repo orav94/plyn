@@ -8,13 +8,27 @@
 //!   `protocolCapabilities=timeline,playback,navigation,mirror,playqueues`.
 //! * `POST /player/proxy/response` correlates by `?commandID=<id>` (and optional
 //!   `X-Plex-Target-Client-Identifier`) and carries the raw XML response body (`&[]` on `204`).
+//!
+//! Pacing: how long PMS holds a `wait=1` poll is not documented (`docs/pms-api.md` §9a), and a server
+//! or reverse proxy that answers at once would otherwise be polled as fast as connections open. The
+//! worker therefore starts the poll after an answer with no command (a `204`, or a `2xx` body that
+//! carries no `<Command>`) no sooner than [`PROXY_POLL_MIN_INTERVAL`] after the start of the one
+//! before, timing each poll with [`poll_once_timed`] and waiting [`poll_floor_wait`]. A held poll
+//! is longer than the floor and is never delayed; an answer that carries a command is re-polled at
+//! once, so a burst of remote presses is not throttled.
 
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Long-poll idle timeout (above PMS's ~30 s hold so quiet polls return cleanly rather than
 /// tripping spurious transport backoff).
 pub const PROXY_POLL_IDLE: Duration = Duration::from_secs(75);
+
+/// Minimum spacing between the starts of two polls when the first answered with no command
+/// (module doc, "Pacing"). One second keeps a server that never holds the poll at one request a
+/// second, the same rate as the first step of the error backoff, while a held poll (the "~30 s
+/// hold" [`PROXY_POLL_IDLE`] assumes, unmeasured here) is far above it and is never delayed.
+pub const PROXY_POLL_MIN_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Maximum XML bytes accepted from one `/player/proxy/poll` response (aligned with
 /// `wire::MAX_HTTP_BODY_BYTES`).
@@ -130,6 +144,26 @@ pub fn poll_once(
     }
 }
 
+/// [`poll_once`], plus how long the call took (connect, the server's hold and the body), for the
+/// worker's pacing floor (module doc, "Pacing").
+pub fn poll_once_timed(
+    client: &super::Client,
+    command_id: u64,
+    expected_grant: Option<u32>,
+    cancel: &AtomicBool,
+) -> (ProxyPollOutcome, Duration) {
+    let started = Instant::now();
+    let outcome = poll_once(client, command_id, expected_grant, cancel);
+    (outcome, started.elapsed())
+}
+
+/// How long to wait before the next poll when the last one took `held` and answered with no
+/// command: the rest of `floor`, zero once the poll itself lasted that long.
+#[must_use]
+pub fn poll_floor_wait(floor: Duration, held: Duration) -> Duration {
+    floor.saturating_sub(held)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProxySendOutcome {
     Sent,
@@ -195,6 +229,20 @@ mod tests {
     };
     use super::super::Client;
     use super::*;
+
+    #[test]
+    fn poll_floor_wait_covers_only_the_rest_of_a_short_poll() {
+        let floor = PROXY_POLL_MIN_INTERVAL;
+        assert_eq!(floor, Duration::from_secs(1));
+        assert_eq!(poll_floor_wait(floor, Duration::ZERO), floor);
+        assert_eq!(
+            poll_floor_wait(floor, Duration::from_millis(300)),
+            Duration::from_millis(700)
+        );
+        assert_eq!(poll_floor_wait(floor, floor), Duration::ZERO);
+        assert_eq!(poll_floor_wait(floor, Duration::from_secs(30)), Duration::ZERO);
+        assert_eq!(poll_floor_wait(Duration::ZERO, Duration::ZERO), Duration::ZERO);
+    }
 
     #[test]
     fn select_proxy_server_skips_shared_ephemeral_and_tokenless_slots() {
