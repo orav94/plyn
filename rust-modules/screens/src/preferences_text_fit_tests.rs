@@ -271,7 +271,7 @@ fn every_explanation_under_a_title_fits_the_column_in_every_language() {
         PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles];
     // NOT listed: `PickerKind::SubtitleTimingScope`. Its explanation is 6 lines, one more than
     // `MAX_COPY_LINES`, in 12 of the 14 languages (all but de and hr); found by the integrated
-    // branch's final review and routed to the subtitle-timing lane. List it once the copy is shorter.
+    // branch's final review and accepted as is for this build. List it once the copy is shorter.
     let mut out = Vec::new();
     for language in SHIPPED {
         let _guard = language_on_this_thread_for_test(language);
