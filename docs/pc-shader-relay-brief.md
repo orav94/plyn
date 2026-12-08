@@ -15,6 +15,15 @@ receives the same Plex stream the TV would have fetched, does what the PC client
 shaders), then re-encodes and forwards it. When the relay does not answer, the TV fetches the
 stream from Plex exactly as today.
 
+## Decided by the owner
+
+- **It is a setting in the TV client**, off by default, that the viewer turns on and off from the
+  app itself. Off means the relay is never contacted and playback is exactly today's.
+- **The fallback is the player the viewer already chose.** When the setting is on but the relay is
+  unavailable, or the title is HDR or Dolby Vision, the title plays as if the setting were off:
+  the same route, on the Playback engine the viewer selected (Standard, or the Experimental URI
+  engine where it qualifies). The relay never changes what the fallback is.
+
 Assumed hardware: a Debian PC with an RTX 4090, a Plex server on another machine, one LAN.
 
 ## Shape: intercept at the stream URL
@@ -74,9 +83,13 @@ Where it lands, to be confirmed by the planning session reading these first:
    and HLS deliveries (`rust-modules/media/src/route/plan.rs`, `build_stream`). A relayed delivery
    is a new member of that family, shaped like the remux (time-offset seeks, duration from Plex
    metadata, no Cues).
-2. **Qualification.** Offer the relay only when the title would direct-play on its own, reusing
-   the verdicts the plan already computes (`StandardDirectPlay`), plus relay-specific limits: SDR
-   only, no Dolby Vision, no Live TV, no hero preview, a local link.
+2. **Qualification.** Offer the relay only when the setting is on and the title would direct-play
+   on its own, reusing the verdicts the plan already computes (`StandardDirectPlay`), plus
+   relay-specific limits: SDR only (HDR10, HLG and every Dolby Vision profile decline), no Live TV,
+   no hero preview, a local link. A decline is not a failure: the resolve continues into the
+   ordinary plan, including the Experimental engine's own offer, so the relay's check has to sit
+   where a "no" leaves that plan untouched. Read `route/uri_offer.rs` and `uri_preflight.rs`: the
+   opt-in engine is the existing example of "offer a different executor, else play as Standard".
 3. **Availability as a typed effect.** A bounded health probe at resolve time, modelled on the
    side reader's link probe (`route/link_probe.rs`: a port carried in `ResolveEnv`, answered by
    the app, a test delivers a value without a socket). No answer means "plan as today".
@@ -84,8 +97,12 @@ Where it lands, to be confirmed by the planning session reading these first:
    open-recovery ladder (`player/recovery.rs`); a relay that dies mid-play needs a reload of the
    normal route at the current position. Find the existing mechanism for a mid-play source loss
    and extend it; do not write a second one.
-5. **Settings.** The relay's address and an on/off, through the shared settings form. Which titles
-   get it is a product decision (below).
+5. **Settings.** An on/off beside the other playback settings (the Playback engine row is the
+   nearest neighbour), through the shared settings form, and the relay's address. Snapshot the
+   toggle into `ResolveEnv` at the press like the other preferences (`uri_engine` is the model),
+   so a resolve worker never reads it. Decide whether it is per profile, as Playback engine is.
+   The address needs an entry method on a remote control (typed, or discovered on the LAN), which
+   is its own design question.
 6. **Transport.** The relay URL is plaintext HTTP on the LAN, which the media plane's socket
    transport handles; the wrapped Plex URL carries a token and must never be logged.
 7. **Read-out.** The player's diagnostics should say the stream is relayed, so a quality or
@@ -105,7 +122,11 @@ Where it lands, to be confirmed by the planning session reading these first:
 - **Output raster.** Always the panel's 2160p, or a fixed 2x of the source.
 - **Where the relay's code lives.** This repository (it is public, and the relay is not a webOS
   component) or its own.
-- **Failure UX.** Silent fallback, or a brief notice that enhancement is off.
+- **Failure UX.** Silent fallback, or a brief notice that enhancement is off. With a toggle the
+  viewer set, an HDR title and a sleeping PC look the same on screen unless something says which.
+- **A quick toggle.** Only in Settings, or also in the player's menu so it can be flipped during a
+  title (which is a reload of the stream at the current position).
+- **How the relay's address is entered.** Typed in Settings, or found automatically.
 - **Audio the TV cannot play.** Out of scope at first (such titles are not offered), or the relay
   converts audio too.
 
