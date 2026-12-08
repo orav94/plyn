@@ -23,6 +23,9 @@ stream from Plex exactly as today.
   unavailable, or the title is HDR or Dolby Vision, the title plays as if the setting were off:
   the same route, on the Playback engine the viewer selected (Standard, or the Experimental URI
   engine where it qualifies). The relay never changes what the fallback is.
+- **The relayed stream should be byte-seekable**, so a seek behaves as it does on an original
+  file. "Byte-seekable: the virtual indexed file" below is the way found for it; it is the target
+  shape, and the time-offset shape is what remains if its spike fails.
 
 Assumed hardware: a Debian PC with an RTX 4090, a Plex server on another machine, one LAN.
 
@@ -43,10 +46,76 @@ relayed:  TV --GET http://<relay>/stream?u=<plex stream url>&t=<s>--> relay --GE
   seeks an original file by byte range, and byte offsets in a re-encoded stream mean nothing; the
   control plane is often HTTPS to a `plex.direct` name; and the app has to know to fall back.
 
-The consequence that shapes the app work: **a relayed stream is not byte-seekable**. It has to
-behave like the existing server remux route: a live progressive Matroska stream, where a seek is a
-new request at a time offset. The relay maps that to an input seek on the Plex URL (Plex serves
-byte ranges for the original file, `docs/pms-api.md`).
+The consequence that shapes the app work: **a plain live transcode is not byte-seekable**, because
+nobody knows where in the output a given moment will land until it has been encoded. Left at that,
+the relayed stream has to behave like the existing server remux route: a live progressive Matroska
+stream, where a seek is a new request at a time offset (`&t=` above), which the relay maps to an
+input seek on the Plex URL (Plex serves byte ranges for the original file, `docs/pms-api.md`).
+The next section removes that limit.
+
+## Byte-seekable: the virtual indexed file
+
+The app seeks an original by asking libavformat for a time; the demuxer looks the time up in the
+file's index (Matroska Cues) and issues an HTTP Range request for that byte offset
+(`player/CLAUDE.md`, "Pipeline"). A relayed stream can serve that same contract if its layout is
+**fixed before a single frame is encoded**:
+
+- Cut the output into groups of pictures of one fixed duration `T` (say 2 s), each starting on a
+  forced keyframe and decodable alone, each written as one Matroska Cluster holding that span's
+  video and copied audio.
+- Give every Cluster the same byte size `S`: encode under a hard rate cap so no group exceeds it,
+  and pad the rest with a Void element.
+- Then everything is arithmetic. Cluster `n` covers time `n*T` and sits at byte `H + n*S` (`H` is
+  the header's size). The relay writes the complete index and the total `Content-Length` up front,
+  from the duration alone, and puts the index at the front of the file.
+- A Range request for byte `x` names Cluster `(x - H) / S`. The relay starts (or keeps) its
+  pipeline at that Cluster's time and answers. Sequential reading is the same pipeline running on.
+- Keep produced Clusters on disk for the session: a re-read returns the same bytes, and a seek
+  back is instant.
+
+What this buys:
+
+- A seek is the demuxer's ordinary seek. The TV sees a slow Range response while the relay's
+  pipeline restarts, not a new stream.
+- The app side shrinks. The relayed file can ride the Original route's machinery (same demuxer
+  path, same seeks, same duration and index handling) instead of a new remux-shaped delivery. What
+  the app must still know is that the stream it will feed is HEVC at the relay's raster, not the
+  codec and size Plex's metadata states for the Part, because the decoder is loaded from declared
+  facts.
+
+What it costs:
+
+- The relay is no longer a thin ffmpeg wrapper. It owns a small Matroska writer (header, front
+  index, fixed-size Clusters) around the encoder's output, and the Range-to-time bookkeeping.
+- The stream is constant-rate at the worst case: every Cluster is `S` bytes however simple the
+  picture. On a LAN this is only bandwidth, and `S*8/T` has to fit the TV's link with margin.
+- Each group must fit `S`. The encoder's rate cap has to be a real bound, or the relay re-encodes
+  a group that overshoots at a lower quality.
+- Group boundaries must not depend on where the pipeline started: a group is "the frames whose
+  timestamps fall in `[n*T, (n+1)*T)`", so a restart at any `n` yields the same cut. Variable
+  frame-rate sources and copied audio packets that straddle a boundary need a stated rule.
+- Stream headers (the HEVC parameter sets, the audio's codec data) must be identical on every
+  restart, since the file's header is written once.
+
+To verify in a spike, before trusting any of it:
+
+- The app's bundled libavformat reads a Matroska with a front index and Void-padded Clusters and
+  seeks through it by the index alone (no scanning, no reads at the end of the file).
+- NVENC can be held to a hard per-group size at a quality that is still worth the detour.
+- Time from a Range request at a cold position to its first byte (the seek latency the viewer
+  sees).
+
+Alternatives considered:
+
+- **HLS from the relay.** A playlist listing every fixed-duration segment, each produced on
+  demand, is the standard seekable-transcode shape, and needs no padding. It is seekable by
+  segment, not by byte, and the app's HLS path is bound to the server's session and to the
+  adaptive-rung logic (`docs/adaptive-playback.md`).
+- **A constant-rate MPEG-TS**, where byte offset is proportional to time. No index to build, but
+  libavformat finds a time in a transport stream by bisection: several Range requests per seek,
+  each restarting the relay's pipeline.
+- **Encode ahead and serve a real file.** Truly seekable only once it is finished; the on-disk
+  Cluster cache above gets the same benefit on a second viewing without waiting for it.
 
 ## The relay (PC side)
 
@@ -80,9 +149,10 @@ Where it lands, to be confirmed by the planning session reading these first:
 `docs/module-layers.md`.
 
 1. **A route, not a hack on the URL.** The route layer already has Original, server remux, burn
-   and HLS deliveries (`rust-modules/media/src/route/plan.rs`, `build_stream`). A relayed delivery
-   is a new member of that family, shaped like the remux (time-offset seeks, duration from Plex
-   metadata, no Cues).
+   and HLS deliveries (`rust-modules/media/src/route/plan.rs`, `build_stream`). With the virtual
+   indexed file, a relayed delivery is an Original read from another address, with the fed
+   stream's codec and raster stated by the relay. Without it, it is a new member of the family
+   shaped like the remux (time-offset seeks, duration from Plex metadata, no index).
 2. **Qualification.** Offer the relay only when the setting is on and the title would direct-play
    on its own, reusing the verdicts the plan already computes (`StandardDirectPlay`), plus
    relay-specific limits: SDR only (HDR10, HLG and every Dolby Vision profile decline), no Live TV,
@@ -144,9 +214,11 @@ Where it lands, to be confirmed by the planning session reading these first:
    through `libplacebo`, NVENC out to a file. Measure frames per second; look at the picture.
 2. **Does the TV decode it.** Play that file on the TV through the existing path. This answers the
    NVENC-compatibility and bitrate questions before any app code.
-3. **Live.** Serve the pipeline's output over HTTP and play it with the `/tmp/plxnative-playurl`
-   dev trigger (`docs/agent-reference.md`: the player pipeline with no Plex). Measure start time
-   and seek-restart time.
+3. **Live, as a virtual indexed file.** Build the smallest relay that serves the fixed layout
+   above with Range support, and play it with the `/tmp/plxnative-playurl` dev trigger
+   (`docs/agent-reference.md`: the player pipeline with no Plex). Seek forwards and backwards;
+   measure start time and seek latency. If the layout cannot be made to work, fall back to the
+   time-offset shape and record why.
 4. **Plan the route.** Only now: the delivery variant, qualification, probe port, recovery,
    settings, tests (`which-tier` skill for what needs the TV), with the relay service written
    properly beside it.
