@@ -96,6 +96,24 @@ by a seek, it keeps a window of Clusters ready on both sides of it:
   that is needed again is encoded again (it need not be byte-identical, since each Cluster decodes
   alone). Everything is freed when the session ends.
 
+### Whole-file caching (owner's decision: a second toggle in the app)
+
+The app gets a second setting beside the relay's on/off: **cache the entire file in advance**.
+
+- **On:** the relay does not stop at a window's edge. From the first request it keeps encoding,
+  outward from the playhead, until every Cluster of the file is in memory. After that every seek,
+  anywhere, is answered from memory and the GPU is idle for the rest of the title.
+- **Off:** the bounded window above.
+- Playback starts at once in both; the setting changes how far the relay runs on, not when the
+  picture appears. (If the owner meant "finish the whole encode before playback starts", that is a
+  different and slower start; confirm in the planning session.)
+- The owner does not play large files, so the whole file is expected to fit the budget. A file
+  that does not fit is played with the bounded window, not refused.
+- The setting travels with the request: the app snapshots it at the press with the relay's on/off
+  and states it on the relay URL, so the relay needs no configuration of its own for it.
+- It has no meaning while the relay is off, and the settings form should show that (the shared
+  form's way of making one row depend on another, not a screen-local rule).
+
 To settle in the plan: the budget, how far ahead and behind when the file does not fit (ahead
 should be the larger side), and how long an idle session keeps its memory. How quickly the window
 fills is the spike's first measurement: it is the pipeline's speed over real time.
@@ -225,6 +243,9 @@ Where it lands, to be confirmed by the planning session reading these first:
   viewer set, an HDR title and a sleeping PC look the same on screen unless something says which.
 - **A quick toggle.** Only in Settings, or also in the player's menu so it can be flipped during a
   title (which is a reload of the stream at the current position).
+- **Whole-file caching: start now or wait.** Recorded above as "playback starts at once and the
+  relay runs on to the end". Confirm that is the meaning, and whether it should also prepare the
+  next episode of a series while the current one plays.
 - **How the relay's address is entered.** Typed in Settings, or found automatically.
 - **Audio the TV cannot play.** Out of scope at first (such titles are not offered), or the relay
   converts audio too.
