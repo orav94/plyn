@@ -87,6 +87,11 @@ pub(crate) struct CompanionNetConfig {
     pub(crate) multicast_loop: bool,
     pub(crate) enable_remote_transports: bool,
     pub(crate) pubsub_override_url: Option<String>,
+    /// Pacing floor between owned-PMS proxy polls that answer with no command
+    /// (`plx_plex::plex::companion_proxy`, "Pacing"). Production uses
+    /// `PROXY_POLL_MIN_INTERVAL`; the loopback rigs default to zero so suites that script
+    /// instant answers keep their timing, and the pacing tests set it.
+    pub(crate) proxy_poll_floor: Duration,
 }
 
 impl CompanionNetConfig {
@@ -107,6 +112,7 @@ impl CompanionNetConfig {
             multicast_loop: true,
             enable_remote_transports: true,
             pubsub_override_url: None,
+            proxy_poll_floor: plx_plex::plex::companion_proxy::PROXY_POLL_MIN_INTERVAL,
         }
     }
 
@@ -131,6 +137,7 @@ impl CompanionNetConfig {
             multicast_loop: false,
             enable_remote_transports: false,
             pubsub_override_url: None,
+            proxy_poll_floor: Duration::ZERO,
         }
     }
 
@@ -1559,6 +1566,7 @@ impl LiveNet {
         let arrival_order = Arc::clone(&self.arrival_order);
         let generation = self.generation;
         let worker_epoch = self.proxy_epoch;
+        let poll_floor = self.cfg.proxy_poll_floor;
         #[cfg(test)]
         let proxy_poll_pre_hook = Arc::clone(&self.proxy_poll_pre_hook);
 
@@ -1577,6 +1585,7 @@ impl LiveNet {
                 wake_w,
                 proxy_tx,
                 arrival_order,
+                poll_floor,
                 #[cfg(test)]
                 proxy_poll_pre_hook,
             );
@@ -3306,6 +3315,7 @@ fn run_proxy_worker(
     wake_gate: Arc<(Mutex<bool>, Condvar)>,
     proxy_tx: SyncSender<(u64, Arrival)>,
     arrival_order: Arc<Mutex<ArrivalOrderState>>,
+    _poll_floor: Duration,
     #[cfg(test)] proxy_poll_pre_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
 ) {
     plx_base::eventlog::log("companion: proxy poll start");
