@@ -70,8 +70,13 @@ file's index (Matroska Cues) and issues an HTTP Range request for that byte offs
   from the duration alone, and puts the index at the front of the file.
 - A Range request for byte `x` names Cluster `(x - H) / S`. The relay starts (or keeps) its
   pipeline at that Cluster's time and answers. Sequential reading is the same pipeline running on.
-- Keep produced Clusters on disk for the session: a re-read returns the same bytes, and a seek
-  back is instant.
+- Keep produced Clusters in memory for the session (the owner's decision: RAM, never the SSD): a
+  re-read returns the same bytes, and a seek back is instant. The cache is bounded and is freed
+  when the session ends. At a constant 40 Mbit/s a 24-minute episode is about 7 GB and a two-hour
+  film about 36 GB, so the bound decides what a seek back costs: within it the answer is instant,
+  beyond it the Cluster is encoded again (and need not be byte-identical, since each Cluster
+  decodes alone). Pick the bound and the eviction rule (least recently read, or a window around
+  the playhead) in the plan.
 
 What this buys:
 
@@ -114,8 +119,9 @@ Alternatives considered:
 - **A constant-rate MPEG-TS**, where byte offset is proportional to time. No index to build, but
   libavformat finds a time in a transport stream by bisection: several Range requests per seek,
   each restarting the relay's pipeline.
-- **Encode ahead and serve a real file.** Truly seekable only once it is finished; the on-disk
-  Cluster cache above gets the same benefit on a second viewing without waiting for it.
+- **Encode ahead and serve a real file.** Truly seekable only once it is finished, and it means
+  keeping whole encodes, which the in-memory cache rules out. Nothing survives a session: a second
+  viewing is encoded again.
 
 ## The relay (PC side)
 
