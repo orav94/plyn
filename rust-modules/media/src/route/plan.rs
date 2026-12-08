@@ -1441,6 +1441,9 @@ pub struct ResolveEnv {
     /// the mode so the worker never reads the process cache. A regression sets it directly: no
     /// test mutates the production `OnceLock` or makes the whole host a DV set.
     pub dv_capability: plx_os::devcaps::dv::DvCapability,
+    /// The set's EDID DTS answer (`devcaps::edid::capability`), snapshotted beside `dv_capability`
+    /// so `plan.rs` reads zero globals.
+    pub edid_dts: plx_os::devcaps::edid::EdidDts,
     /// **The capability value this attempt plans from**, copied off the session
     /// ([`PlaybackSession::attempt_caps`]) beside the quality and the mode, so the worker never reads the
     /// process-wide capability answer: every direct-play gate, the audio pick and the transcode
@@ -1484,6 +1487,9 @@ pub struct ResolveEnv {
     pub queue_show_rk: String,
     /// An explicit queue-item handoff reuses the existing queue instead of POSTing a new tail.
     pub queue_continuation: Option<super::queue_navigation::QueueContinuation>,
+    /// Existing server PlayQueue ID from an external controller (`playMedia` `containerKey`) to adopt
+    /// via `GET /playQueues/{id}` before falling back to creating a new PlayQueue.
+    pub adopted_play_queue: Option<i64>,
     /// Hero preview. Skip the PlayQueue entirely, and refuse anything that is not a direct play.
     pub preview: bool,
     /// The viewer's Plex Pass audio-DSP preference (`player::audio_enhancements`), captured at the
@@ -1513,6 +1519,9 @@ pub struct ResolveEnv {
     /// plex.tv call a unit test cannot make.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) account_subtitles: Option<(Option<String>, i64, i64)>,
+    /// Captured on the main thread when the resolve starts for an ephemeral guest slot, keeping
+    /// its token alive until [`build_stream`] acquires the plan's own hold or returns.
+    pub token_hold: Option<plx_plex::plex::TeardownTokenHold>,
 }
 
 #[derive(Clone)]
@@ -1685,6 +1694,7 @@ pub struct Plan {
     pub media_index: usize,
     pub pq_id: String,
     pub pq_item_id: String,
+    pub pq_version: i64,
     pub machine_id: String, // "" = leave the cached one alone
     pub vcodec: String,
     pub acodec: String,
@@ -1824,6 +1834,8 @@ pub struct Plan {
     /// What the audio follow and the first-frame names re-match need of the playing item (they
     /// cannot read the store), with the re-match owed on a direct play. `None` without an item.
     pub track_ctx: Option<TrackContext>,
+    pub client: Option<&'static plx_plex::plex::Client>,
+    pub token_hold: Option<plx_plex::plex::TeardownTokenHold>,
 }
 
 /// What a remembered choice would write to the server (`PUT /library/parts`): an audio stream id
@@ -1885,6 +1897,10 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
     // (`plx_base::task::beside`). The scope joins it on EVERY exit of the body, the early returns
     // included, and `land_queue` is the one place its answer joins the plan.
     std::thread::scope(|s| {
+        // The server's client is read once, ahead of the Live TV branch: both resolves make their
+        // PMS calls through it, and a server that is gone ends either one the same way.
+        let client = plx_plex::plex::client_for(env.sid);
+        let plan_token_hold = client.map(|c| c.hold_token_for_teardown());
         // The caller's Part and codecs are the default candidate. Replace all of them together
         // for a picked version, including the Part used for track selection requests.
         let base_plan = || Plan {
@@ -1895,11 +1911,10 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             src_acodec: acodec.to_string(),
             // Early failures carry no negative claim about the decoder.
             source_decodable: true,
+            client,
+            token_hold: plan_token_hold.clone(),
             ..Default::default()
         };
-        // The server's client is read once, ahead of the Live TV branch: both resolves make their
-        // PMS calls through it, and a server that is gone ends either one the same way.
-        let client = plx_plex::plex::client_for(env.sid);
         if let Some(tune) = &env.live {
             let mut plan = base_plan();
             if let Some(client) = client {
@@ -1921,10 +1936,25 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // Both candidate passes share one PlayQueue and one playback session.
             let session = session.clone();
             Some(plx_base::task::beside(s, "route-queue", move || {
-                env.queue_continuation.as_ref().filter(|queue| queue.matches(env.sid, rk))
-                    .map(|queue| queue.refreshed(client).resolve()).unwrap_or_else(|| resolve_playqueue(
-                        client, rk, &env.queue_show_rk, &session, &env.machine_id, !env.omit_queue_continuous,
-                    ))
+                env.queue_continuation
+                    .as_ref()
+                    .filter(|queue| queue.matches(env.sid, rk))
+                    .map(|queue| queue.refreshed(client).resolve())
+                    .or_else(|| {
+                        env.adopted_play_queue.and_then(|pq_id| {
+                            super::decision::adopt_playqueue(client, pq_id, rk, &env.machine_id)
+                        })
+                    })
+                    .unwrap_or_else(|| {
+                        resolve_playqueue(
+                            client,
+                            rk,
+                            &env.queue_show_rk,
+                            &session,
+                            &env.machine_id,
+                            !env.omit_queue_continuous,
+                        )
+                    })
             }))
         } else {
             None
@@ -2191,6 +2221,9 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                             env.direct_play_mode, codec, 0, 0),
                     }
                 });
+                let audio_codec = source_audio
+                    .as_ref()
+                    .map_or_else(|| acodec.to_owned(), |(_, codec, _)| codec.clone());
                 let request = super::uri_preflight::OriginalRequest {
                     selection: source_selection,
                     server_origin: client.origin().clone(),
@@ -2202,6 +2235,11 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                     dolby_vision_base_layer_only: dv_decision.presentation.declared().is_some()
                         && !super::uri_preflight::pipeline_carries_dolby_vision(dovi,
                             part_file_name(part).ends_with(".mkv"), env.caps.dv_matroska),
+                    pipeline_drops_dts: super::uri_preflight::pipeline_drops_dts(
+                        &audio_codec,
+                        env.edid_dts,
+                        env.caps.dts_restored,
+                    ),
                     uri_opt_in: env.uri_engine == plx_plex::plex::session::UriEngine::On,
                     standard: super::uri_preflight::StandardDirectPlay {
                         video: source_decodable,
@@ -2211,7 +2249,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                         // server remux is not an original the pipeline may take whole.
                         container: streamable,
                     },
-                    audio_codec: source_audio.as_ref().map_or_else(|| acodec.to_owned(), |(_, codec, _)| codec.clone()),
+                    audio_codec,
                     audio_ordinal: source_audio.as_ref().filter(|(position, _, sid)| *position >= 0 && *sid > 0)
                         .map(|(position, _, _)| i64::from(plx_data::metadata::audio_ordinal(tracks, *position as usize))),
                     has_multiple_audio_tracks: tracks.len() > 1,
@@ -3489,10 +3527,11 @@ pub(super) fn no_backend_text(uri: Option<super::uri_preflight::UriDecline>,
 /// The play queue's answer joins the plan. Destructured whole, so a field `QueueInfo` gains cannot
 /// be dropped here unnoticed.
 fn land_queue(plan: &mut Plan, q: QueueInfo) {
-    let QueueInfo { machine_id, id, item_id, up_next, rows } = q;
+    let QueueInfo { machine_id, id, item_id, version, up_next, rows } = q;
     plan.machine_id = machine_id;
     plan.pq_id = id;
     plan.pq_item_id = item_id;
+    plan.pq_version = version;
     plan.up_next = up_next;
     plan.queue = rows;
 }
@@ -5056,6 +5095,8 @@ pub(super) use plx_plex::plex::part_id_of;
 
 pub(super) struct AbandonedPlanResources {
     pub(super) sid: ServerId,
+    pub(super) client: Option<&'static plx_plex::plex::Client>,
+    pub(super) token_hold: Option<plx_plex::plex::TeardownTokenHold>,
     pub(super) identities: Vec<String>,
     /// A tuned Live TV session (and the playback session it was decided under) whose recording
     /// must be stopped before anything else: it holds one of the server's tuners.
@@ -5076,6 +5117,8 @@ pub(super) fn abandoned_plan_resources(plan: &Plan) -> Option<AbandonedPlanResou
     } else {
         Some(AbandonedPlanResources {
             sid: plan.sid,
+            client: plan.client,
+            token_hold: plan.token_hold.clone(),
             identities,
             live,
         })
