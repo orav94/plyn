@@ -12983,7 +12983,9 @@ fn request_after_release(ps: &mut PlaybackSession,
 /// bound ([`super::relay_fallback::RELAY_STARVED_MS`]), on this frame (`now_ms`, the pump's tick).
 /// The Auto supervisor does not watch a relayed play (it is not an Auto Original), so the
 /// progressive hold would otherwise hold it for as long as the relay trickles; this bound, not an
-/// HLS exit, ends it, and the pump hands the play to the next player.
+/// HLS exit, ends it, and the pump hands the play to the next player. Before the first picture the
+/// open's own bounds answer a relay that starves it: the Load budget (`LoadRefusal::TimedOut`) and
+/// the reader's silence (`SourceBudget::RELAYED`), both of which reach the same handoff.
 pub fn relay_starved(ps: &mut PlaybackSession, now_ms: u32) -> bool {
     let holding = is_relayed(ps) && ps.readout().raw().frames > 0
         && crate::player::state(ps) == plx_playback_contract::readout::PlaybackState::Buffering;
@@ -13512,8 +13514,10 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
         // failed an earlier attempt of the request (a catalog begun afresh for a new selection
         // keeps that), is not asked by the request's retries.
         let relay_refusal = plan.relay.as_ref().and_then(|outcome| outcome.refusal());
+        // A relay that FAILED keeps the viewer's "Standard" skip of Experimental; a start refusal
+        // leaves this resolve's offers to the planner (`plan_relay`).
         if relay_spent || relay_refusal.is_some() {
-            backend_policy.relay_failed(false);
+            backend_policy.relay_failed(relay_spent && s.relay_request.skip_experimental());
         }
         let mut relay_request = std::mem::take(&mut s.relay_request);
         if let Some(notice) = relay_refusal.and_then(super::RelayNotice::of_refusal) {

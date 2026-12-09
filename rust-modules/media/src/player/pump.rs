@@ -531,7 +531,11 @@ fn hand_failed_relay_to_next_player(ps: &mut crate::route::PlaybackSession,
         return;
     };
     let phase = if played { crate::route::UriFailurePhase::Runtime } else { crate::route::UriFailurePhase::Startup };
-    let known_position_ns = if played { super::intended_pos_known_ns(ps) } else { None };
+    // A seek in flight is where the viewer is (the pump zeroed the Engine's frames and position for
+    // it); else the intended playhead.
+    let known_position_ns = if played {
+        ps.readout().raw().seek_target_ns.or_else(|| super::intended_pos_known_ns(ps))
+    } else { None };
     if !ps.can_retry_relay_after_release(attempt, phase, known_position_ns) {
         super::log("relay: no next player for this request; failing the Engine");
         fail_engine_for_good(ps);
@@ -1413,9 +1417,6 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // failed the way the same server's Original probe had failed forty seconds earlier, and this
     // line raised the failure read-out on a stream that had been working. A failed recovery is
     // worth a second reload; it is not worth the playback.
-    // A worker may publish a more specific terminal code immediately before this generic Release
-    // flag. Acquire is the matching hand-off; the failure derivation can then report the transaction cause
-    // instead of racing it into the generic producer bucket.
     // A relayed play the relay starves is the relay's failure, after the same bound as its reader's
     // silence: the hold would otherwise wait for it as long as it trickles.
     if crate::route::relay_starved(ps, now) {
@@ -1424,6 +1425,9 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         finish_open_recovery(ps, pa, run);
         return;
     }
+    // A worker may publish a more specific terminal code immediately before this generic Release
+    // flag. Acquire is the matching hand-off; the failure derivation can then report the transaction cause
+    // instead of racing it into the generic producer bucket.
     if ps.readout().raw().flags.demux_io_failed {
         if crate::route::preview_request(ps) {
             finish_preview_open_failure(ps, pa);

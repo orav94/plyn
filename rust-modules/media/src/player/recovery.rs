@@ -348,7 +348,7 @@ pub enum RecoveryEffect {
     /// request on the next player (Experimental or Standard, as the request's backend policy and the
     /// viewer's fallback setting allow), at the position it reached. `played` says whether this Engine
     /// had shown a picture (the failure is then a runtime one, resumed at the playhead; otherwise the
-    /// request's own resume). No flight is flown and no rung is spent: the next player's own open is
+    /// request's own resume; a picture of an earlier Engine of the request counts). No flight is flown and no rung is spent: the next player's own open is
     /// ruled on afresh, by the ordinary ladder.
     NextPlayer { refusal: LoadRefusal, played: bool },
     /// A refused play showed its first picture on a rung of the ladder: tell the project, once per
@@ -667,7 +667,10 @@ impl OpenRecovery {
             }
             RecoveryDecision::NextPlayer => {
                 // The next player's open is a new open of the same request, ruled on normally.
-                fx.push(RecoveryEffect::NextPlayer { refusal, played: !facts.no_frames });
+                // `played` is the REQUEST's picture, not this Engine's: a seek or a reload zeroes
+                // the Engine's frames, and a relay that fails in that window still resumes where
+                // the viewer was, not at the request's start.
+                fx.push(RecoveryEffect::NextPlayer { refusal, played: self.pictured || !facts.no_frames });
                 self.state = State::Opening;
                 self.rescue = None;
             }
@@ -2642,6 +2645,19 @@ mod tests {
                 assert_eq!(fx, fresh, "the relay's failure spent nothing of the ladder");
             }
         }
+    }
+
+    /// relay-fallback-R1-1: a relayed play that had pictured fails while a seek or reload has zeroed
+    /// its Engine's frames: it still played, so the next player resumes at the playhead, not at the
+    /// request's start.
+    #[test]
+    fn a_relay_failing_after_a_seek_zeroed_the_frames_still_played() {
+        let mut m = machine();
+        let _ = run(&mut m, RecoveryEvent::FirstPicture);
+        let _ = run(&mut m, RecoveryEvent::LoadStarted);
+        let (_, fx) = run(&mut m, RecoveryEvent::Refused { refusal: LoadRefusal::SourceFailed,
+            facts: relayed(facts(false, false, true)) });
+        assert_eq!(fx, [RecoveryEffect::NextPlayer { refusal: LoadRefusal::SourceFailed, played: true }]);
     }
 
     /// A relayed play is never a Live channel, a pending rollback or Forced in practice; if a fact

@@ -97,6 +97,17 @@ fn the_relay_is_not_asked_again_within_the_request_and_is_asked_by_the_next() {
     assert_eq!(ps.relay_request, super::super::relay_fallback::RelayRequestState::default());
 }
 
+/// The "Standard" skip survives a retry plan that begins the catalog afresh (a new selection).
+#[test]
+fn the_standard_skip_survives_a_fresh_catalog_within_the_request() {
+    let (mut ps, _g) = relayed_session(Some(RelayFallback::Standard));
+    ps.note_relay_failure();
+    apply_plan(&mut ps, Plan { url: "http://fixture.invalid/ep.mkv".into(), sub_sid: 7, ..Default::default() }, "rk-ep");
+    let policy = ps.backend_policy.as_ref().expect("catalog");
+    assert!(policy.relay_spent());
+    assert!(!policy.may_qualify(BackendKind::Uri, OfferId::URI_ORIGINAL), "Experimental stays skipped");
+}
+
 /// A start refusal owes the notice its reason names (busy, or unavailable), once; a decline by
 /// design owes none. Either way the relay is not asked again in the request.
 #[test]
