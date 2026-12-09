@@ -45,7 +45,7 @@ use memory::settle_version;
 #[cfg(any(test, feature = "test-support"))]
 pub use memory::{park_write_back_for_test, write_back_parked};
 pub(super) use memory::ParkedWriteBack;
-use memory::{follow_audio_with_forced_only, parked_write_back, recalled_movie_track_memory, recalled_track_memory, remembered_subtitle_offset, seed_offset_from_show, settle_landing_selection};
+use memory::{follow_audio_with_forced_only, parked_write_back, recalled_movie_track_memory, recalled_relay_choices, recalled_track_memory, remembered_subtitle_offset, seed_offset_from_show, settle_landing_selection};
 pub use memory::inherited_subtitle_offset;
 
 // ---- ONE playback session, as ONE value -----------------------------------------------------
@@ -358,6 +358,9 @@ pub struct PlaybackSession {
     /// The relay's part of this play request ([`super::relay_fallback`]): the fallback setting its
     /// resolve captured and the one notice it may owe. Reset by [`Self::begin_attempt`].
     relay_request: super::relay_fallback::RelayRequestState,
+    /// **The player menu's Relay row for the title playing** ([`super::RelayToggle`]), installed by
+    /// `apply_plan` from [`Plan::relay_toggle`]; read through [`relay_toggle`].
+    relay_toggle: Option<super::RelayToggle>,
     /// **Can this television decode the SOURCE video stream as it stands** — `video_direct_plays`
     /// evaluated by [`build_stream`], carried rather than re-derived.
     ///
@@ -2181,6 +2184,7 @@ impl PlaybackSession {
         cur_relay: None,
         relay_port: None,
         relay_request: super::relay_fallback::RelayRequestState::NONE,
+        relay_toggle: None,
         cur_source_decodable: true,
         cur_auto_original_watched: false,
         auto_original: None,
@@ -2308,6 +2312,7 @@ impl PlaybackSession {
             cur_relay,
             relay_port: _,
             relay_request,
+            relay_toggle,
             cur_source_decodable,
             cur_auto_original_watched,
             auto_original,
@@ -2416,6 +2421,7 @@ impl PlaybackSession {
             cur_side_link_kbps: *cur_side_link_kbps,
             cur_relay: cur_relay.clone(),
             relay_request: relay_request.clone(),
+            relay_toggle: relay_toggle.clone(),
             cur_source_decodable: *cur_source_decodable,
             cur_auto_original_watched: *cur_auto_original_watched,
             auto_original: auto_original.clone(),
@@ -7696,6 +7702,17 @@ pub fn set_relayed_for_test(ps: &mut PlaybackSession, play: Option<super::Relaye
     }
     ps.cur_relay = play;
 }
+/// **The player menu's Relay row** (`docs/pc-shader-relay.md`, "The player menu's toggle"):
+/// `None` offers no row (the relay is off, or this title is one it could never play); `Some(on)`
+/// offers it, reading On while the play [`is_relayed`].
+pub fn relay_toggle(ps: &PlaybackSession) -> Option<bool> {
+    ps.relay_toggle.as_ref().map(|_| is_relayed(ps))
+}
+/// Test-only: offer the Relay row for `rating_key` (or none) without resolving a play.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_relay_toggle_for_test(ps: &mut PlaybackSession, rating_key: Option<&str>) {
+    ps.relay_toggle = rating_key.map(|rk| super::RelayToggle { rating_key: rk.to_owned() });
+}
 /// The relayed play's facts (preset, output size, relay session), `None` unless [`is_relayed`].
 ///
 /// A relayed play has no transcode session; one that has gained one (a Quality pick that moved the
@@ -11567,6 +11584,7 @@ impl ResolveEnv {
                 cache: relay_cache(),
                 window: relay_window(),
                 libraries: relay_libraries(),
+                choices: recalled_relay_choices(sid),
             }),
             dv_capability: plx_os::devcaps::dv::capability(),
             edid_dts: plx_os::devcaps::edid::capability(),
@@ -12318,6 +12336,11 @@ pub enum ViewerReconfigure {
     /// Two independently queued native choices were refused in one poll. Resolve the pair once
     /// rather than letting the first replacement erase the viewer's other selected source track.
     SourceTracks { audio_sid: i64, subtitle_sid: i64 },
+    /// **The player menu's Relay row** (`docs/pc-shader-relay.md`): `true` asks the relay for the
+    /// title, `false` plays it without. The choice is remembered for the show (the movie) in the
+    /// seated profile's `relay_choices` once the request door accepts the re-plan, which then reads
+    /// it like any resolve.
+    Relay(bool),
 }
 
 /// Why a viewer's edit was refused before any re-plan started (nothing was retired, nothing spent).
@@ -12411,6 +12434,11 @@ pub fn request_viewer_reconfigure(ps: &mut PlaybackSession,
                 part_id: source.part_id, audio_sid: *audio_sid, sub_sid: *subtitle_sid });
             retry.sub_mode = target_sub_mode;
         }
+        // Offered only where the resolve offered the row, and a flip to what is already playing
+        // is no edit.
+        ViewerReconfigure::Relay(on) => {
+            if ps.relay_toggle.is_none() || *on == is_relayed(ps) { return false; }
+        }
     }
     retry.candidate_purpose = CandidatePurpose::NewCandidate;
     let caps = ps.attempt_caps();
@@ -12486,6 +12514,11 @@ fn request_play_with_queue(
         });
     }
     ps.metric_request = Some(metric_request);
+    // The Relay row's flip, for the snapshot below to honour whether or not the memory took it.
+    let relay_flip = match &viewer_reconfigure {
+        Some((ViewerReconfigure::Relay(on), _)) => ps.relay_toggle.as_ref().map(|toggle| (toggle.rating_key.clone(), *on)),
+        _ => None,
+    };
     if let Some((change, paused)) = viewer_reconfigure {
         ps.set_reconfigure_pause_goal(paused);
         match change {
@@ -12498,6 +12531,14 @@ fn request_play_with_queue(
                 ps.track_ctx.get_or_insert_with(TrackContext::default).forced_lang = lang;
             }
             ViewerReconfigure::SourceSubtitle { .. } => {}
+            ViewerReconfigure::Relay(_) => {
+                if let Some((rating_key, on)) = relay_flip.as_ref() {
+                    let choice = if *on { plx_plex::plex::session::RelayChoice::Relay } else { plx_plex::plex::session::RelayChoice::Never };
+                    if !memory::remember_relay_choice(ps.cur_sid, rating_key, choice) {
+                        crate::player::log("relay: the Relay row's choice was not remembered (no seated profile or server id); it holds for this play only");
+                    }
+                }
+            }
         }
     }
     // **The playback funnel's denominator, minted HERE and not where the plan lands.** Every way
@@ -12590,6 +12631,14 @@ fn request_play_with_queue(
     let contract_revision = accepted_revision;
     // captured HERE, on the main thread, and moved into the worker — see ResolveEnv
     let mut env = request_env(ps, meta.view(), &request, retry);
+    // The Relay row's flip holds for its own re-plan even where the memory refused it (an unseated
+    // boot): the snapshot already holds it when the memory took it, and this is the same entry.
+    if let (Some((rating_key, on)), super::RelayEnv::On(relay)) = (relay_flip, &mut env.relay) {
+        let choice = if on { plx_plex::plex::session::RelayChoice::Relay } else { plx_plex::plex::session::RelayChoice::Never };
+        let machine_id = plx_plex::plex::client_for(request.sid).map(|c| c.machine_id().to_string()).unwrap_or_default();
+        relay.choices.retain(|e| !(e.machine_id == machine_id && e.rating_key == rating_key));
+        relay.choices.push(plx_plex::plex::session::RelayChoiceEntry::new(&machine_id, &rating_key, Some(choice)));
+    }
     // The fallback a failure of this request's relayed play follows is the one its press captured.
     ps.relay_request.capture(env.relay.on().map(|on| on.fallback));
     let candidate_purpose = retry.map_or(CandidatePurpose::NewCandidate,
@@ -13635,6 +13684,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             cur_side_link_kbps: plan.side_link_kbps,
             cur_relay: plan.relay.as_ref().and_then(|outcome| outcome.relayed().cloned()),
             relay_request,
+            relay_toggle: plan.relay_toggle,
             cur_source_decodable: plan.source_decodable,
             cur_auto_original_watched: plan.auto_original_watched,
             auto_original: plan.auto_original,

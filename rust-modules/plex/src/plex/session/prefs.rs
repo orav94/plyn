@@ -49,6 +49,9 @@ mod profile_prefs;
 #[cfg(test)]
 mod profile_prefs_tests;
 mod recent_channels;
+mod relay_choices;
+#[cfg(test)]
+mod relay_choices_tests;
 #[cfg(test)]
 mod recent_channels_tests;
 mod track_memory;
@@ -64,6 +67,9 @@ pub use profile_prefs::{
     ProfilePrefsRecord, ProfileSetting, ProfileWrite, SERVER_CATALOG_TITLE_MAX_BYTES,
 };
 pub use recent_channels::{RecentChannelEntry, RecentChannelsPref, MAX_RECENT};
+pub use relay_choices::{
+    RelayChoice, RelayChoiceEntry, RelayChoicesPref, BUDGET_BYTES as RELAY_CHOICES_BUDGET_BYTES, CAP as RELAY_CHOICES_CAP,
+};
 pub use track_memory::{
     AudioMemo, MovieTrackMemoryEntry, MovieTrackMemoryPref, SubtitleMemo, SubtitleTrackMemo, TrackMemoryEntry, TrackMemoryPref,
     CAP as TRACK_MEMORY_CAP, MOVIE_BUDGET_BYTES as MOVIE_TRACK_MEMORY_BUDGET_BYTES, MOVIE_CAP as MOVIE_TRACK_MEMORY_CAP,
@@ -493,6 +499,17 @@ pub struct Preferences {
     /// exactly as it did before the field existed.
     #[serde(default, deserialize_with = "super::de_soft_vec", skip_serializing_if = "Vec::is_empty")]
     pub version_choices: Vec<VersionChoices>,
+    /// **The player menu's Relay row, remembered per show** (per item for a movie): whether the
+    /// profile chose to relay a show, or never to relay it ([`RelayChoiceEntry`]). Outranks the
+    /// profile's library selection for the relay; absent, the selection decides.
+    ///
+    /// A tenant of the memory door, account-bound like the others (sign-out drops the whole key,
+    /// `storage::state::ACCOUNT_BOUND_PREFERENCES`), capped per profile ([`RELAY_CHOICES_CAP`]),
+    /// held to a household byte budget ([`RELAY_CHOICES_BUDGET_BYTES`]) and shed by the document
+    /// guard (`shed_memory`). Soft-parsed and omitted while empty, so a session that never flipped
+    /// the row serializes exactly as it did before the field existed.
+    #[serde(default, deserialize_with = "super::de_soft_vec", skip_serializing_if = "Vec::is_empty")]
+    pub relay_choices: Vec<ProfileList<RelayChoiceEntry>>,
     // ---- per-profile player settings ----
     /// **Each profile's own playback and display settings** — see [`ProfilePrefsRecord`] and the
     /// module doc of `profile_prefs`. A record per (profile, account stamp), soft-parsed per element so one junk
@@ -915,6 +932,7 @@ pub const DESCRIPTORS: &[Descriptor] = &[
     Descriptor::of::<RecentChannelsPref>(),
     Descriptor::of::<SubtitleOffsetsPref>(),
     Descriptor::of::<VersionChoicesPref>(),
+    Descriptor::of::<RelayChoicesPref>(),
 ];
 
 impl Session {
@@ -1290,13 +1308,14 @@ impl StampedAccount for Vec<PlaintextConsent> {
 }
 
 /// Every list a sign-in stamps with the owner. Order is not significant.
-fn stamped_accounts(session: &mut super::Session) -> [&mut dyn StampedAccount; 7] {
+fn stamped_accounts(session: &mut super::Session) -> [&mut dyn StampedAccount; 8] {
     let prefs = &mut session.prefs;
     [
         &mut prefs.track_memory,
         &mut prefs.movie_track_memory,
         &mut prefs.subtitle_offsets,
         &mut prefs.version_choices,
+        &mut prefs.relay_choices,
         &mut prefs.recent_channels,
         &mut prefs.profile_prefs,
         &mut prefs.plaintext_consent,
@@ -1461,7 +1480,7 @@ pub(super) fn evict_by_rule<R: EvictionRecord>(
 /// entries and how many each lost. The lists it sheds are `server_catalog` (inside `profile_prefs`,
 /// a regenerable Frame-0 hint cache), `movie_track_memory`, `track_memory` (a movie's pick before a
 /// show's: a movie is mostly watched once, a show's pick is read at every episode), `subtitle_offsets`,
-/// `version_choices` and `library_sorts`, in that order; `recent_channels` is NOT shed (its own cap, [`MAX_RECENT`] per
+/// `version_choices`, `relay_choices` and `library_sorts`, in that order; `recent_channels` is NOT shed (its own cap, [`MAX_RECENT`] per
 /// profile, bounds it). A list that empties leaves the payload (each skips itself while empty), and
 /// a payload that does not hold a list as its typed form leaves it alone: shedding is for data this
 /// build wrote, never a reason to rewrite what it cannot read.
@@ -1493,6 +1512,10 @@ pub(super) fn shed_memory(
     note(
         "version_choices",
         shed_list::<ProfileList<VersionChoiceEntry>>(object, "version_choices", freed_total.get(), &mut still_over),
+    );
+    note(
+        "relay_choices",
+        shed_list::<ProfileList<RelayChoiceEntry>>(object, "relay_choices", freed_total.get(), &mut still_over),
     );
     note("library_sorts", shed_list::<super::LibraryViews>(object, "library_sorts", freed_total.get(), &mut still_over));
     shed

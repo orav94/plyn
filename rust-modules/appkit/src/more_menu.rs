@@ -94,6 +94,12 @@ pub enum Action {
     None,
     /// flip `crate::app::diagnostics`'s overlay on/off
     ToggleStats,
+    /// **Flip the PC shader relay for the title playing** (`docs/pc-shader-relay.md`, "The player
+    /// menu's toggle"): remembered for the show (for the movie), then the title reloads at the
+    /// viewer's position on the other route (`route::ViewerReconfigure::Relay`). Listed only while
+    /// the session offers it ([`plx_media::route::relay_toggle`]); the row reads On while the play is
+    /// relayed.
+    ToggleRelay,
     /// select a rung of the playback-quality ladder ([`plx_media::route::set_quality`])
     SetQuality(plx_media::route::Quality),
     /// select a playback speed, in thousandths (one of [`plx_media::player::PLAY_RATES`];
@@ -225,6 +231,9 @@ struct MoreCore {
     speed: i32,
     /// The speeds this playback offers ([`plx_media::player::speed_offer`]); empty hides the row.
     speeds: Vec<i32>,
+    /// The Relay row ([`plx_media::route::relay_toggle`]): `None` lists none, `Some(on)` lists it
+    /// reading On or Off.
+    relay: Option<bool>,
     /// The folded rows listed between Speed and Options ([`folded_rows`]), fixed when the menu opened: a
     /// command's predicate holds for the item playing, which does not change under an open menu.
     folded: Vec<FoldedRow>,
@@ -267,6 +276,7 @@ impl FormId for Action {
             Action::None => 0,
             Action::ToggleStats => 1,
             Action::SendDiagnostics => 2,
+            Action::ToggleRelay => 5,
             // 30..=43: the folded commands, one key each (the four a package can never fold are listed so a
             // new command cannot compile without claiming one)
             Action::Hud(command) => match command {
@@ -300,7 +310,7 @@ impl FormId for Action {
 impl FormId for MoreRow {
     fn key(&self) -> RowKey {
         match self {
-            // free in `Action`'s key space (0..=2, 10..=16 and 20..=29)
+            // free in `Action`'s key space (0..=2, 5, 10..=16 and 20..=29)
             MoreRow::OpenQuality => RowKey(3),
             MoreRow::OpenSpeed => RowKey(4),
             MoreRow::Act(a) => a.key(),
@@ -326,6 +336,7 @@ impl MoreRow {
                 Action::None => path.name("none"),
                 Action::ToggleStats => path.name("stats"),
                 Action::SendDiagnostics => path.name("diagnostics"),
+                Action::ToggleRelay => path.name("relay"),
                 Action::SetQuality(quality) => path.name("rung").name(match quality {
                     Quality::Auto => "auto",
                     Quality::Original => "original",
@@ -379,11 +390,14 @@ fn root_form(
     current: plx_media::route::Quality,
     speed: i32,
     speeds: &[i32],
+    relay: Option<bool>,
     folded: &[FoldedRow],
 ) -> MoreForm {
     let mut options = FormSection::new(plx_os::i18n::msg::widgets_menu_options());
     for a in rows.iter().copied().filter(|a| !matches!(a, Action::SetQuality(_))) {
-        options = options.item(MoreRow::Act(a), RowKind::Button, a, row_for(ps, a));
+        // the Relay switch states the play's route, which the session read when the row set was
+        let row = if a == Action::ToggleRelay { Row::new(label(a)).toggle(relay == Some(true)) } else { row_for(ps, a) };
+        options = options.item(MoreRow::Act(a), RowKind::Button, a, row);
     }
     let quality = FormSection::new("").item_if(
         quality_offered(rows, forced),
@@ -490,7 +504,7 @@ impl MoreCore {
     /// it back to the root ([`Event::Refresh`]).
     fn build(&self, ps: &plx_media::route::PlaybackSession, page: Option<MorePage>) -> Option<Page<MoreRow, Action, MorePage>> {
         match page {
-            None => Some(Page::root(root_form(ps, &self.rows, self.forced, self.current, self.speed, &self.speeds, &self.folded))),
+            None => Some(Page::root(root_form(ps, &self.rows, self.forced, self.current, self.speed, &self.speeds, self.relay, &self.folded))),
             Some(MorePage::Quality) => quality_offered(&self.rows, self.forced).then(|| {
                 Page::new(quality_form(ps, &self.rows, self.current), MorePage::Quality.title())
                     .initial(Some(MoreRow::Act(Action::SetQuality(self.current))))
@@ -529,12 +543,13 @@ impl MoreMenuState {
         anchor: Rect,
     ) -> Self {
         let forced = quality_withheld(ps);
-        let rows = rows_for(forced);
+        let relay = plx_media::route::relay_toggle(ps);
+        let rows = rows_for(forced, relay);
         let speed = plx_media::player::selected_rate(ps).unwrap_or(plx_media::player::RATE_NORMAL);
         let speeds = plx_media::player::speed_offer(ps);
         // a short action list: BODY labels, like the profile menu
         let mut menu = Menu::new(host(anchor, folded.len()), Class::Action, plx_ui::table_screen::BAND_BASE);
-        let core = MoreCore { rows, forced, current, speed, speeds, folded };
+        let core = MoreCore { rows, forced, current, speed, speeds, relay, folded };
         menu.step(Event::ReplaceRoot { slide: None }, &mut |p| core.build(ps, p));
         let mut st = MoreMenuState { core, menu };
         // A page entry opens straight on that page, no slide. Quality (the failure screen's OK)
@@ -602,13 +617,15 @@ impl MoreMenuState {
 
     pub fn refresh_with_quality(&mut self, ps: &plx_media::route::PlaybackSession, current: plx_media::route::Quality) -> bool {
         let forced = quality_withheld(ps);
+        let relay = plx_media::route::relay_toggle(ps);
         self.refresh_to(
             ps,
             forced,
-            rows_for(forced),
+            rows_for(forced, relay),
             current,
             plx_media::player::selected_rate(ps).unwrap_or(plx_media::player::RATE_NORMAL),
             plx_media::player::speed_offer(ps),
+            relay,
         )
     }
 
@@ -622,12 +639,14 @@ impl MoreMenuState {
         current: plx_media::route::Quality,
         speed: i32,
         speeds: Vec<i32>,
+        relay: Option<bool>,
     ) -> bool {
         let core = &mut self.core;
-        if forced == core.forced && rows == core.rows && current == core.current && speed == core.speed && speeds == core.speeds {
+        if forced == core.forced && rows == core.rows && current == core.current && speed == core.speed && speeds == core.speeds
+            && relay == core.relay {
             return false;
         }
-        (core.speeds, core.rows, core.forced, core.current, core.speed) = (speeds, rows, forced, current, speed);
+        (core.speeds, core.rows, core.forced, core.current, core.speed, core.relay) = (speeds, rows, forced, current, speed, relay);
         self.step(ps, Event::Refresh { keep: None });
         true
     }
@@ -740,7 +759,10 @@ impl MoreMenuState {
 /// the server to convert, and Force forbids conversion (a no-Feed composition cannot perform one), so under it no rung can change what plays:
 /// a row that cannot change the outcome is not offered (the same rule as the failure read-out's
 /// `player::failure_actions`). Pure over the flag so both shapes are testable without a session.
-fn rows_for(forced: bool) -> Vec<Action> {
+///
+/// **`relay`** ([`plx_media::route::relay_toggle`]) lists the Relay switch first in Options when the
+/// session offers it: it changes what plays, so it leads the overflow switches.
+fn rows_for(forced: bool, relay: Option<bool>) -> Vec<Action> {
     let mut v: Vec<Action> = if forced {
         Vec::new()
     } else {
@@ -749,6 +771,9 @@ fn rows_for(forced: bool) -> Vec<Action> {
             .map(|q| Action::SetQuality(*q))
             .collect()
     };
+    if relay.is_some() {
+        v.push(Action::ToggleRelay);
+    }
     v.push(Action::ToggleStats);
     if plx_os::labcfg::menu_row_enabled() {
         v.push(Action::SendDiagnostics);
@@ -759,6 +784,7 @@ fn rows_for(forced: bool) -> Vec<Action> {
 fn label(a: Action) -> std::borrow::Cow<'static, str> {
     match a {
         Action::ToggleStats => plx_os::i18n::msg::widgets_menu_stats().into(),
+        Action::ToggleRelay => plx_os::i18n::msg::player_relay_toggle().into(),
         // the rung names itself — rate and frame in one string, because the row already carries
         // the picker's leading mark (see this module's doc)
         Action::SetQuality(q) => q.label().into(),
@@ -796,6 +822,8 @@ fn stats_on() -> bool {
 fn is_on(a: Action) -> bool {
     match a {
         Action::ToggleStats => stats_on(),
+        // the row is built from the session's offer, which says whether this play is relayed
+        Action::ToggleRelay => false,
         // a rung is not a switch — see `row_for`, which gives it the leading mark instead
         Action::SetQuality(_) | Action::SetSpeed(_) | Action::SendDiagnostics | Action::Hud(_) | Action::None => false,
     }
@@ -925,7 +953,7 @@ mod tests {
     #[test]
     fn every_row_has_a_label() {
         plx_media::speed_audio::force_speed_decoder_for_test(true); // a host test loads no FFmpeg
-        for a in rows_for(false) {
+        for a in rows_for(false, None) {
             assert!(!label(a).is_empty(), "{a:?} would draw a blank row");
         }
         // The full persisted ladder must keep finished UI copy even if the readiness gate is
@@ -999,10 +1027,10 @@ mod tests {
     /// A menu ROOT built from the row list, without a `PlaybackSession` beyond the default one.
     fn menu(forced: bool, current: plx_media::route::Quality) -> MoreMenuState {
         let ps = plx_media::route::PlaybackSession::default();
-        let rows = rows_for(forced);
-        let core = MoreCore { rows, forced, current, speed: plx_media::player::RATE_NORMAL, speeds: plx_media::player::PLAY_RATES.to_vec(), folded: Vec::new() };
+        let rows = rows_for(forced, None);
+        let core = MoreCore { rows, forced, current, speed: plx_media::player::RATE_NORMAL, speeds: plx_media::player::PLAY_RATES.to_vec(), relay: None, folded: Vec::new() };
         let mut menu = Menu::new(host(crate::player_hud::classic::ctrl_row_hit_rect(), 0), Class::Action, plx_ui::table_screen::BAND_BASE);
-        menu.form_mut().set_or_open(root_form(&ps, &core.rows, forced, current, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, &[]), None);
+        menu.form_mut().set_or_open(root_form(&ps, &core.rows, forced, current, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, None, &[]), None);
         MoreMenuState { core, menu }
     }
 
@@ -1037,12 +1065,12 @@ mod tests {
         plx_media::speed_audio::force_speed_decoder_for_test(true); // a host test loads no FFmpeg
         let ps = plx_media::route::PlaybackSession::default();
         let mut st = menu(false, Quality::P1080);
-        for a in rows_for(false).into_iter().filter(|a| !matches!(a, Action::SetQuality(_))) {
+        for a in rows_for(false, None).into_iter().filter(|a| !matches!(a, Action::SetQuality(_))) {
             st.focus_key(a.key().0);
             assert_eq!(st.on_ok(&ps), Out::Picked(a));
         }
         let mut st = quality_page(Quality::P1080);
-        for a in rows_for(false).into_iter().filter(|a| matches!(a, Action::SetQuality(_))) {
+        for a in rows_for(false, None).into_iter().filter(|a| matches!(a, Action::SetQuality(_))) {
             st.focus_key(a.key().0);
             // exactly the action the flat ladder reported: `app::playback::apply_more_action` is
             // the one place a `SetQuality` is performed (`route::set_quality`)
@@ -1182,7 +1210,7 @@ mod tests {
         let ps = plx_media::route::PlaybackSession::default();
         for forced in [false, true] {
             let mut root = MoreMenuState::new(&ps);
-            let form = root_form(&ps, &rows_for(forced), forced, plx_media::route::Quality::Auto, 1000, &plx_media::player::PLAY_RATES, &[]);
+            let form = root_form(&ps, &rows_for(forced, None), forced, plx_media::route::Quality::Auto, 1000, &plx_media::player::PLAY_RATES, None, &[]);
             root.menu.form_mut().set(form, None);
             assert!(
                 root.menu.form().index_of(&MoreRow::OpenSpeed).is_some(),
@@ -1243,10 +1271,10 @@ mod tests {
     fn the_speed_row_follows_the_offer() {
         plx_media::speed_audio::force_speed_decoder_for_test(true); // a host test loads no FFmpeg
         let ps = plx_media::route::PlaybackSession::default();
-        let rows = rows_for(false);
+        let rows = rows_for(false, None);
         for offer in [vec![], vec![1000]] {
             let mut root = MoreMenuState::new(&ps);
-            root.menu.form_mut().set(root_form(&ps, &rows, false, Quality::Auto, 1000, &offer, &[]), None);
+            root.menu.form_mut().set(root_form(&ps, &rows, false, Quality::Auto, 1000, &offer, None, &[]), None);
             assert!(root.menu.form().index_of(&MoreRow::OpenSpeed).is_none(), "offer {offer:?}");
         }
         let mut st = MoreMenuState::new(&ps);
@@ -1254,7 +1282,7 @@ mod tests {
         st.push_page(&ps, MorePage::Speed);
         assert_eq!(st.page(), Some(MorePage::Speed));
         let (forced, rows, q) = (st.core.forced, st.core.rows.clone(), st.core.current);
-        assert!(st.refresh_to(&ps, forced, rows, q, 1000, Vec::new()));
+        assert!(st.refresh_to(&ps, forced, rows, q, 1000, Vec::new(), None));
         assert_eq!(st.page(), None, "the page went with its offer");
         assert!(st.menu.form().index_of(&MoreRow::OpenSpeed).is_none());
     }
@@ -1288,7 +1316,7 @@ mod tests {
     fn a_reordered_menu_resolves_every_key_to_the_same_action() {
         plx_media::speed_audio::force_speed_decoder_for_test(true); // a host test loads no FFmpeg
         let ps = plx_media::route::PlaybackSession::default();
-        let mut rows = rows_for(false);
+        let mut rows = rows_for(false, None);
         rows.reverse();
         let core = MoreCore {
             rows: rows.clone(),
@@ -1296,12 +1324,13 @@ mod tests {
             current: Quality::Auto,
             speed: plx_media::player::RATE_NORMAL,
             speeds: plx_media::player::PLAY_RATES.to_vec(),
+            relay: None,
             folded: Vec::new(),
         };
         let mut menu = Menu::new(host(crate::player_hud::classic::ctrl_row_hit_rect(), 0), Class::Action, plx_ui::table_screen::BAND_BASE);
         menu.form_mut().set(quality_form(&ps, &rows, Quality::Auto), None);
         let st = MoreMenuState { core, menu };
-        for a in rows_for(false).into_iter().filter(|a| matches!(a, Action::SetQuality(_))) {
+        for a in rows_for(false, None).into_iter().filter(|a| matches!(a, Action::SetQuality(_))) {
             let i = st.menu.form().index_of_key(a.key()).expect("every row keeps its key");
             assert_eq!(st.menu.form().id_at(i), Some(&MoreRow::Act(a)));
             match st.menu.form().activate(i) {
@@ -1317,7 +1346,7 @@ mod tests {
     #[test]
     fn every_quality_rung_sits_ahead_of_the_stats_toggle() {
         plx_media::speed_audio::force_speed_decoder_for_test(true); // a host test loads no FFmpeg
-        let rows = rows_for(false);
+        let rows = rows_for(false, None);
         let stats_i = rows
             .iter()
             .position(|a| *a == Action::ToggleStats)
@@ -1355,7 +1384,7 @@ mod tests {
     fn forced_direct_play_offers_no_quality_row_and_lands_on_the_first_option() {
         plx_media::speed_audio::force_speed_decoder_for_test(true); // a host test loads no FFmpeg
         let ps = plx_media::route::PlaybackSession::default();
-        let forced = rows_for(true);
+        let forced = rows_for(true, None);
         assert!(
             !forced.iter().any(|a| matches!(a, Action::SetQuality(_))),
             "forced direct play must not offer a quality rung: {forced:?}"
@@ -1363,7 +1392,7 @@ mod tests {
         assert_eq!(forced.first(), Some(&Action::ToggleStats));
         assert!(!quality_offered(&forced, true));
         assert!(!quality_offered(&[Action::ToggleStats], false), "an empty ladder offers no page to open");
-        assert!(quality_offered(&rows_for(false), false));
+        assert!(quality_offered(&rows_for(false, None), false));
         for q in plx_media::route::QUALITY_LADDER {
             let mut st = menu(true, q);
             assert!(st.menu.form().index_of(&MoreRow::OpenQuality).is_none());
@@ -1374,7 +1403,7 @@ mod tests {
             assert_eq!(st.page(), Some(MorePage::Speed));
         }
         // not forced: the ladder is unchanged, in order, ahead of Options
-        let open = rows_for(false);
+        let open = rows_for(false, None);
         let ladder: Vec<Action> = open
             .iter()
             .copied()
@@ -1400,8 +1429,8 @@ mod tests {
         let before = st.menu.form().table.sel;
         // the current rung moves: the check follows, focus stays on the row the viewer was on
         let rows = st.core.rows.clone();
-        assert!(st.refresh_to(&ps, false, rows.clone(), Quality::P480, plx_media::player::RATE_NORMAL, plx_media::player::PLAY_RATES.to_vec()));
-        assert!(!st.refresh_to(&ps, false, rows.clone(), Quality::P480, plx_media::player::RATE_NORMAL, plx_media::player::PLAY_RATES.to_vec()), "and only once");
+        assert!(st.refresh_to(&ps, false, rows.clone(), Quality::P480, plx_media::player::RATE_NORMAL, plx_media::player::PLAY_RATES.to_vec(), None));
+        assert!(!st.refresh_to(&ps, false, rows.clone(), Quality::P480, plx_media::player::RATE_NORMAL, plx_media::player::PLAY_RATES.to_vec(), None), "and only once");
         assert_eq!(st.page(), Some(MorePage::Quality), "still on the page");
         assert_eq!(st.menu.form().table.title(), Some("Quality"), "the title band stays");
         assert_eq!(st.menu.form().selected_id(), Some(&MoreRow::Act(Action::SetQuality(Quality::P720))));
@@ -1410,7 +1439,7 @@ mod tests {
         assert!(!checked(&mut st, MoreRow::Act(Action::SetQuality(Quality::P1080))));
         // the focused rung leaves the ladder: focus falls back to the checked rung, page stays
         let without: Vec<Action> = rows.iter().copied().filter(|a| *a != Action::SetQuality(Quality::P720)).collect();
-        assert!(st.refresh_to(&ps, false, without, Quality::P480, plx_media::player::RATE_NORMAL, plx_media::player::PLAY_RATES.to_vec()));
+        assert!(st.refresh_to(&ps, false, without, Quality::P480, plx_media::player::RATE_NORMAL, plx_media::player::PLAY_RATES.to_vec(), None));
         assert!(st.menu.form().index_of(&MoreRow::Act(Action::SetQuality(Quality::P720))).is_none());
         assert_eq!(st.page(), Some(MorePage::Quality));
         assert_eq!(st.menu.form().selected_id(), Some(&MoreRow::Act(Action::SetQuality(Quality::P480))));
@@ -1424,7 +1453,7 @@ mod tests {
         plx_media::speed_audio::force_speed_decoder_for_test(true); // a host test loads no FFmpeg
         let ps = plx_media::route::PlaybackSession::default();
         let mut st = quality_page(Quality::P1080);
-        assert!(st.refresh_to(&ps, true, rows_for(true), Quality::P1080, plx_media::player::RATE_NORMAL, plx_media::player::PLAY_RATES.to_vec()));
+        assert!(st.refresh_to(&ps, true, rows_for(true, None), Quality::P1080, plx_media::player::RATE_NORMAL, plx_media::player::PLAY_RATES.to_vec(), None));
         assert_eq!(st.page(), None);
         assert_eq!(st.menu.form().table.title(), None);
         assert!(!st.menu.pointer_held(), "a page that vanished does not slide away");
@@ -1666,6 +1695,7 @@ mod focus_tests {
             current: plx_media::route::Quality::Auto,
             speed: plx_media::player::RATE_NORMAL,
             speeds: plx_media::player::PLAY_RATES.to_vec(),
+            relay: None,
             folded: Vec::new(),
         };
         let mut menu = Menu::new(host(crate::player_hud::classic::ctrl_row_hit_rect(), 0), Class::Action, plx_ui::table_screen::BAND_BASE);
@@ -1746,7 +1776,7 @@ mod focus_tests {
         let rate = plx_media::player::RATE_NORMAL;
         let speeds = plx_media::player::PLAY_RATES;
 
-        let root = projected(root_form(&ps, &rows, false, Quality::Auto, rate, &speeds, &folded));
+        let root = projected(root_form(&ps, &rows, false, Quality::Auto, rate, &speeds, None, &folded));
         let ids: Vec<&str> = root.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, ["quality", "speed", "fold.previous", "stats"]);
         assert_eq!(root[0].1, Role::Row, "a drill-in");
@@ -1860,7 +1890,7 @@ mod focus_tests {
         use plx_os::i18n::{language_on_this_thread_for_test, SHIPPED};
         let ps = plx_media::route::PlaybackSession::default();
         let mut out = Vec::new();
-        let rows = rows_for(false);
+        let rows = rows_for(false, None);
         let mut check = |tag: &str, form: &MoreTable| {
             out.extend(form.table.menu_cap_failure(&plx_base::fontcov::advances::ShippedMeasure, tag));
             out.extend(form.table.app_fit_failures(plx_ui::table::MENU_MAX_W, tag));
@@ -1870,7 +1900,7 @@ mod focus_tests {
             let _guard = language_on_this_thread_for_test(language);
             for q in plx_media::route::QUALITY_LADDER {
                 let mut root = MoreMenuState::new(&ps);
-                root.menu.form_mut().set(root_form(&ps, &rows, false, q, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, &[]), None);
+                root.menu.form_mut().set(root_form(&ps, &rows, false, q, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, None, &[]), None);
                 check(language.tag(), root.menu.form());
                 let mut page = MoreMenuState::new(&ps);
                 page.core.current = q;
@@ -1885,7 +1915,7 @@ mod focus_tests {
             // the Speed page, and the root reading out the longest speed name
             for r in plx_media::player::PLAY_RATES {
                 let mut root = MoreMenuState::new(&ps);
-                root.menu.form_mut().set(root_form(&ps, &rows, false, plx_media::route::Quality::Auto, r, &plx_media::player::PLAY_RATES, &[]), None);
+                root.menu.form_mut().set(root_form(&ps, &rows, false, plx_media::route::Quality::Auto, r, &plx_media::player::PLAY_RATES, None, &[]), None);
                 check(language.tag(), root.menu.form());
             }
             let mut page = MoreMenuState::new(&ps);
@@ -1917,7 +1947,7 @@ mod focus_tests {
                 folded[6].label = go;
                 for q in plx_media::route::QUALITY_LADDER {
                     let mut root = MoreMenuState::new(&ps);
-                    root.menu.form_mut().set(root_form(&ps, &rows, false, q, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, &folded), None);
+                    root.menu.form_mut().set(root_form(&ps, &rows, false, q, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, None, &folded), None);
                     check(language.tag(), root.menu.form());
                 }
             }
@@ -1937,7 +1967,7 @@ mod focus_tests {
         let mut root = MoreMenuState::new_folded_with_quality(&ps, None, Vec::new(), current, crate::player_hud::classic::ctrl_row_hit_rect());
         let value = super::tests::value_of(&mut root, MoreRow::OpenQuality).expect("a value");
         let mut page = MoreMenuState::new_folded_with_quality(&ps, None, Vec::new(), current, crate::player_hud::classic::ctrl_row_hit_rect());
-        page.core.rows = rows_for(false);
+        page.core.rows = rows_for(false, None);
         page.focus_key(MoreRow::OpenQuality.key().0);
         page.push_page(&ps, MorePage::Quality);
         let checked_row = MoreRow::Act(Action::SetQuality(current));
@@ -2015,7 +2045,7 @@ mod focus_tests {
             remux: Some(false),
             ..Default::default()
         });
-        let rows = rows_for(false);
+        let rows = rows_for(false, None);
         let mut out = Vec::new();
         for language in SHIPPED {
             let _guard = language_on_this_thread_for_test(language);
@@ -2364,7 +2394,7 @@ mod folded_tests {
         for n in 0..=all.len() {
             let folded: Vec<FoldedRow> = all[..n].iter().map(|&command| FoldedRow { command, label: "Previous Episode" }).collect();
             let mut form = FormTable::with_class(plx_ui::table_screen::BAND_BASE, Class::Action);
-            let root = root_form(&ps, &rows, false, plx_media::route::Quality::Auto, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, &folded);
+            let root = root_form(&ps, &rows, false, plx_media::route::Quality::Auto, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, None, &folded);
             form.set_or_open(root, None);
             let formula = if n == 0 { ROOT_BASE_H } else { ROOT_BASE_H + FOLDED_SECTION_H + FOLDED_ROW_H * n as f32 };
             assert_eq!(form.table.measured_height(), formula, "{n} folded rows");

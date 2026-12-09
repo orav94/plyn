@@ -7,7 +7,7 @@
 //! can look at an address, a cache mode or a library selection of a relay that is not a player.
 //! The type is pure data; deciding whether a title goes to the relay is the route's.
 use plx_plex::plex::relay_address::RelayAddress;
-use plx_plex::plex::session::{RelayCache, RelayEngine, RelayFallback, RelayLibrary, RelayWindow};
+use plx_plex::plex::session::{RelayCache, RelayChoice, RelayChoiceEntry, RelayEngine, RelayFallback, RelayLibrary, RelayWindow};
 
 /// The relay as one resolve sees it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -35,6 +35,10 @@ pub struct RelayOn {
     pub window: RelayWindow,
     /// The libraries the profile lets the relay take; empty takes none.
     pub libraries: Vec<RelayLibrary>,
+    /// **The player menu's Relay row, remembered per show** (`relay_choices`): the seated profile's
+    /// entries on this play's server, read through the memory door's mirror at the press (empty for
+    /// an unseated boot). They outrank [`Self::libraries`] ([`Self::choice`]).
+    pub choices: Vec<RelayChoiceEntry>,
 }
 
 impl RelayEnv {
@@ -66,6 +70,15 @@ impl RelayOn {
     pub fn selects(&self, machine_id: &str, key: i64) -> bool {
         !machine_id.is_empty() && self.libraries.iter().any(|l| l.machine_id == machine_id && l.key == key)
     }
+
+    /// What the profile chose with the player menu's Relay row for the show (or movie) `rating_key`
+    /// on `machine_id`'s server; `None` when it never chose, and for an empty key.
+    pub fn choice(&self, machine_id: &str, rating_key: &str) -> Option<RelayChoice> {
+        if machine_id.is_empty() || rating_key.is_empty() {
+            return None;
+        }
+        self.choices.iter().find(|e| e.machine_id == machine_id && e.rating_key == rating_key).and_then(|e| e.relay)
+    }
 }
 
 #[cfg(test)]
@@ -79,6 +92,7 @@ mod tests {
             cache: RelayCache::File,
             window: RelayWindow::of_minutes(4).unwrap(),
             libraries: vec![RelayLibrary { machine_id: "m1".into(), key: 5 }],
+            choices: vec![RelayChoiceEntry::new("m1", "42", Some(RelayChoice::Never))],
         }
     }
 
@@ -99,5 +113,9 @@ mod tests {
         assert_eq!(got.address.unwrap().url(), "http://192.168.1.20:8787");
         assert!(got.selects("m1", 5));
         assert!(!got.selects("m1", 6) && !got.selects("m2", 5) && !got.selects("", 5));
+        assert_eq!(got.choice("m1", "42"), Some(RelayChoice::Never));
+        assert_eq!(got.choice("m2", "42"), None, "another server's show is another show");
+        assert_eq!(got.choice("m1", "43"), None);
+        assert_eq!(got.choice("m1", ""), None);
     }
 }

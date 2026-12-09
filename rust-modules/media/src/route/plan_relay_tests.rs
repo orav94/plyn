@@ -33,6 +33,8 @@ fn sub(id: i64, index: i64, lang: &str, external: bool) -> plx_data::metadata::S
 
 const MACHINE: &str = "m-relay";
 const SECTION: i64 = 7;
+/// The show the relay toggle remembers the reference title under.
+const SHOW: &str = "4242";
 const MKV: &str = "/library/parts/970001/1/file.mkv";
 const STREAM: &str = "http://192.168.1.20:8787/v1/s/5f2c9a7e41d03b68/stream.mkv";
 
@@ -70,6 +72,7 @@ fn relay_on(fallback: RelayFallback, key: i64) -> RelayEnv {
         cache: RelayCache::Window,
         window: RelayWindow::DEFAULT,
         libraries: vec![RelayLibrary { machine_id: MACHINE.into(), key }],
+        choices: Vec::new(),
     })
 }
 
@@ -386,6 +389,7 @@ mod gates {
             part: MKV,
             machine_id: MACHINE,
             section: SECTION,
+            choice_key: SHOW,
             hdr: false,
             dolby_vision: false,
             width: 1920,
