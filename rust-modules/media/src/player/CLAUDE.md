@@ -660,6 +660,13 @@ something.
   fallback), at the playhead (else the request's resume), with the viewer's pause, tracks and speed,
   and one notice a request (`route::take_relay_notice`, raised as the TV toast). Its reader gives a
   silent source up sooner (`plx_play_feed::SourceBudget::RELAYED`: 8 s, one reopen).
+  **A relayed play being replaced is not failing** (`route::relayed_play_replaced`: relayed, and a
+  play request pending, e.g. the player menu's Relay preset pick): the new request's
+  `begin_attempt` gave it a fresh `OpenRecovery`, so a refusal or a starvation of the OLD source
+  while the re-plan flies would otherwise run the new ladder to `fail_engine_for_good`. The pump's
+  `recover_failed_open` answers `OpenRecoveryRun::Flying` and holds the connecting state instead:
+  no relay notice, no fallback, no Error; the re-plan's landing decides what plays
+  (`relay_handoff_pump_tests.rs`).
   **The ladder** (the order of `OpenRecovery::decide`): (1) a pending Original trial's
   rollback, which narrows the attempt first by the facet the refusal named, because its rebase, the next
   retry and a quality change must plan from the narrowed value; (2) under Forced Direct Play, the

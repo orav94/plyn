@@ -1,6 +1,6 @@
 //! **The relay player's per-profile choices** (`docs/playback-settings.md`, "Relay"): whether the
 //! PC shader relay is a player at all, where a relay play that fails goes, how far the relay caches,
-//! and which libraries it takes. Each scalar is one per profile, like [`super::UriEngine`]; the
+//! which preset it processes the picture with, and which libraries it takes. Each scalar is one per profile, like [`super::UriEngine`]; the
 //! library selection is a list in the profile's own record ([`super::ProfilePrefs::relay_libraries`]).
 //! The relay's address describes the network, not a person, and is install-wide
 //! (`Preferences::relay_address`, parsed by [`crate::plex::relay_address`]).
@@ -404,7 +404,7 @@ mod tests {
         assert_eq!(host.libs, vec![RelayLibrary { machine_id: "m".into(), key: 5 }]);
     }
 
-    /// Each of the four scalars: absent, garbage or out of range reads as the default and is never
+    /// Each of the five scalars: absent, garbage or out of range reads as the default and is never
     /// written; a profile's own choice round-trips through its record and reaches no other profile
     /// or account; garbage inside a record reads as "not chosen".
     #[test]

@@ -961,7 +961,7 @@ fn the_relay_window_cell_packs_its_minutes_and_reads_anything_else_as_the_defaul
     }
 }
 
-/// **The relay's picks are the seated profile's own.** The four scalars through the Confirm door and
+/// **The relay's picks are the seated profile's own.** The five scalars through the Confirm door and
 /// the library selection through its own door land in the profile's record (and the mirror), never
 /// in the TV's top-level keys; another profile reads none of them; unseated, the library door
 /// refuses and the getter reads an empty selection.

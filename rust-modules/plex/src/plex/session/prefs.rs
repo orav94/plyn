@@ -677,7 +677,7 @@ setting!(InstantDpadSeekingPref: InstantDpadSeeking = instant_dpad_seeking, "ins
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
 setting!(UriEnginePref: UriEngine = uri_engine, "uri_engine", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
-// The relay player's four scalars (`relay_options`): per profile like the playback engine, each
+// The relay player's five scalars (`relay_options`): per profile like the playback engine, each
 // with its frozen top-level key as the fallback no build ever wrote.
 setting!(RelayEnginePref: RelayEngine = relay_engine, "relay_engine", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
@@ -1923,7 +1923,7 @@ where
     Ok(serde_json::from_value::<InstantDpadSeeking>(v).unwrap_or_default())
 }
 
-/// A soft scalar whose garbage reads as the type's `Default`: the relay's four scalars, whose
+/// A soft scalar whose garbage reads as the type's `Default`: the relay's five scalars, whose
 /// spellings (and, for the window, whose range) this build may not know.
 fn de_soft_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where

@@ -842,7 +842,7 @@ fn animation_speed_is_omitted_at_default_and_round_trips_every_rung() {
 }
 
 /// **The relay's keys in the shape this build writes them, through both stored forms.** The install
-/// address at the top level and one profile's four scalars plus its library selection inside its
+/// address at the top level and one profile's five scalars plus its library selection inside its
 /// `profile_prefs` record; each written value reads back as written and is written back unchanged.
 /// A build from before the relay reads the same document: `relay_address` and the four top-level
 /// fallbacks land in the canonical form's `extensions` (and back out unchanged), and the record's

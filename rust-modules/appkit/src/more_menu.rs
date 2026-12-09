@@ -45,6 +45,13 @@
 //! **Options** holds switches. Its row carries [`Row::toggle`], so it states itself as the WORD
 //! `On`/`Off` at the row's trailing edge. It is a STATE, not a destination: a chevron would promise
 //! a page behind the row and there is none.
+//! The one drill-in there is **Relay preset**, directly under the Shader relay switch and only while
+//! the play is relayed (`docs/pc-shader-relay.md`, "The forced preset"): it belongs with the switch
+//! it refines, reads "{stored} · {playing}" on the Quality row's rule ([`relay_preset_readout`]), and
+//! opens a page of Automatic and Anime4K's six modes with the stored one checked. The stored preset
+//! is handed in by the host, like the current Quality; the playing one is the session's
+//! ([`plx_media::route::relayed_play`]). The relay's rows are counted in the panel's height at
+//! open ([`root_need_h`]), so a playback without the relay asks exactly what it always asked.
 //!
 //! **Folded rows** sit between Speed and Options on a root whose HUD package places a command in no reachable
 //! state (`docs/hud-plugins.md`, R2): Previous, Next, the track menu, the two sections and the Info actions, each
