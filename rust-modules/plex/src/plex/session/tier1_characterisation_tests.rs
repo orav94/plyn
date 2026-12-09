@@ -232,6 +232,17 @@ fn db8_signout_keeps_the_relay_address_and_drops_the_profiles_relay_picks() {
     assert_eq!(stored_effective::<RelayEnginePref>(&next, &seat), RelayEngine::Off);
     assert_eq!(stored_effective::<RelayWindowPref>(&next, &seat), RelayWindow::DEFAULT);
     assert!(stored_relay_libraries(&next, &seat).is_empty());
+
+    // The next launch reads the cleared tenure and builds its session from what that read keeps
+    // (`prepare_load`), and the next save writes that session over `public.preferences`: the address
+    // must be in what the read keeps, or that save erases it (review relay-prefs-R1-1).
+    let persistence::CanonicalRead::Cleared { kept, .. } = persistence::load_helper_with(&mut transport) else {
+        panic!("a signed-out helper reads as a cleared tenure")
+    };
+    assert_eq!(kept.relay_address, "http://192.168.1.20:8787", "the cleared read keeps the address");
+    let (launched, _) = prepare_load(&ReadState::Cleared { kept }, || "tier1-new-id".into());
+    assert_eq!(launched.prefs.relay_address, "http://192.168.1.20:8787",
+        "and so does the session the launch builds, which is what any later save writes");
 }
 
 // ---- item 10: queued edits across a tenure / identity change; revoked writes ----------------
