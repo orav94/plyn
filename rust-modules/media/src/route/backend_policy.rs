@@ -27,6 +27,14 @@ impl OfferId {
     pub const FEED_REFUSAL_AUDIO: Self = Self(11);
     pub const FEED_REFUSAL_VIDEO: Self = Self(12);
     pub const FEED_REFUSAL_BOTH: Self = Self(13);
+    /// **A relayed play** (`docs/pc-shader-relay.md`): the PC shader relay's stream, read by the
+    /// Feed. It is the first player in the order Relay, Experimental, Standard, so it ranks ahead of
+    /// every other offer. It begins `Refused` and only a resolve that planned a relayed play
+    /// qualifies it ([`BackendPolicy::qualify_planned_feed`]), so with the relay off the catalog
+    /// answers exactly as it did before the relay existed. A handoff away from it is not counted as
+    /// the request's one backend crossing ([`BackendPolicy::admitted`]): the longest path is the
+    /// relay, then Experimental, then Standard.
+    pub const FEED_RELAY: Self = Self(14);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +53,10 @@ pub struct Offer {
 
 impl Offer {
     fn exact(self) -> bool { self.video == Fidelity::Exact && self.audio == Fidelity::Exact }
+    fn relayed(self) -> bool { self.backend == BackendKind::Feed && self.id == OfferId::FEED_RELAY }
     fn rank(self) -> (u8, bool, u64) {
+        // The viewer's first player: the relay precedes every other qualified offer.
+        if self.relayed() { return (0, false, 0); }
         // Auto's Feed Original may be wire-compatible rather than bit-exact, yet it is still
         // an original-source handoff and must precede a server conversion.
         let tier = if self.exact() || (self.backend == BackendKind::Feed
@@ -154,24 +165,56 @@ impl BackendPolicy {
                 Fidelity::Compatible, Fidelity::Compatible),
             (OfferId::FEED_REFUSAL_BOTH, BackendKind::Feed,
                 Fidelity::Compatible, Fidelity::Compatible),
+            // The relay copies the audio and replaces the picture.
+            (OfferId::FEED_RELAY, BackendKind::Feed, Fidelity::Compatible, Fidelity::Exact),
         ];
         Self::new(recipes.into_iter().map(|(id, backend, video, audio)| Offer {
-            id, backend, video, audio, qualification: Qualification::Unknown,
+            id, backend, video, audio,
+            // Only a planned relayed play qualifies the relay; unknown evidence for it would turn
+            // an exhausted relay-off catalog into an unqualified one.
+            qualification: if id == OfferId::FEED_RELAY { Qualification::Refused }
+                else { Qualification::Unknown },
         }).collect(), force_original)
     }
 
     /// A newer route plan replaces unspent Feed evidence without replenishing a spent recipe.
-    /// No URI evidence is touched by a Feed capability refresh or PMS decision.
+    /// No URI evidence is touched by a Feed capability refresh or PMS decision. The relay's offer
+    /// is qualified only by a plan that relays, and another plan refuses it again.
     pub fn qualify_planned_feed(&mut self, id: OfferId) {
         for offer in &mut self.offers {
             if offer.backend == BackendKind::Feed {
                 offer.qualification = if offer.id == id {
                     Qualification::Qualified
+                } else if offer.relayed() {
+                    Qualification::Refused
                 } else {
                     Qualification::Unknown
                 };
             }
         }
+    }
+
+    /// **A relayed play failed** (or its stream could not be opened). The relay is spent and
+    /// refused for the rest of this request, so the retry's resolve does not ask it again. With
+    /// `skip_experimental` (the viewer's fallback setting says "straight to Standard") every URI
+    /// offer is spent too, which is how the retry's resolve learns not to make the Experimental
+    /// offer ([`may_qualify`](Self::may_qualify)).
+    pub fn relay_failed(&mut self, skip_experimental: bool) {
+        for (offer, tried) in self.offers.iter_mut().zip(&mut self.tried) {
+            if offer.relayed() {
+                *tried = true;
+                offer.qualification = Qualification::Refused;
+            } else if skip_experimental && offer.backend == BackendKind::Uri {
+                *tried = true;
+            }
+        }
+    }
+
+    /// Whether this request's relayed play has already failed ([`relay_failed`](Self::relay_failed)):
+    /// the relay is not asked again within the request. A new request begins a new catalog.
+    pub fn relay_spent(&self) -> bool {
+        self.offers.iter().zip(&self.tried).any(|(offer, tried)|
+            offer.relayed() && *tried && offer.qualification == Qualification::Refused)
     }
 
     pub fn new(offers: Vec<Offer>, force_original: bool) -> Self {
@@ -180,7 +223,8 @@ impl BackendPolicy {
     }
 
     fn permitted(&self, offer: Offer) -> bool {
-        (!self.force_original || offer.exact())
+        // The relay is the viewer's own choice of player, not a server conversion Forced refuses.
+        (!self.force_original || offer.exact() || offer.relayed())
             && !(self.crossed && self.last_backend.is_some_and(|last| last != offer.backend))
     }
 
@@ -222,7 +266,10 @@ impl BackendPolicy {
     pub fn admitted(&mut self, backend: BackendKind, id: OfferId) -> bool {
         let Selection::Open(offer) = self.choose() else { return false };
         if (offer.backend, offer.id) != (backend, id) { return false; }
-        if self.last_backend.is_some_and(|last| last != backend) { self.crossed = true; }
+        // Leaving the relay is not the request's one crossing: Experimental may still hand off to
+        // Standard after it.
+        let from_relay = self.last_offer == Some((BackendKind::Feed, OfferId::FEED_RELAY));
+        if !from_relay && self.last_backend.is_some_and(|last| last != backend) { self.crossed = true; }
         self.last_backend = Some(backend);
         self.last_offer = Some((backend, id));
         // Duplicate recipes cannot buy retries by appearing twice in a refreshed server offer.
@@ -412,9 +459,11 @@ mod tests {
             O::URI_PMS_HLS, O::FEED_APP_AUDIO, O::FEED_PMS_REMUX, O::FEED_PMS_ENCODE, O::FEED_PMS_HLS,
             O::FEED_ORIGINAL_TRIAL_REMUX, O::FEED_REFUSAL_AUDIO, O::FEED_REFUSAL_VIDEO,
             O::FEED_REFUSAL_BOTH];
+        // The relay (refused unless a relayed plan qualifies it) ranks ahead of all of them.
+        let with_relay = |order: &[OfferId]| [&[O::FEED_RELAY][..], order].concat();
         let mut ranked = BackendPolicy::for_request(false).offers;
         ranked.sort_by_key(|offer| offer.rank());
-        assert_eq!(ranked.iter().map(|offer| offer.id).collect::<Vec<_>>(), auto);
+        assert_eq!(ranked.iter().map(|offer| offer.id).collect::<Vec<_>>(), with_relay(&auto));
         // Forced counts Feed's original handoff and its app-decoded audio as exact, so both sit with
         // the URI original ahead of every conversion.
         let forced = [O::URI_ORIGINAL, O::FEED_ORIGINAL, O::FEED_APP_AUDIO, O::URI_PMS_REMUX,
@@ -423,7 +472,7 @@ mod tests {
             O::FEED_REFUSAL_BOTH];
         let mut ranked = BackendPolicy::for_request(true).offers;
         ranked.sort_by_key(|offer| offer.rank());
-        assert_eq!(ranked.iter().map(|offer| offer.id).collect::<Vec<_>>(), forced);
+        assert_eq!(ranked.iter().map(|offer| offer.id).collect::<Vec<_>>(), with_relay(&forced));
 
         // The same order through `choose`, one pair at a time: with both qualified the earlier one
         // opens, whichever driver owns it. (Forced permits only the exact recipes.)
@@ -526,5 +575,108 @@ mod tests {
         assert!(crossed.admitted(BackendKind::Uri, OfferId::URI_ORIGINAL));
         assert!(!crossed.has_remaining_backend(BackendKind::Feed),
             "a Feed→URI handoff cannot buy a reverse handoff");
+    }
+
+    /// The relay's request: the resolve planned a relayed play, and Experimental (the URI original)
+    /// qualifies whenever the viewer has it on and the policy still lets the resolve offer it.
+    fn relayed_request(force: bool) -> BackendPolicy {
+        let mut policy = BackendPolicy::for_request(force);
+        policy.qualify_planned_feed(OfferId::FEED_RELAY);
+        let Selection::Open(relay) = policy.choose() else { panic!("the planned relay opens") };
+        assert_eq!((relay.backend, relay.id), (BackendKind::Feed, OfferId::FEED_RELAY));
+        assert!(policy.admitted(BackendKind::Feed, OfferId::FEED_RELAY));
+        policy
+    }
+
+    /// The retry's resolve: it offers Experimental only when the policy lets it, as
+    /// `request_play_with_queue` fills `env.uri_offers`, and plans the Feed original.
+    fn retry_resolve(policy: &mut BackendPolicy, experimental_on: bool) {
+        assert!(policy.relay_spent(), "the retry's resolve does not ask the relay again");
+        if experimental_on && policy.may_qualify(BackendKind::Uri, OfferId::URI_ORIGINAL) {
+            policy.qualify(BackendKind::Uri, OfferId::URI_ORIGINAL, Qualification::Qualified);
+        }
+        policy.qualify_planned_feed(OfferId::FEED_ORIGINAL);
+    }
+
+    fn open(policy: &BackendPolicy) -> (BackendKind, OfferId) {
+        let Selection::Open(offer) = policy.choose() else { panic!("an offer is open: {:?}", policy.choose()) };
+        (offer.backend, offer.id)
+    }
+
+    #[test]
+    fn relay_off_leaves_every_choice_as_it_was() {
+        let policy = BackendPolicy::for_request(false);
+        let relay = policy.offer(BackendKind::Feed, OfferId::FEED_RELAY).expect("listed");
+        assert_eq!(relay.qualification, Qualification::Refused, "only a relayed plan qualifies it");
+        assert!(!policy.may_qualify(BackendKind::Feed, OfferId::FEED_RELAY));
+        assert!(!policy.relay_spent(), "nothing failed: a relay that is off was never asked");
+        // An ordinary plan keeps it refused, so an exhausted catalog still reads Exhausted.
+        let mut spent = BackendPolicy::for_request(true);
+        spent.qualify_planned_feed(OfferId::FEED_ORIGINAL);
+        assert!(spent.admitted(BackendKind::Feed, OfferId::FEED_ORIGINAL));
+        spent.qualify(BackendKind::Uri, OfferId::URI_ORIGINAL, Qualification::Refused);
+        spent.qualify_planned_feed(OfferId::FEED_APP_AUDIO);
+        assert!(spent.admitted(BackendKind::Feed, OfferId::FEED_APP_AUDIO));
+        assert_eq!(spent.choose(), Selection::Exhausted);
+    }
+
+    #[test]
+    fn a_failed_relay_goes_to_experimental_then_standard_with_the_next_player_setting() {
+        let mut policy = relayed_request(false);
+        policy.relay_failed(false);
+        retry_resolve(&mut policy, true);
+        assert_eq!(open(&policy), (BackendKind::Uri, OfferId::URI_ORIGINAL), "Experimental is next");
+        assert!(policy.admitted(BackendKind::Uri, OfferId::URI_ORIGINAL));
+        // Experimental fails too: its handoff to Standard is still open, the one crossing unspent.
+        policy.qualify(BackendKind::Uri, OfferId::URI_ORIGINAL, Qualification::Refused);
+        assert!(policy.has_remaining_backend(BackendKind::Feed));
+        policy.qualify_planned_feed(OfferId::FEED_ORIGINAL);
+        assert_eq!(open(&policy), (BackendKind::Feed, OfferId::FEED_ORIGINAL), "Standard is last");
+        assert!(policy.admitted(BackendKind::Feed, OfferId::FEED_ORIGINAL));
+        // That was the second handoff: nothing crosses back, and the relay is never asked again.
+        policy.qualify(BackendKind::Uri, OfferId::URI_PMS_REMUX, Qualification::Qualified);
+        assert!(!matches!(policy.choose(), Selection::Open(o) if o.backend == BackendKind::Uri),
+            "no third crossing");
+        assert!(policy.relay_spent());
+        policy.qualify_planned_feed(OfferId::FEED_RELAY);
+        assert!(!policy.may_qualify(BackendKind::Feed, OfferId::FEED_RELAY), "spent for the request");
+    }
+
+    #[test]
+    fn the_standard_setting_skips_experimental_after_a_relay_failure() {
+        let mut policy = relayed_request(false);
+        policy.relay_failed(true);
+        assert!(!policy.may_qualify(BackendKind::Uri, OfferId::URI_ORIGINAL),
+            "the retry's resolve makes no Experimental offer");
+        retry_resolve(&mut policy, true);
+        assert_eq!(open(&policy), (BackendKind::Feed, OfferId::FEED_ORIGINAL));
+        assert!(policy.admitted(BackendKind::Feed, OfferId::FEED_ORIGINAL));
+    }
+
+    #[test]
+    fn with_experimental_off_a_failed_relay_goes_to_standard_under_either_setting() {
+        for skip in [false, true] {
+            let mut policy = relayed_request(false);
+            policy.relay_failed(skip);
+            retry_resolve(&mut policy, false);
+            assert_eq!(open(&policy), (BackendKind::Feed, OfferId::FEED_ORIGINAL), "skip={skip}");
+            assert!(policy.admitted(BackendKind::Feed, OfferId::FEED_ORIGINAL));
+            // Standard's own recovery keeps its Feed recipes: the relay spent no crossing.
+            policy.qualify_planned_feed(OfferId::FEED_APP_AUDIO);
+            assert_eq!(open(&policy), (BackendKind::Feed, OfferId::FEED_APP_AUDIO), "skip={skip}");
+        }
+    }
+
+    #[test]
+    fn the_relay_ranks_first_and_forced_direct_play_admits_it() {
+        let mut policy = BackendPolicy::for_request(true);
+        policy.qualify(BackendKind::Uri, OfferId::URI_ORIGINAL, Qualification::Qualified);
+        policy.qualify_planned_feed(OfferId::FEED_RELAY);
+        assert_eq!(open(&policy), (BackendKind::Feed, OfferId::FEED_RELAY),
+            "the relay precedes even a qualified exact Experimental offer");
+        assert!(policy.admitted(BackendKind::Feed, OfferId::FEED_RELAY));
+        assert!(!policy.relay_spent(), "a relayed play that is playing is not spent");
+        policy.relay_failed(false);
+        assert_eq!(open(&policy), (BackendKind::Uri, OfferId::URI_ORIGINAL));
     }
 }
