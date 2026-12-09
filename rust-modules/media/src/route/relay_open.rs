@@ -198,6 +198,41 @@ pub trait RelayOpener: Send + Sync + std::panic::RefUnwindSafe {
     fn open(&self, request: &RelayOpenRequest) -> RelayAnswer;
 }
 
+/// **The production open**: one plain-HTTP `GET /v1/open` through the control plane's one door
+/// ([`plx_plex::http`]), so the credential gate sees it like every other request; it carries no
+/// token, so the gate lets it through. 700 ms to connect and 3000 ms in all (the contract's budget),
+/// a small body, and [`parse_open_answer`] for the rest. Runs on the resolve worker.
+pub struct RelayHttp;
+
+/// The contract's budget for one open.
+const RELAY_OPEN_CONNECT: std::time::Duration = std::time::Duration::from_millis(700);
+const RELAY_OPEN_TOTAL: std::time::Duration = std::time::Duration::from_millis(3000);
+
+impl RelayOpener for RelayHttp {
+    fn open(&self, request: &RelayOpenRequest) -> RelayAnswer {
+        let url = request.url();
+        let (origin, path) = plx_net::net::origin::split(&url);
+        let deadline = std::time::Instant::now() + RELAY_OPEN_TOTAL;
+        match plx_plex::http::request_until_outcome_connect(
+            &origin,
+            path,
+            plx_plex::http::Method::Get,
+            &[plx_plex::http::ACCEPT_JSON],
+            RELAY_OPEN_CONNECT,
+            deadline,
+        ) {
+            plx_plex::http::RequestOutcome::Response(reply) => parse_open_answer(
+                &request.base_url,
+                u16::try_from(reply.status).ok(),
+                &reply.body,
+            ),
+            plx_plex::http::RequestOutcome::Deadline | plx_plex::http::RequestOutcome::Transport(_) => {
+                parse_open_answer(&request.base_url, None, &[])
+            }
+        }
+    }
+}
+
 /// The port the route holds, installed on the session by the composition and copied into each
 /// resolve's environment.
 #[derive(Clone)]
@@ -399,4 +434,68 @@ mod tests {
         );
         assert!(RelayRefusal { reason: RelayReason::Unreachable }.notice());
     }
+
+    /// A one-shot loopback relay: answers the first request with `status` and `body`, and hands back
+    /// the request line it read.
+    fn one_shot(status: &'static str, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let handle = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && socket.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).unwrap();
+            String::from_utf8_lossy(&head).lines().next().unwrap_or("").to_owned()
+        });
+        (base, handle)
+    }
+
+    /// The production open sends the contract's request through the plaintext door, with no
+    /// token, and reads an accepted answer into an absolute stream URL.
+    #[test]
+    fn the_http_open_reads_an_accepted_answer() {
+        let (base, server) = one_shot(
+            "200 OK",
+            r#"{"v":1,"ok":true,"session":"5f2c","stream":"/v1/s/5f2c/stream.mkv","video":{"codec":"hevc","width":3840,"height":2160},"preset":"A+A"}"#,
+        );
+        let answer = RelayHttp.open(&RelayOpenRequest { base_url: base.clone(), ..request() });
+        let line = server.join().unwrap();
+        assert!(line.starts_with("GET /v1/open?server=abc123&part=%2Flibrary%2Fparts%2F"), "{line}");
+        assert!(!line.to_ascii_lowercase().contains("token"), "{line}");
+        match answer {
+            RelayAnswer::Accepted(accepted) => {
+                assert_eq!(accepted.url, format!("{base}/v1/s/5f2c/stream.mkv"));
+                assert_eq!((accepted.width, accepted.height, accepted.preset.as_str()), (3840, 2160, "A+A"));
+            }
+            other => panic!("expected an accepted open, got {other:?}"),
+        }
+    }
+
+    /// A decline is read with its reason; a non-200 status and a refused connection are unreachable.
+    #[test]
+    fn the_http_open_reads_a_decline_a_bad_status_and_no_answer() {
+        let (base, server) = one_shot("200 OK", r#"{"v":1,"ok":false,"reason":"busy","detail":"x"}"#);
+        let answer = RelayHttp.open(&RelayOpenRequest { base_url: base, ..request() });
+        server.join().unwrap();
+        assert_eq!(answer, RelayAnswer::Refused(RelayReason::of_wire("busy")));
+
+        let (base, server) = one_shot("403 Forbidden", "{}");
+        let answer = RelayHttp.open(&RelayOpenRequest { base_url: base, ..request() });
+        server.join().unwrap();
+        assert_eq!(answer, RelayAnswer::Refused(RelayReason::Unreachable));
+
+        let started = std::time::Instant::now();
+        let answer = RelayHttp.open(&RelayOpenRequest { base_url: "http://127.0.0.1:1".into(), ..request() });
+        assert_eq!(answer, RelayAnswer::Refused(RelayReason::Unreachable));
+        assert!(started.elapsed() < RELAY_OPEN_TOTAL, "a refused connection answers at once");
+    }
+
 }

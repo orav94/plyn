@@ -26,7 +26,7 @@ mod prefs;
 mod relay_env;
 pub use relay_env::{RelayEnv, RelayOn};
 mod relay_open;
-pub use relay_open::{
+pub use relay_open::{RelayHttp, 
     parse_open_answer, RelayAccepted, RelayAnswer, RelayNotOffered, RelayOpenRequest, RelayOpener, RelayOutcome, RelayPort,
     RelayReason, RelayRefusal, RelayedPlay,
 };
