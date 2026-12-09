@@ -2224,38 +2224,46 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 subtitle_sid: source_sub_stream.map_or(0, |sub| sub.id),
                 audio_contract: env.audio_enhancements };
             plan.source_selection = Some(source_selection);
+            // Standard's own verdicts on this original, read by both offers below: the relay's
+            // qualification and the Experimental engine's. The track the URI source would play is the
+            // intended one, with no sibling stand-in, and only the set's own decoder reaches it
+            // ([`uri_original_audio_plays`]).
+            let standard_audio_plays = source_audio.as_ref().is_some_and(|(position, codec, _)| {
+                match usize::try_from(*position).ok().and_then(|i| tracks.get(i)) {
+                    Some(track) => uri_original_audio_plays(&env.caps, env.direct_play_mode,
+                        &track.codec, track.channels, track.sampling_rate),
+                    // No track list: the Media-level codec stands in, as the direct-play decision
+                    // reads it, and no codec at all is a file with no audio.
+                    None => codec.is_empty() || uri_original_audio_plays(&env.caps,
+                        env.direct_play_mode, codec, 0, 0),
+                }
+            });
+            let original_ceiling_kbps = plan.playing.as_ref()
+                .map(|p| ceiling_kbps(p.video_kbps, p.bitrate))
+                .filter(|&kbps| kbps > 0)
+                .unwrap_or(src_kbps);
+            let (original_width, original_height) = plan.playing.as_ref().map_or((0, 0), |p| (p.width, p.height));
+            let quality_allows_original = quality_policy(playback_quality, true, original_ceiling_kbps,
+                original_width, original_height).direct_play
+                && env.direct_play_mode != DirectPlayMode::Disabled;
+            let link_allows_original = client.link() != Some(plx_plex::plex::probe::Location::Relay);
             // **The relay comes first** (Relay, Experimental, Standard: `plan_relay`). With it off
             // nothing below is computed and nothing changes.
             let relay = if env.relay.is_on() {
                 let playing = plan.playing.as_ref();
-                let (width, height) = playing.map_or((0, 0), |p| (p.width, p.height));
                 let dovi = playing.map_or(plx_data::metadata::Dovi::NONE, |item| item.dovi);
-                let ceiling_source_kbps = playing
-                    .map(|p| ceiling_kbps(p.video_kbps, p.bitrate))
-                    .filter(|&kbps| kbps > 0)
-                    .unwrap_or(src_kbps);
-                // The same audio verdict the Experimental offer hands its qualifier as Standard's.
-                let audio_plays = source_audio.as_ref().is_some_and(|(position, codec, _)| {
-                    match usize::try_from(*position).ok().and_then(|i| tracks.get(i)) {
-                        Some(track) => uri_original_audio_plays(&env.caps, env.direct_play_mode,
-                            &track.codec, track.channels, track.sampling_rate),
-                        None => codec.is_empty() || uri_original_audio_plays(&env.caps,
-                            env.direct_play_mode, codec, 0, 0),
-                    }
-                });
                 let facts = relay::RelayFacts {
                     part,
                     machine_id: if env.machine_id.is_empty() { client.machine_id() } else { &env.machine_id },
                     section: playing.map_or(0, |p| p.library_section_id),
                     hdr: playing.is_some_and(|p| p.hdr),
                     dolby_vision: dovi.present,
-                    width,
-                    height,
-                    audio_plays,
+                    width: original_width,
+                    height: original_height,
+                    audio_plays: standard_audio_plays,
                     container_plays: streamable,
-                    quality_allows_original: quality_policy(playback_quality, true, ceiling_source_kbps, width, height).direct_play
-                        && env.direct_play_mode != DirectPlayMode::Disabled,
-                    link_allows_original: client.link() != Some(plx_plex::plex::probe::Location::Relay),
+                    quality_allows_original,
+                    link_allows_original,
                     subtitle_burn: env.sub_sid > 0,
                     session: &session,
                     client_id: client.client_identifier(),
@@ -2297,18 +2305,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 let dv_decision = frozen_dv_decision(env.dolby_vision_mode, env.dv_capability, dovi, vcodec);
                 let source_decodable = video_direct_plays(vcodec, width, height,
                     dv_decision.presentation, &env.caps);
-                // The track the URI source would play is the intended one, with no sibling stand-in, and
-                // only the set's own decoder reaches it ([`uri_original_audio_plays`]).
-                let audio_plays = source_audio.as_ref().is_some_and(|(position, codec, _)| {
-                    match usize::try_from(*position).ok().and_then(|i| tracks.get(i)) {
-                        Some(track) => uri_original_audio_plays(&env.caps, env.direct_play_mode,
-                            &track.codec, track.channels, track.sampling_rate),
-                        // No track list: the Media-level codec stands in, as the direct-play decision
-                        // reads it, and no codec at all is a file with no audio.
-                        None => codec.is_empty() || uri_original_audio_plays(&env.caps,
-                            env.direct_play_mode, codec, 0, 0),
-                    }
-                });
+                let audio_plays = standard_audio_plays;
                 let audio_codec = source_audio
                     .as_ref()
                     .map_or_else(|| acodec.to_owned(), |(_, codec, _)| codec.clone());
@@ -2353,9 +2350,8 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                         .filter(|(w, h)| *w > 0 && *h > 0),
                     requested_rate_permille: env.requested_rate_permille,
                     resume_ns: env.resume_ns,
-                    quality_allows_original: quality_policy(quality, true, ceiling_source_kbps, width, height).direct_play
-                        && env.direct_play_mode != DirectPlayMode::Disabled,
-                    link_allows_original: client.link() != Some(plx_plex::plex::probe::Location::Relay),
+                    quality_allows_original,
+                    link_allows_original,
                     auto_allows_original: quality != Quality::Auto
                         || client.link() == Some(plx_plex::plex::probe::Location::Local),
                     requires_subtitle_burn: env.sub_sid > 0,
