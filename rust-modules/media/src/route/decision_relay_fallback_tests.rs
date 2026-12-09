@@ -172,3 +172,83 @@ fn the_prospect_of_a_next_player() {
     ps.backend_policy = Some(super::super::backend_policy::BackendPolicy::new(Vec::new(), false));
     assert!(!ps.can_retry_relay_after_release(attempt, UriFailurePhase::Startup, None), "no player left");
 }
+
+/// A relayed play of `fallback`, admitted (its route start settled) and then released, with a
+/// request a retry repeats, the viewer's subtitle pick and speed: the session the pump hands
+/// [`retry_failed_uri_after_release`] when the relay fails.
+fn admitted_relayed_play(fallback: RelayFallback) -> (PlaybackSession, RouteStartAttempt, plx_base::testlock::Serial) {
+    let mut ps = PlaybackSession::IDLE;
+    let g = fresh_registry(&mut ps);
+    ps.relay_request.capture(Some(fallback));
+    let _ = super::apply_plan(&mut ps, &mut plx_data::stores::metadata::MetadataStore::default(),
+        Plan { sub_sid: 7, ..relayed_plan() }, "rk-ep", CandidatePurpose::NewCandidate);
+    ps.request = Some(PlaybackRequest {
+        sid: unregistered_sid(), rk: "rk-ep".into(), part: "/library/parts/1/1/file.mkv".into(),
+        vcodec: "h264".into(), acodec: "aac".into(), title: "Episode".into(), ctx: String::new(),
+        preview: false, live: None, version: None, show_rk: String::new(), adopted_play_queue: None,
+    });
+    let attempt = settle_pending_native_start(&mut ps, RouteStartResult::Started);
+    // The adapter admits the offer its Engine accepted.
+    assert!(ps.backend_offer_admitted(BackendKind::Feed, OfferId::FEED_RELAY));
+    ps.requested_rate_permille = 1500;
+    // The pump released the relayed Engine (`player::stop_for_replacement`) before it asks.
+    begin_engine_teardown(false);
+    finish_engine_teardown();
+    (ps, attempt, g)
+}
+
+/// **A relayed play that fails mid-play goes on to the next player where it was** (the brief's
+/// item 1): the retry re-resolves the same request as its recovery at the playhead the pump knew,
+/// with the viewer's pause goal, subtitle pick and speed kept; the relay is spent for that resolve
+/// (`env.relay_refused`), with "Next" Experimental is offered first, and one Failed notice is owed.
+#[test]
+fn a_relayed_play_failing_mid_play_retries_at_the_playhead_with_the_viewers_state() {
+    let (mut ps, attempt, _g) = admitted_relayed_play(RelayFallback::Next);
+    assert_eq!(cur_sub_sid(&ps), 7, "premise: the viewer's subtitle pick");
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    assert!(retry_failed_uri_after_release(&mut ps, &mut meta, attempt, OfferId::FEED_RELAY,
+        UriFailurePhase::Runtime, Some(42_000_000_000), true), "the relay's failure is retried");
+    assert_eq!(ps.requested_resume_ns, 42_000_000_000, "at the playhead, not at zero");
+    assert_eq!(ps.reconfigure_pause_goal(), Some(true), "a paused viewer stays paused");
+    assert_eq!(ps.requested_rate_permille, 1500, "the same item keeps its speed");
+    assert_eq!(ps.carried_selection.map(|pick| pick.sub_sid), Some(7),
+        "the subtitle pick rides the retry into its resolve");
+    let policy = ps.backend_policy.as_ref().expect("the request's catalog");
+    assert!(policy.relay_spent(), "the retry's resolve does not ask the relay (env.relay_refused)");
+    assert!(policy.may_qualify(BackendKind::Uri, OfferId::URI_ORIGINAL), "Experimental is next");
+    assert_eq!(take_relay_notice(&mut ps), Some(RelayNotice::Failed));
+    assert!(wait_resolve_workers_for_test(std::time::Duration::from_secs(15)));
+    reset_player_control_for_test(idle_session_for_test());
+}
+
+/// The same failure with the "Standard" fallback, before the first picture: the retry resumes at
+/// the request's own resume and offers no Experimental (URI) player at all.
+#[test]
+fn a_relayed_start_failing_under_standard_retries_without_experimental() {
+    let (mut ps, attempt, _g) = admitted_relayed_play(RelayFallback::Standard);
+    ps.requested_resume_ns = 9_000_000_000;
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    assert!(retry_failed_uri_after_release(&mut ps, &mut meta, attempt, OfferId::FEED_RELAY,
+        UriFailurePhase::Startup, None, false));
+    assert_eq!(ps.requested_resume_ns, 9_000_000_000, "at the request's resume");
+    assert_eq!(ps.reconfigure_pause_goal(), Some(false));
+    let policy = ps.backend_policy.as_ref().expect("the request's catalog");
+    assert!(policy.relay_spent());
+    assert!(!policy.has_remaining_backend(BackendKind::Uri), "no Experimental under Standard");
+    assert!(policy.may_qualify(BackendKind::Feed, OfferId::FEED_ORIGINAL), "Standard plays");
+    assert_eq!(take_relay_notice(&mut ps), Some(RelayNotice::Failed));
+    assert!(wait_resolve_workers_for_test(std::time::Duration::from_secs(15)));
+    reset_player_control_for_test(idle_session_for_test());
+}
+
+/// A failure the retry cannot carry (an unknown runtime playhead) retries nothing and spends
+/// nothing: the relay stays unspent and no notice is owed.
+#[test]
+fn a_relayed_failure_at_an_unknown_playhead_retries_nothing() {
+    let (mut ps, attempt, _g) = admitted_relayed_play(RelayFallback::Next);
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    assert!(!retry_failed_uri_after_release(&mut ps, &mut meta, attempt, OfferId::FEED_RELAY,
+        UriFailurePhase::Runtime, None, false));
+    assert!(!ps.backend_policy.as_ref().expect("catalog").relay_spent());
+    assert_eq!(take_relay_notice(&mut ps), None);
+}
