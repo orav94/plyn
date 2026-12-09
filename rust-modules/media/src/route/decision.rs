@@ -14820,7 +14820,8 @@ pub fn subtitle_presenter(ps: &PlaybackSession) -> SubtitlePresenter {
 /// input of the Timing range (`player::offset_range_for`). A sidecar the app draws is a sidecar on
 /// any route; an embedded track is the side reader's over a remux, the Feed demuxer's on a direct
 /// play (priced at the source's measured rate, the video stream's where the server said, else the
-/// whole Part's), and nobody's on a URI playback, whose native player hands each cue over only as
+/// whole Part's; a relayed play at the relay's rate, [`super::RELAYED_VIDEO_KBPS`], because the
+/// bytes it queues are the relay's video), and nobody's on a URI playback, whose native player hands each cue over only as
 /// it is due (`player::uri_captions`). An attempt whose backend is not known yet (a landing, before
 /// it begins) is priced as the Feed: the frame tick (`player::hold_subtitle_offset_to_range`)
 /// narrows it once a URI attempt begins. Everything else (no subtitle, the server's burn) reads
@@ -14840,7 +14841,16 @@ pub fn subtitle_source(ps: &PlaybackSession) -> crate::player::SubtitleSource {
             if ps.attempt_view().backend() == Some(crate::player::attempt_view::Backend::Uri) {
                 SubtitleSource::Unread
             } else {
-                let video_kbps = if ps.cur_src.0 > 0 { ps.cur_src.0 } else { ps.cur_transport_kbps };
+                // A relayed play's queues fill with the relay's video, not the source's: the
+                // session keeps the SOURCE's measure (a Quality pick judges that), so the range
+                // is priced at the relay's own rate instead.
+                let video_kbps = if is_relayed(ps) {
+                    super::RELAYED_VIDEO_KBPS
+                } else if ps.cur_src.0 > 0 {
+                    ps.cur_src.0
+                } else {
+                    ps.cur_transport_kbps
+                };
                 SubtitleSource::Demuxer { video_kbps }
             }
         }

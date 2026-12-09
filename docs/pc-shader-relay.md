@@ -103,6 +103,10 @@ The outcome is recorded on the plan (`Plan::relay`), with whether the contract s
 - **Quality "Auto"** does not watch a relayed play (`auto_original_watched` is false): a starved
   relayed stream is held as an Original is under Quality "Original", never handed to HLS.
 - **The stats overlay's Route row** reads `Relayed · <preset> · <height>p`.
+- **The subtitle Timing range** of an embedded track is priced at the relay's video rate
+  (`RELAYED_VIDEO_KBPS`, 20 Mbit/s), not the source's: the demuxer's queues hold the relay's
+  video, so a low-bitrate source would otherwise promise an advance that was never read
+  (`route::subtitle_source`). A sidecar keeps its whole-file range.
 
 Where the rest of the player reads "is this an Original" (`is_transcoding` is false for a relayed
 play), it reads the relayed play as the direct play it is: track menus and in-place track switches,

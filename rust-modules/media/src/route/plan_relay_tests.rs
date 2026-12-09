@@ -472,3 +472,144 @@ mod gates {
         }
     }
 }
+
+/// **Cross-lane (the wave-1 integration): what the Relay player page writes is what `/v1/open` is
+/// sent.** Each control's write goes through the door the page uses (`confirm` for the four
+/// pickers, `set_relay_address` for the address, `confirm_relay_libraries` for the selection), the
+/// resolve's snapshot is the unmodified one (`ResolveEnv::snapshot` reads the live cells, the
+/// session cache and the seat's mirror), and the relay behind the port records the request. No
+/// single lane could hold this: the doors are `relay-prefs`', the page is `relay-settings`', and the
+/// snapshot and the open are `relay-route`'s.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn each_relay_setting_written_through_its_door_reaches_the_open() {
+    use crate::route::{confirm, confirm_relay_libraries, seed_profile_prefs_for_test};
+    use plx_plex::plex::session::prefs::{RelayCachePref, RelayEnginePref, RelayFallbackPref, RelayWindowPref};
+    use plx_plex::plex::session::{self, RelayEngine};
+    const TOKEN: &str = "acct-relay-open";
+
+    /// Puts the four live cells back however the test ends, while the temporary session still
+    /// takes the writes.
+    struct Defaults;
+    impl Drop for Defaults {
+        fn drop(&mut self) {
+            confirm::<RelayEnginePref>(RelayEngine::Off);
+            confirm::<RelayFallbackPref>(RelayFallback::Next);
+            confirm::<RelayCachePref>(RelayCache::Window);
+            confirm::<RelayWindowPref>(RelayWindow::DEFAULT);
+        }
+    }
+
+    fn opened(ps: &mut PlaybackSession) -> (Plan, Vec<String>) {
+        let (port, opener) = relay(accepted());
+        let r = resolve(ps, hd_item, |env| env.relay_port = Some(port));
+        let urls = opener.asked.lock().unwrap().iter().map(RelayOpenRequest::url).collect();
+        (r.plan, urls)
+    }
+
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let stored = session::TempSession::new("relay-open-settings");
+    stored.seated("u1", TOKEN);
+    let mut record = session::Session { account_token: TOKEN.into(), ..Default::default() };
+    record.client_id = "cid-test".into();
+    session::save(&record);
+    seed_profile_prefs_for_test(&session::peek());
+    let _defaults = Defaults;
+    let selection = || vec![RelayLibrary { machine_id: MACHINE.into(), key: SECTION }];
+
+    // The defaults: Relay player Off. Nothing is sent and the plan carries no relay outcome.
+    let (plan, urls) = opened(&mut ps);
+    assert!(urls.is_empty(), "Off contacts no relay: {urls:?}");
+    assert_eq!(plan.relay, None);
+
+    // On alone, then with an address, relays nothing: no library is selected.
+    assert!(confirm::<RelayEnginePref>(RelayEngine::On));
+    assert!(opened(&mut ps).1.is_empty(), "On without an address or a library sends nothing");
+    assert!(session::set_relay_address("192.168.1.20"));
+    assert!(opened(&mut ps).1.is_empty(), "On with an address and no library sends nothing");
+
+    // The library selected: one open, at the address with the default port, with the default cache.
+    assert!(confirm_relay_libraries(selection()));
+    let (plan, urls) = opened(&mut ps);
+    assert_eq!(urls.len(), 1, "{urls:?}");
+    assert!(urls[0].starts_with("http://192.168.1.20:8787/v1/open?server=m-relay&part="), "{}", urls[0]);
+    assert!(urls[0].contains("&cache=window&ahead_s=600"), "{}", urls[0]);
+    assert_eq!(plan.url, STREAM, "and the accepted open is the play");
+
+    // Window length.
+    assert!(confirm::<RelayWindowPref>(RelayWindow::of_minutes(4).unwrap()));
+    let urls = opened(&mut ps).1;
+    assert!(urls[0].contains("&cache=window&ahead_s=240"), "{}", urls[0]);
+
+    // Cache.
+    assert!(confirm::<RelayCachePref>(RelayCache::File));
+    let urls = opened(&mut ps).1;
+    assert!(urls[0].contains("&cache=file&"), "{}", urls[0]);
+
+    // Address, with its own port.
+    assert!(session::set_relay_address("192.168.1.21:9000"));
+    let with_next = opened(&mut ps).1;
+    assert!(with_next[0].starts_with("http://192.168.1.21:9000/v1/open?"), "{}", with_next[0]);
+
+    // If the relay is unavailable: the choice is the app's own and is not sent.
+    assert!(confirm::<RelayFallbackPref>(RelayFallback::Standard));
+    let with_standard = opened(&mut ps).1;
+    let stable = |url: &str| url.split("&psid=").next().unwrap_or_default().to_string();
+    assert_eq!(stable(&with_standard[0]), stable(&with_next[0]), "the fallback changes nothing that is sent");
+
+    // The library taken out again, then the switch turned Off: nothing is sent either time.
+    assert!(confirm_relay_libraries(Vec::new()));
+    assert!(opened(&mut ps).1.is_empty(), "no library selected sends nothing");
+    assert!(confirm_relay_libraries(selection()));
+    assert_eq!(opened(&mut ps).1.len(), 1);
+    assert!(confirm::<RelayEnginePref>(RelayEngine::Off));
+    let (plan, urls) = opened(&mut ps);
+    assert!(urls.is_empty(), "Off again contacts no relay: {urls:?}");
+    assert_eq!(plan.relay, None);
+}
+
+/// **Cross-lane (the relay x track memory): a relayed plan reads the show's remembered tracks as a
+/// direct play does.** The control is the same episode with no record: the file's default audio and
+/// the subtitle today's rules pick. With the profile's record (Japanese audio, subtitles Off) both
+/// the direct and the relayed plan land on the remembered pair, with the same write-back.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_relayed_plan_applies_the_shows_remembered_tracks_like_a_direct_play() {
+    use plx_plex::plex::session::prefs::{AudioMemo, SubtitleMemo, TrackMemoryEntry};
+    const SHOW: &str = "4242";
+    fn episode(sid: ServerId) -> plx_data::metadata::PlayingItem {
+        plx_data::metadata::PlayingItem { kind: "episode".into(), show_rk: SHOW.into(), ..hd_item(sid) }
+    }
+    let remembered = || vec![TrackMemoryEntry::new(
+        MACHINE,
+        SHOW,
+        Some(AudioMemo { lang: "jpn".into(), codec: "ac3".into(), channels: 2, ..Default::default() }),
+        Some(SubtitleMemo::Off),
+    )];
+    let picks = |plan: &Plan| (plan.audio.as_ref().map(|a| a.sid), plan.feed_audio_ordinal, plan.sub_sid,
+        plan.sub_render_ordinal, plan.write_back.is_some());
+    let play = |memory: Vec<TrackMemoryEntry>, relayed: bool| {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let (port, opener) = relay(accepted());
+        let r = resolve(&mut ps, episode, |env| {
+            env.memory = memory;
+            env.fresh_play = true;
+            if relayed {
+                env.relay = relay_on(RelayFallback::Next, SECTION);
+                env.relay_port = Some(port);
+            }
+        });
+        assert_eq!(opener.asked.lock().unwrap().len(), usize::from(relayed));
+        assert_eq!(r.plan.url == STREAM, relayed, "{}", r.plan.url);
+        picks(&r.plan)
+    };
+    let control = play(Vec::new(), false);
+    let direct = play(remembered(), false);
+    let relayed = play(remembered(), true);
+    assert_eq!(control.0, Some(11), "control: the file's default audio");
+    assert_eq!((direct.0, direct.2), (Some(12), 0), "the record: Japanese audio, subtitles Off");
+    assert_ne!(direct, control, "the record changed the play");
+    assert_eq!(relayed, direct, "and the relayed plan is the same play");
+}

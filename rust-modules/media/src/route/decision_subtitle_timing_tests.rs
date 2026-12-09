@@ -156,6 +156,30 @@ fn a_carried_advance_is_held_to_the_source_that_lands() {
     reset_session(&mut ps);
 }
 
+/// **Cross-lane (the relay x the Timing range): a relayed play is priced at the relay's rate.** The
+/// session of a relayed play keeps the SOURCE's measure, and a 2 Mbit/s episode leaves the relay
+/// at about ten times that, so the source's rate promised an advance the demuxer never read.
+/// A sidecar is the whole file on a relayed play as on any other.
+#[test]
+fn a_relayed_play_prices_the_range_at_the_relays_rate() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    embedded_direct_play(&mut ps, 2_000);
+    let direct = crate::player::subtitle_offset_range_ms(&ps);
+    set_relayed_for_test(&mut ps, Some(crate::route::RelayedPlay {
+        session: "s".into(), preset: "A+A".into(), width: 3840, height: 2160,
+    }));
+    assert_eq!(subtitle_source(&ps), SubtitleSource::Demuxer { video_kbps: crate::route::RELAYED_VIDEO_KBPS });
+    let relayed = crate::player::subtitle_offset_range_ms(&ps);
+    assert_eq!(relayed, offset_range_for(SubtitleSource::Demuxer { video_kbps: 20_000 }));
+    assert!(relayed.0 > direct.0 && relayed.0 < 0, "less advance than the source's rate promised, and some: {relayed:?} {direct:?}");
+    assert_eq!(relayed.1, direct.1, "the delay half is every source's");
+    ps.cur_sub_sidecar = true;
+    assert_eq!(subtitle_source(&ps), SubtitleSource::Sidecar);
+    set_relayed_for_test(&mut ps, None);
+    reset_session(&mut ps);
+}
+
 /// The delay half is unchanged for every source: 60 s, served from retained history.
 #[test]
 fn every_source_still_takes_a_sixty_second_delay() {
@@ -270,6 +294,43 @@ mod show_scope {
         land(&mut ps, &seat, "episode", 2, Some(0));
         assert_eq!(offset(), -1_500, "episode 2 starts from episode 1's correction");
         assert_eq!(remembered_subtitle_offset(seat.sid, "rk-2"), None, "inherited, not remembered");
+        reset_session(&mut ps);
+    }
+
+    /// **Cross-lane (the relay x the show's correction): a relayed episode is a direct play to
+    /// subtitle timing.** A correction tuned on a relayed episode is remembered under the episode
+    /// and its show; the next episode starts from it whether it lands relayed or direct.
+    #[test]
+    fn a_relayed_episode_leaves_and_inherits_the_shows_correction() {
+        let relayed = || crate::route::RelayOutcome::Relayed(crate::route::RelayedPlay {
+            session: "s".into(), preset: "A+A".into(), width: 3840, height: 2160,
+        });
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let seat = seat("show-timing-relayed", SubtitleTimingScope::Show);
+        let land_relayed = |ps: &mut PlaybackSession, n: i64| {
+            let rk = format!("rk-{n}");
+            reset_track_selection(ps, seat.sid, &rk, None);
+            let subs = episode_subs(n);
+            let item = PlayingItem { kind: "episode".into(), show_rk: SHOW.into(), ..PlayingItem::with_subs(subs.clone()) };
+            let track_ctx = Some(super::super::super::track_memory::TrackContext::of_landing(&item, "eng", None));
+            apply_plan(ps, Plan {
+                sid: seat.sid, url: format!("http://192.168.1.20:8787/v1/s/{rk}/stream.mkv"), transport_kbps: 3_000,
+                playing: Some(item), track_ctx, sub_sid: subs[0].id,
+                sub_render_ordinal: Some(plx_data::metadata::sub_render_ordinal(&subs, 0)),
+                relay: Some(relayed()), ..Default::default()
+            }, &rk);
+        };
+        land_relayed(&mut ps, 1);
+        assert!(is_relayed(&ps));
+        tune(&ps, -1_500);
+        assert_eq!(remembered_subtitle_offset(seat.sid, "rk-1"), Some(-1_500), "remembered like a direct play's");
+        land_relayed(&mut ps, 2);
+        assert_eq!(offset(), -1_500, "a relayed episode 2 starts from episode 1's correction");
+        assert_eq!(remembered_subtitle_offset(seat.sid, "rk-2"), None, "inherited, not remembered");
+        land(&mut ps, &seat, "episode", 3, Some(0));
+        assert!(!is_relayed(&ps));
+        assert_eq!(offset(), -1_500, "and so does a direct episode 3");
         reset_session(&mut ps);
     }
 

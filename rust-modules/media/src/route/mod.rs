@@ -28,7 +28,7 @@ mod relay_fallback;
 pub use relay_fallback::RelayNotice;
 pub use relay_env::{RelayEnv, RelayOn};
 mod relay_open;
-pub use relay_open::{RelayHttp, 
+pub use relay_open::{RelayHttp, RELAYED_VIDEO_KBPS, 
     parse_open_answer, RelayAccepted, RelayAnswer, RelayNotOffered, RelayOpenRequest, RelayOpener, RelayOutcome, RelayPort,
     RelayReason, RelayRefusal, RelayedPlay,
 };

@@ -61,6 +61,14 @@ impl RelayOpenRequest {
     }
 }
 
+/// **The video rate a relayed play is priced at where the app models how far its demuxer has read
+/// ahead** (`route::subtitle_source`, the subtitle Timing range), in kbit/s. The relay's file gives
+/// each 2 s group a 10 MB slot (the relay's fixed layout), so no group's video exceeds 40 Mbit/s,
+/// and the model doubles the rate it is given for a variable-rate peak: 20 Mbit/s, about what the
+/// relay's encoder averages, reaches exactly that bound. The source's own rate says nothing here: a
+/// 2 Mbit/s episode leaves the relay at ten times that.
+pub const RELAYED_VIDEO_KBPS: i64 = 20_000;
+
 /// The stream an accepted open serves, with the facts the plan needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayAccepted {
