@@ -453,6 +453,115 @@ mod gates {
         assert!(relay_gate(&off, &facts()).is_none(), "the relay off decides nothing");
     }
 
+    /// **The player menu's remembered choice outranks the library selection, both ways.** "Never"
+    /// declines a title from a selected library; "relay" offers one from a library that is not
+    /// selected (the owner's call, 2026-12-09); another server's or another show's choice changes
+    /// nothing; and the choice overrides no other gate.
+    #[test]
+    fn the_remembered_choice_outranks_the_library_selection_in_both_directions() {
+        use plx_plex::plex::session::{RelayChoice, RelayChoiceEntry};
+        let (port, _) = relay(accepted());
+        let with = |section: i64, choices: Vec<RelayChoiceEntry>| {
+            let mut e = env(RelayFallback::Next, Some(port.clone()));
+            e.relay = relay_on(RelayFallback::Next, section);
+            if let RelayEnv::On(on) = &mut e.relay { on.choices = choices }
+            e
+        };
+        let never = || vec![RelayChoiceEntry::new(MACHINE, SHOW, Some(RelayChoice::Never))];
+        let relay_it = || vec![RelayChoiceEntry::new(MACHINE, SHOW, Some(RelayChoice::Relay))];
+        let gate = |e: &ResolveEnv, f: RelayFacts<'_>| relay_gate(e, &f).unwrap().map(|_| ());
+        // Selected library.
+        assert_eq!(gate(&with(SECTION, Vec::new()), facts()), Ok(()));
+        assert_eq!(gate(&with(SECTION, never()), facts()), Err(RelayNotOffered::TurnedOffForShow));
+        assert_eq!(gate(&with(SECTION, relay_it()), facts()), Ok(()));
+        // A library that is not selected.
+        let other = SECTION + 1;
+        assert_eq!(gate(&with(other, Vec::new()), facts()), Err(RelayNotOffered::LibraryNotSelected));
+        assert_eq!(gate(&with(other, relay_it()), facts()), Ok(()), "a show marked relay is offered");
+        assert_eq!(gate(&with(other, never()), facts()), Err(RelayNotOffered::TurnedOffForShow));
+        // Another server's show, another show, and an entry that holds no choice are not this show.
+        for choices in [
+            vec![RelayChoiceEntry::new("m-other", SHOW, Some(RelayChoice::Never))],
+            vec![RelayChoiceEntry::new(MACHINE, "4243", Some(RelayChoice::Never))],
+            vec![RelayChoiceEntry::new(MACHINE, SHOW, None)],
+        ] {
+            assert_eq!(gate(&with(SECTION, choices.clone()), facts()), Ok(()), "{choices:?}");
+            assert_eq!(gate(&with(other, choices.clone()), facts()), Err(RelayNotOffered::LibraryNotSelected));
+        }
+        // "relay" overrides the selection and nothing else.
+        let mut hdr = facts();
+        hdr.hdr = true;
+        assert_eq!(gate(&with(other, relay_it()), hdr), Err(RelayNotOffered::Hdr));
+        let mut preview = with(other, relay_it());
+        preview.preview = true;
+        assert_eq!(gate(&preview, facts()), Err(RelayNotOffered::Preview));
+    }
+
+    /// **When a resolve offers the player menu's Relay row.** Every gate the row cannot override
+    /// takes it away; the selection, the remembered choice, a refusal earlier in this request and an
+    /// open the relay could not serve leave it; an open the relay declined by design takes it away.
+    #[test]
+    fn the_relay_row_is_offered_only_for_a_title_the_relay_could_play() {
+        use crate::route::plan::relay::relay_toggle_offer;
+        use crate::route::{RelayRefusal, RelayToggle};
+        use plx_plex::plex::session::{RelayChoice, RelayChoiceEntry};
+        let (port, _) = relay(accepted());
+        let base = env(RelayFallback::Next, Some(port));
+        let row = Some(RelayToggle { rating_key: SHOW.into() });
+        let offer = |e: &ResolveEnv, f: RelayFacts<'_>, o: Option<&RelayOutcome>| relay_toggle_offer(e, &f, o);
+        assert_eq!(offer(&base, facts(), None), row, "the reference title offers the row");
+
+        let mut off = base.clone();
+        off.relay = RelayEnv::Off;
+        assert_eq!(offer(&off, facts(), None), None, "the relay off offers nothing");
+
+        let none_for: Vec<(&str, Box<dyn Fn(&mut ResolveEnv, &mut RelayFacts<'static>)>)> = vec![
+            ("no address", Box::new(|e, _| if let RelayEnv::On(on) = &mut e.relay { on.address = None })),
+            ("no port", Box::new(|e, _| e.relay_port = None)),
+            ("no Feed", Box::new(|e, _| e.backends.feed = false)),
+            ("a preview", Box::new(|e, _| e.preview = true)),
+            ("no source", Box::new(|_, f| f.part = "")),
+            ("no key to remember", Box::new(|_, f| f.choice_key = "")),
+            ("Dolby Vision", Box::new(|_, f| f.dolby_vision = true)),
+            ("HDR", Box::new(|_, f| f.hdr = true)),
+            ("too large", Box::new(|_, f| f.width = 3840)),
+            ("audio", Box::new(|_, f| f.audio_plays = false)),
+            ("container", Box::new(|_, f| f.container_plays = false)),
+            ("Quality", Box::new(|_, f| f.quality_allows_original = false)),
+            ("link", Box::new(|_, f| f.link_allows_original = false)),
+            ("burn", Box::new(|_, f| f.subtitle_burn = true)),
+        ];
+        for (what, change) in none_for {
+            let mut e = base.clone();
+            let mut f = facts();
+            change(&mut e, &mut f);
+            assert_eq!(offer(&e, f, None), None, "{what}");
+        }
+
+        let some_for: Vec<(&str, Box<dyn Fn(&mut ResolveEnv, &mut RelayFacts<'static>)>)> = vec![
+            ("library not selected", Box::new(|_, f| f.section = SECTION + 1)),
+            ("refused earlier in this request", Box::new(|e, _| e.relay_refused = true)),
+            ("marked never", Box::new(|e, _| if let RelayEnv::On(on) = &mut e.relay {
+                on.choices = vec![RelayChoiceEntry::new(MACHINE, SHOW, Some(RelayChoice::Never))];
+            })),
+        ];
+        for (what, change) in some_for {
+            let mut e = base.clone();
+            let mut f = facts();
+            change(&mut e, &mut f);
+            assert_eq!(offer(&e, f, None), row, "{what}");
+        }
+
+        let refused = |reason| RelayOutcome::Refused(RelayRefusal { reason });
+        for reason in [RelayReason::Busy, RelayReason::Unreachable] {
+            assert_eq!(offer(&base, facts(), Some(&refused(reason.clone()))), row, "{reason:?}: the relay could not, this time");
+        }
+        for reason in [RelayReason::Hdr, RelayReason::Other("new".into())] {
+            assert_eq!(offer(&base, facts(), Some(&refused(reason.clone()))), None, "{reason:?}: declined by design");
+        }
+        assert_eq!(offer(&base, facts(), Some(&RelayOutcome::NotOffered(RelayNotOffered::LibraryNotSelected))), row);
+    }
+
     /// The fallback setting applies only to an unavailable relay, and an earlier candidate's
     /// refusal is carried over without a second open.
     #[test]
