@@ -12535,7 +12535,7 @@ fn request_play_with_queue(
             ViewerReconfigure::Relay(_) => {
                 if let Some((rating_key, on)) = relay_flip.as_ref() {
                     let choice = if *on { plx_plex::plex::session::RelayChoice::Relay } else { plx_plex::plex::session::RelayChoice::Never };
-                    if !memory::remember_relay_choice(ps.cur_sid, rating_key, choice) {
+                    if !memory::remember_relay_choice(sid, rating_key, choice) {
                         crate::player::log("relay: the Relay row's choice was not remembered (no seated profile or server id); it holds for this play only");
                     }
                 }
@@ -16664,6 +16664,10 @@ mod refused_start_tests;
 #[cfg(test)]
 #[path = "decision_relay_fallback_tests.rs"]
 mod relay_fallback_tests;
+
+#[cfg(test)]
+#[path = "decision_relay_toggle_tests.rs"]
+mod relay_toggle_tests;
 
 #[cfg(test)]
 #[path = "decision_write_back_tests.rs"]

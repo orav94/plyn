@@ -1361,6 +1361,47 @@ mod tests {
         }
     }
 
+    /// **The Relay row** (`docs/pc-shader-relay.md`, "The player menu's toggle"): absent unless the
+    /// session offers it, listed in Options after the Quality rungs and ahead of Stats for nerds,
+    /// reading On while the play is relayed and Off while it is not, under Force Direct Play too; a
+    /// change of the offer or of the route refreshes an open menu, and an unchanged one does not.
+    #[test]
+    fn the_relay_row_follows_the_offer_and_reads_the_route() {
+        plx_media::speed_audio::force_speed_decoder_for_test(true); // a host test loads no FFmpeg
+        let switch = |st: &MoreMenuState| {
+            let form = st.menu.form();
+            let at = form.index_of(&MoreRow::Act(Action::ToggleRelay));
+            let label = label(Action::ToggleRelay);
+            let state = form.table.sections.iter().flat_map(|s| s.rows.iter()).find(|r| r.label == label).map(|r| r.toggle);
+            (at.is_some(), state.flatten())
+        };
+        let mut ps = plx_media::route::PlaybackSession::default();
+        assert_eq!(plx_media::route::relay_toggle(&ps), None);
+        assert_eq!(switch(&MoreMenuState::new(&ps)), (false, None), "no offer, no row");
+
+        plx_media::route::set_relay_toggle_for_test(&mut ps, Some("4242"));
+        let mut st = MoreMenuState::new(&ps);
+        assert_eq!(switch(&st), (true, Some(false)), "offered on a play that is not relayed: Off");
+        let rows = &st.core.rows;
+        let at = |a: Action| rows.iter().position(|r| *r == a).expect("listed");
+        assert!(at(Action::ToggleRelay) < at(Action::ToggleStats), "{rows:?}");
+        assert!(rows.iter().enumerate().all(|(i, a)| !matches!(a, Action::SetQuality(_)) || i < at(Action::ToggleRelay)), "{rows:?}");
+
+        plx_media::route::set_relayed_for_test(&mut ps, Some(plx_media::route::RelayedPlay {
+            session: "s1".into(), preset: "a".into(), width: 3840, height: 2160,
+        }));
+        assert!(st.refresh_with_quality(&ps, st.core.current), "the route changed under the open menu");
+        assert_eq!(switch(&st), (true, Some(true)), "a relayed play reads On");
+        assert!(!st.refresh_with_quality(&ps, st.core.current), "nothing changed, nothing refreshes");
+
+        plx_media::route::set_relay_toggle_for_test(&mut ps, None);
+        assert!(st.refresh_with_quality(&ps, st.core.current));
+        assert_eq!(switch(&st), (false, None), "the offer withdrawn takes the row");
+
+        assert_eq!(rows_for(true, Some(false)).first(), Some(&Action::ToggleRelay), "Force Direct Play keeps the row");
+        assert!(!rows_for(true, None).contains(&Action::ToggleRelay));
+    }
+
     /// **A composition that converts nothing offers no Quality row either**: no Feed, and no URI resolver that certifies a
     /// converted output (here none at all; `plx_media`'s `a_quality_pick_no_composed_backend_can_carry_is_refused_and_leaves_the_route_alone`
     /// covers the Tizen resolver that is installed and certifies none). A rung picked there would persist a ceiling the playing
