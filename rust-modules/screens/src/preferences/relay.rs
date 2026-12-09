@@ -65,11 +65,12 @@ pub(super) fn fallback_label(fallback: RelayFallback) -> &'static str {
 fn address_text(address: &relay_address::RelayAddress) -> String {
     format!("{}:{}", address.ip(), address.port())
 }
-/// **The Relay player row's read-out on the Video & playback page**: Off, or On with the address
-/// when one is set.
+/// **The Relay player row's read-out on the Video & playback page**: Off, the address while the
+/// relay is On and has one (an address shown means On: "On · address" does not fit beside the
+/// label in every language), else On.
 pub(super) fn summary(inputs: &crate::registry::ScreenInputs) -> String {
     match (inputs.preference::<RelayEnginePref>(), inputs.relay_address()) {
-        (RelayEngine::On, Some(address)) => format!("{} \u{b7} {}", engine_label(RelayEngine::On), address_text(&address)),
+        (RelayEngine::On, Some(address)) => address_text(&address),
         (engine, _) => engine_label(engine).to_owned(),
     }
 }

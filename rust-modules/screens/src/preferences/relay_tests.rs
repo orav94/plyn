@@ -114,7 +114,7 @@ fn defaults_read_off_and_dim_every_row_below_the_switch() {
         ("If the relay is unavailable".into(), "Next player".into(), true),
     ]);
     assert_eq!(summary(&inputs(ProfilePrefs::default(), Vec::new(), "http://192.168.1.20:8787")), "Off");
-    assert_eq!(summary(&inputs(on(), Vec::new(), "http://192.168.1.20:8787")), "On \u{b7} 192.168.1.20:8787");
+    assert_eq!(summary(&inputs(on(), Vec::new(), "http://192.168.1.20:8787")), "192.168.1.20:8787");
     assert_eq!(summary(&inputs(on(), Vec::new(), "")), "On", "no address, nothing to name");
 }
 
@@ -226,4 +226,71 @@ fn a_library_switch_writes_exactly_the_toggled_selection() {
     assert_eq!(rows(&page.form)[2].1, "Films");
     let both = inputs(on(), vec![films, RelayLibrary { machine_id: MACHINE.into(), key: 2 }], "");
     assert_eq!(rows(&RelayPage::new(EntryId(0), &both, dir).form)[2].1, "2 libraries");
+}
+
+/// **Every relay row, read-out and explanation fits in every shipped language**: the page's form in
+/// each state (the longest address the parser accepts, a large library count, both window ends,
+/// each cache and fallback), the Relay player row on Video & playback with the longest summary, and
+/// every sentence beside the table at most five lines and never cut.
+#[test]
+fn every_relay_row_and_sentence_fits_in_every_language() {
+    use plx_base::fontcov::advances::ShippedMeasure as M;
+    use plx_os::i18n::{language_on_this_thread_for_test, msg, SHIPPED};
+    use plx_ui::theme;
+    const MAX_COPY_LINES: usize = 5;
+    let _serial = plx_base::testlock::serial();
+    let layout = RouteLayout::screen();
+    let frame_w = layout.sectioned_table().w;
+    let mut out = Vec::new();
+    for language in SHIPPED {
+        let _guard = language_on_this_thread_for_test(language);
+        let tag = language.tag();
+        for (engine, cache, fallback, minutes, address, count) in [
+            (RelayEngine::Off, RelayCache::Window, RelayFallback::Next, RelayWindow::SHORTEST, "", 0),
+            (RelayEngine::On, RelayCache::File, RelayFallback::Standard, RelayWindow::LONGEST, "192.168.100.200:65535", 88),
+            (RelayEngine::On, RelayCache::Window, RelayFallback::Next, RelayWindow::LONGEST, "192.168.100.200:65535", 2),
+        ] {
+            let v = Values { engine, cache, window: RelayWindow::of_minutes(minutes).unwrap(), fallback, address: address.into(),
+                libraries: libraries_readout(&[], count), read_only: false };
+            out.extend(built(&v).table.app_fit_failures(frame_w, &format!("{tag} relay {engine:?} {cache:?} {fallback:?} {minutes}")));
+            let mut draft = TextBuffer::new(address.to_owned(), address.len());
+            draft.edit(&TextEdit::Right);
+            let mut form = FormTable::page(BAND);
+            form.set(relay_form(&v, Some(&draft)), None);
+            out.extend(form.table.app_fit_failures(frame_w, &format!("{tag} relay typing")));
+        }
+        // The Relay player row as Video & playback lists it, with the longest summary.
+        let long = "192.168.100.200:65535";
+        let mut table = plx_ui::table::TableView::page();
+        table.set_sections(vec![plx_ui::table::Section::new("").row(Row::new(msg::settings_relay_title()).value(long))], 0, false);
+        out.extend(table.app_fit_failures(frame_w, &format!("{tag} Video & playback relay row")));
+        // Every picker level the page opens.
+        for (kind, labels) in [
+            (PickerKind::RelayEngine, RelayEngine::LADDER.map(engine_label).to_vec()),
+            (PickerKind::RelayCache, RelayCache::LADDER.map(cache_label).to_vec()),
+            (PickerKind::RelayFallback, RelayFallback::LADDER.map(fallback_label).to_vec()),
+        ] {
+            let section = labels.iter().fold(plx_ui::table::Section::new(""), |s, l| s.row(Row::new(*l).checked(false)));
+            let mut table = plx_ui::table::TableView::page();
+            table.set_sections(vec![section], 0, false);
+            out.extend(table.app_fit_failures(frame_w, &format!("{tag} {kind:?} picker")));
+        }
+        let sentences = [msg::settings_relay_copy(), msg::settings_relay_address_copy(), msg::settings_relay_address_lan(),
+            msg::settings_relay_address_form(), msg::settings_relay_not_saved(), msg::settings_relay_libraries_copy(),
+            msg::settings_relay_window_copy(), PickerKind::RelayEngine.copy(), PickerKind::RelayCache.copy(), PickerKind::RelayFallback.copy()];
+        for (titles, copy) in [msg::settings_relay_title(), msg::settings_relay_libraries()].into_iter()
+            .flat_map(|title| sentences.iter().map(move |copy| (title, *copy))) {
+            let size = theme::size::LABEL;
+            let view = plx_ui::text_view::TextView::new(copy, size, theme::TEXT_READING)
+                .leading(size as f32 + theme::space::XS).max_lines(12).with_measure(&M);
+            let top = layout.narrative_copy_frame(true, titles, layout.action.y, &M).y;
+            let room = layout.action.y - theme::space::XL - top;
+            let (lines, h) = (view.line_count(layout.narrative.w), view.measure_h(layout.narrative.w));
+            let at = format!("{tag} under {titles:?}: {copy:?}");
+            if view.truncates(layout.narrative.w) { out.push(format!("{at}: cut at the line cap")); }
+            if h > room { out.push(format!("{at}: {h}px tall, the column has {room}px")); }
+            if lines > MAX_COPY_LINES { out.push(format!("{at}: {lines} lines")); }
+        }
+    }
+    assert!(out.is_empty(), "{}", out.join("\n"));
 }
