@@ -245,6 +245,12 @@ pub struct RelayPage {
     /// An address write in flight: the text the row shows meanwhile (`host:port`, or empty to clear)
     /// and its receipt.
     address_write: Option<(String, Receiver<bool>)>,
+    /// Whether `draft` holds text the viewer typed and did not get stored (a refusal, BACK, the TV
+    /// closing its keyboard): reopening the field resumes it rather than the stored address.
+    keep_draft: bool,
+    /// The newest Window length sent and its receipt: shown, and stepped from, until it lands (the
+    /// cell moves only once the write is durable, so the inputs lag behind a held key).
+    window_write: Option<(RelayWindow, Receiver<bool>)>,
     /// A window or other write in flight; a `false` receipt is said as not saved.
     writes: Vec<Receiver<bool>>,
     /// The directory generation the Libraries read-out was last built from (not canonical state).
@@ -253,26 +259,27 @@ pub struct RelayPage {
 
 impl RelayPage {
     pub fn new(entry: EntryId, inputs: &crate::registry::ScreenInputs, directory: DirectoryView<'_>) -> Self {
-        let values = Self::read(inputs, directory, None);
+        let values = Self::read(inputs, directory, None, None);
         let mut s = Self {
             inputs: inputs.clone(), entry, form: FormTable::page(BAND),
             state: State { selected: 0, editing: false, notice: None, values, draft: String::new() },
             follow: plx_ui::follow_copy::FollowCopy::new(""),
             draft: TextBuffer::new(String::new(), 0),
-            address_write: None, writes: Vec::new(), directory_gen: directory.source_list_gen(),
+            address_write: None, keep_draft: false, window_write: None, writes: Vec::new(),
+            directory_gen: directory.source_list_gen(),
         };
         s.rebuild(None);
         s.follow = plx_ui::follow_copy::FollowCopy::new(s.sentence());
         s
     }
     /// The values the page shows: the inputs, with an address write in flight shown as sent.
-    fn read(inputs: &crate::registry::ScreenInputs, directory: DirectoryView<'_>, pending: Option<&str>) -> Values {
+    fn read(inputs: &crate::registry::ScreenInputs, directory: DirectoryView<'_>, pending: Option<&str>, window: Option<RelayWindow>) -> Values {
         let selection = inputs.relay_libraries();
         let titles = selected_titles(directory, &inputs.servers, selection);
         Values {
             engine: inputs.preference::<RelayEnginePref>(),
             cache: inputs.preference::<RelayCachePref>(),
-            window: inputs.preference::<RelayWindowPref>(),
+            window: window.unwrap_or_else(|| inputs.preference::<RelayWindowPref>()),
             fallback: inputs.preference::<RelayFallbackPref>(),
             address: match pending {
                 Some(text) => text.to_owned(),
@@ -305,7 +312,8 @@ impl RelayPage {
     }
     /// Re-read the values; `true` when what the page shows changed.
     fn refresh(&mut self, directory: DirectoryView<'_>) -> bool {
-        let values = Self::read(&self.inputs, directory, self.address_write.as_ref().map(|(text, _)| text.as_str()));
+        let values = Self::read(&self.inputs, directory, self.address_write.as_ref().map(|(text, _)| text.as_str()),
+            self.window_write.as_ref().map(|(window, _)| *window));
         if values == self.state.values {
             return false;
         }
@@ -328,6 +336,17 @@ impl RelayPage {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
+        if let Some((_, rx)) = &self.window_write {
+            match rx.try_recv() {
+                Ok(saved) => {
+                    self.window_write = None;
+                    if !saved { self.state.notice = Some(Notice::NotSaved); }
+                    changed = true;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => { self.window_write = None; changed = true; }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         let before = self.writes.len();
         let mut failed = false;
         self.writes.retain(|rx| match rx.try_recv() {
@@ -343,9 +362,11 @@ impl RelayPage {
             Some(Action::Address) if !self.state.editing => {
                 self.state.editing = true;
                 self.state.notice = None;
-                let text = self.state.values.address.clone();
-                let end = text.len();
-                self.draft = TextBuffer::new(text, end);
+                if !self.keep_draft {
+                    let text = self.state.values.address.clone();
+                    let end = text.len();
+                    self.draft = TextBuffer::new(text, end);
+                }
                 fx.push(Fx::Deliver(MachineId::Instance(InstanceId(0)), Delivery::Keyboard { up: true }));
                 self.rebuild(Some(RowId::Address));
             }
@@ -378,6 +399,7 @@ impl RelayPage {
             Err(RelayAddressError::Empty) => String::new(),
             Err(why) => {
                 self.state.notice = Some(Notice::Refused(why));
+                self.keep_draft = true;
                 self.leave_field(fx);
                 return;
             }
@@ -385,6 +407,7 @@ impl RelayPage {
         let (reply, rx) = mpsc::channel();
         fx.push(Fx::App(AppFx::Preferences(PreferenceCmd::RelayAddress { text, reply })));
         self.address_write = Some((shown.clone(), rx));
+        self.keep_draft = false;
         self.state.values.address = shown;
         self.state.notice = None;
         self.leave_field(fx);
@@ -392,12 +415,13 @@ impl RelayPage {
     fn typing(&mut self, kind: &InputKind<u32>, cx: &Cx<'_, InnerHost>, fx: &mut Effects<'_, InnerHost>) -> Handled {
         match field_input(kind, self.state.editing, matches!(cx.owner, InputOwner::System(_))) {
             FieldInput::Closed => {
+                self.keep_draft = true;
                 self.state.editing = false;
                 self.rebuild(Some(RowId::Address));
                 fx.invalidate(plx_machine::present::Provenance::Input);
             }
             FieldInput::Edit(edit) => self.edit(&edit, fx),
-            FieldInput::Leave => self.leave_field(fx),
+            FieldInput::Leave => { self.keep_draft = true; self.leave_field(fx) }
             FieldInput::Submit => self.submit(fx),
             FieldInput::Swallow => {}
             FieldInput::Pass => return Handled::No,
@@ -409,7 +433,9 @@ impl RelayPage {
         let Some(window) = u8::try_from(minutes).ok().and_then(RelayWindow::of_minutes) else { return };
         let (reply, rx) = mpsc::channel();
         fx.push(Fx::App(AppFx::Preferences(PreferenceCmd::Choose(Choice::RelayWindow(window), reply))));
-        self.writes.push(rx);
+        // An older step still in flight is superseded for display; its receipt is still read, so a
+        // failure is said.
+        if let Some((_, older)) = self.window_write.replace((window, rx)) { self.writes.push(older); }
         self.state.values.window = window;
         self.state.notice = None;
         self.rebuild_keeping();
@@ -430,6 +456,12 @@ impl Machine<InnerHost> for RelayPage {
         if (inputs_changed || directory_changed || polled) && self.refresh(cx.views.directory) | polled {
             if polled { self.rebuild_keeping(); }
             fx.invalidate(plx_machine::present::Provenance::Landing(MachineId::Session));
+        }
+        // The relay turned Off under an open field (another profile, another page's pick): the
+        // Address row is dim now, so its keyboard goes down.
+        if self.state.editing && self.state.values.engine == RelayEngine::Off {
+            self.keep_draft = true;
+            self.leave_field(fx);
         }
         if let ScreenEvent::Input(InputEvent { kind, .. }) = ev {
             if self.state.editing || matches!(kind, InputKind::SystemKeyboard(_)) {
@@ -462,7 +494,11 @@ impl Machine<InnerHost> for RelayPage {
                 }
                 Handled::Yes
             }
-            ScreenEvent::Suspend => { self.leave_field(fx); Handled::No }
+            ScreenEvent::Suspend | ScreenEvent::WillLeave(_) | ScreenEvent::Unmount | ScreenEvent::Cover => {
+                if self.state.editing { self.keep_draft = true; }
+                self.leave_field(fx);
+                Handled::No
+            }
             _ => Handled::No,
         }
     }
@@ -594,6 +630,12 @@ impl Machine<InnerHost> for RelayLibrariesPage {
         let directory = cx.views.directory;
         let inputs_changed = !self.inputs.same_facts(cx.views.inputs)
             || !std::sync::Arc::ptr_eq(&self.inputs.session, &cx.views.inputs.session);
+        // Another profile: a write in flight is the previous profile's, so the stored selection of
+        // this one is read at once rather than shown as that write.
+        if !std::sync::Arc::ptr_eq(&self.inputs.profile, &cx.views.inputs.profile)
+            && self.inputs.profile.seat() != cx.views.inputs.profile.seat() {
+            self.write = None;
+        }
         self.inputs = cx.views.inputs.clone();
         let mut changed = crate::registry::moved(&mut self.directory_gen, directory.source_list_gen());
         if let Some(rx) = &self.write {

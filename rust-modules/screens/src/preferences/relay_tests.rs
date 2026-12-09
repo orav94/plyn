@@ -10,6 +10,7 @@ use plx_machine::present::Present;
 use plx_plex::plex::session::{CurrentProfile, ProfilePrefs, ProfilePrefsRecord, Session, UserRef};
 use plx_plex::plex::ServerId;
 use plx_ui::fixture::FixtureMeasure;
+use super::super::tests::tick;
 
 const MACHINE: &str = "machine-a";
 const USER: &str = "user-a";
@@ -300,4 +301,88 @@ fn every_relay_row_and_sentence_fits_in_every_language() {
         }
     }
     assert!(out.is_empty(), "{}", out.join("\n"));
+}
+
+fn window_reply(emitted: Vec<Stamped<InnerHost>>) -> (u8, mpsc::Sender<bool>) {
+    emitted.into_iter().find_map(|e| match e.fx {
+        Fx::App(AppFx::Preferences(PreferenceCmd::Choose(Choice::RelayWindow(w), reply))) => Some((w.minutes(), reply)),
+        _ => None,
+    }).expect("a window write")
+}
+
+/// R1-1: a refused address stays in the field, so reopening it resumes the text to correct it.
+#[test]
+fn reopening_the_address_after_a_refusal_resumes_the_typed_text() {
+    let _en = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+    let inputs = inputs(on(), Vec::new(), "http://192.168.1.20:8787");
+    let dir = DirectoryView::empty_for_test();
+    let mut page = RelayPage::new(EntryId(0), &inputs, dir);
+    let address = RowId::Address.key().0;
+    step(&mut page, ScreenEvent::Activate(address), address, &inputs, dir);
+    assert_eq!(rows(&page.form)[1].1, "192.168.1.20:8787|", "the first open starts from the stored address");
+    step(&mut page, clear(), address, &inputs, dir);
+    step(&mut page, text("8.8.8.8"), address, &inputs, dir);
+    step(&mut page, key(Key::Ok), address, &inputs, dir);
+    assert_eq!(rows(&page.form)[1].1, "192.168.1.20:8787", "closed, the stored address shows");
+    step(&mut page, ScreenEvent::Activate(address), address, &inputs, dir);
+    assert_eq!(rows(&page.form)[1].1, "8.8.8.8|", "reopened on the refused text");
+}
+
+/// R1-2: leaving or covering the page, or the relay turning Off under the field, puts the keyboard down.
+#[test]
+fn the_keyboard_goes_down_when_the_page_is_left_or_the_relay_turns_off() {
+    let _en = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+    let on_inputs = inputs(on(), Vec::new(), "");
+    let dir = DirectoryView::empty_for_test();
+    let address = RowId::Address.key().0;
+    for leave in [ScreenEvent::Cover, ScreenEvent::Unmount, ScreenEvent::Suspend] {
+        let mut page = RelayPage::new(EntryId(0), &on_inputs, dir);
+        step(&mut page, ScreenEvent::Activate(address), address, &on_inputs, dir);
+        let left = step(&mut page, leave, address, &on_inputs, dir);
+        assert_eq!(keyboard(&left), Some(false));
+        assert!(!page.state.editing);
+    }
+    let mut page = RelayPage::new(EntryId(0), &on_inputs, dir);
+    step(&mut page, ScreenEvent::Activate(address), address, &on_inputs, dir);
+    let off = inputs(ProfilePrefs { relay_engine: Some(RelayEngine::Off), ..Default::default() }, Vec::new(), "");
+    let turned = step(&mut page, tick(), address, &off, dir);
+    assert_eq!(keyboard(&turned), Some(false), "Off dims Address, so its keyboard goes down");
+    assert!(!page.state.editing);
+}
+
+/// R1-3: a held key steps from the newest value sent, even when an older step's receipt lands first.
+#[test]
+fn window_length_steps_from_the_newest_value_sent() {
+    let _en = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+    let inputs = inputs(on(), Vec::new(), "");
+    let dir = DirectoryView::empty_for_test();
+    let window = RowId::Window.key().0;
+    let mut page = RelayPage::new(EntryId(0), &inputs, dir);
+    let (first, first_reply) = window_reply(step(&mut page, key(Key::Right), window, &inputs, dir));
+    let (second, _second_reply) = window_reply(step(&mut page, key(Key::Right), window, &inputs, dir));
+    assert_eq!((first, second), (11, 12));
+    first_reply.send(true).unwrap();
+    step(&mut page, tick(), window, &inputs, dir);
+    assert_eq!(rows(&page.form)[4].1, "12 min", "the landed older step does not snap the row back");
+    let (third, _) = window_reply(step(&mut page, key(Key::Right), window, &inputs, dir));
+    assert_eq!(third, 13);
+}
+
+/// R1-4: another profile seated while a selection write is in flight reads its own stored selection.
+#[test]
+fn another_profile_drops_the_selection_write_in_flight() {
+    let _en = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+    let snapshot = directory();
+    let dir = snapshot.view();
+    let stored = inputs(on(), Vec::new(), "");
+    let mut page = RelayLibrariesPage::new(EntryId(0), dir, &stored);
+    let films = page.form.key_at(0).unwrap().0;
+    step(&mut page, ScreenEvent::Activate(films), films, &stored, dir);
+    assert!(page.write.is_some());
+    let mut other = stored.clone();
+    other.profile = Arc::new(CurrentProfile {
+        user: Some(UserRef { uuid: "user-b".into(), title: "Sam".into(), ..Default::default() }), generation: 2, stamp: STAMP.into() });
+    step(&mut page, tick(), films, &other, dir);
+    assert!(page.write.is_none());
+    assert!(page.state.selection.is_empty(), "the new profile's own (empty) selection");
 }
