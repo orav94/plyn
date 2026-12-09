@@ -54,7 +54,8 @@ The answer is one of:
   track in the source's order. The transcode session stays empty, so the play reports to Plex as a
   direct play. The plan and the session carry the fact (`RelayOutcome::Relayed`,
   `route::is_relayed`, `route::relayed_play`). If no audio track plays directly after all, the
-  resolve goes on as today and the outcome reads `not offered (audio)`.
+  outcome reads `not offered (audio)` and the resolve goes on to Standard; the Experimental offer,
+  already passed by then, is not made, and the relay's session ends on its own.
 - **Declined by design** (`hdr`, `too_large`, `unsupported`, `unknown_server`, `bad_request`, or a
   reason the app does not know). The relay was never going to play this title: the resolve goes on
   exactly as today, the Experimental offer included. The fallback setting does not apply.
@@ -80,7 +81,11 @@ Where the rest of the player reads "is this an Original" (`is_transcoding` is fa
 play), it reads the relayed play as the direct play it is: track menus and in-place track switches,
 the resume's first-open seek, the playback report and the timeline. The side subtitle reader never
 runs (it serves a remux only). A Quality pick mid-play follows a direct play's rules
-(`apply_quality_choice`): a ceiling the source satisfies keeps the relayed bytes.
+(`apply_quality_choice`), judged against the source the relay reads (the plan records its measure
+as a direct play does): a fixed ceiling the source satisfies keeps the relayed bytes; any other
+pick, Auto included (a relayed play has no Auto Original candidate), moves the play to a server
+route and leaves the relay. A play that has gained a transcode session is not relayed any more
+(`relayed_play` reads none), so the raster and the Route row follow the new route.
 
 A relayed stream that fails after it was planned is handled by the relay fallback
 (`relay-fallback`), not here.

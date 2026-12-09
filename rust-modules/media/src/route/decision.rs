@@ -7644,7 +7644,7 @@ fn retire_hls_encoder_keep_source(ps: &PlaybackSession, encoder: String) {
 /// (`docs/pc-shader-relay.md`). A relayed play has no transcode session, so [`is_transcoding`] reads
 /// it as an Original; this is the one predicate that tells the two apart.
 pub fn is_relayed(ps: &PlaybackSession) -> bool {
-    ps.cur_relay.is_some()
+    relayed_play(ps).is_some()
 }
 /// Test-only: make the session's play relayed (or not) without resolving one.
 #[cfg(any(test, feature = "test-support"))]
@@ -7652,8 +7652,11 @@ pub fn set_relayed_for_test(ps: &mut PlaybackSession, play: Option<super::Relaye
     ps.cur_relay = play;
 }
 /// The relayed play's facts (preset, output size, relay session), `None` unless [`is_relayed`].
+///
+/// A relayed play has no transcode session; one that has gained one (a Quality pick that moved the
+/// play to a server transcode without a fresh plan) is not relayed any more, whatever was installed.
 pub fn relayed_play(ps: &PlaybackSession) -> Option<&super::RelayedPlay> {
-    ps.cur_relay.as_ref()
+    ps.cur_relay.as_ref().filter(|_| !is_transcoding(ps))
 }
 /// true while this playback is a server transcode (a live transcode session exists). Cheap
 /// in-place check — the pump polls it every tick, so no String clone here.
@@ -9064,7 +9067,7 @@ pub fn sink_max_raster(ps: &PlaybackSession) -> (u16, u16) {
     let clamp = |v: i64| u16::try_from(v).unwrap_or(u16::MAX);
     // A relayed play is fed the relay's output, not the source it read (`docs/pc-shader-relay.md`):
     // its size as the open's answer named it, or nothing when it named none.
-    if let Some(play) = s.cur_relay.as_ref() {
+    if let Some(play) = relayed_play(ps) {
         return if play.width > 0 && play.height > 0 {
             (clamp(i64::from(play.width)), clamp(i64::from(play.height)))
         } else {
