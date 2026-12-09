@@ -10642,6 +10642,22 @@ pub fn set_quality_for_retry(q: Quality) {
     let _ = persist_quality_choice(q);
 }
 
+/// **The player menu's Relay preset pick** (`docs/pc-shader-relay.md`, "The forced preset"), the
+/// one place the key and the pointer both reach, on [`set_quality`]'s rule: a pick equal to the
+/// stored value does nothing; any other is stored through the door first, so the page's check is
+/// truthful whatever follows, and then, while the play on screen is relayed, the title is re-asked
+/// of the relay at the viewer's position through the menu's one reload door
+/// ([`ViewerReconfigure::RelayPreset`]), unless the pick names the preset already playing. True
+/// when a re-plan was accepted. A refused re-plan (another resolve in flight) leaves the play as it
+/// is with the value stored, and the next play reads it.
+pub fn set_relay_preset(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore,
+    preset: plx_plex::plex::session::RelayPreset, position_ns: Option<i64>, paused: Option<bool>) -> bool {
+    if preset == relay_preset() { return false; }
+    choose::<plx_plex::plex::session::RelayPresetPref>(preset, How::Optimistic(None));
+    relayed_play(ps).is_some()
+        && request_viewer_reconfigure(ps, meta, ViewerReconfigure::RelayPreset(preset), position_ns, paused)
+}
+
 pub fn set_quality(ps: &mut PlaybackSession, q: Quality) -> bool {
     if forced_direct_play(ps) {
         let _ = persist_quality_choice(q);
@@ -12342,6 +12358,12 @@ pub enum ViewerReconfigure {
     /// seated profile's `relay_choices` once the request door accepts the re-plan, which then reads
     /// it like any resolve.
     Relay(bool),
+    /// **The player menu's Relay preset row** (`docs/pc-shader-relay.md`, "The forced preset"):
+    /// re-ask the relay for the relayed title at the viewer's position under the preset now stored
+    /// (`relay_preset`, which [`set_relay_preset`] has already written through the door). The
+    /// re-plan reads it from its snapshot ([`super::RelayOn::preset`]) like every relay setting.
+    /// Refused unless the play is relayed, and for a fixed preset the relay already plays.
+    RelayPreset(plx_plex::plex::session::RelayPreset),
 }
 
 /// Why a viewer's edit was refused before any re-plan started (nothing was retired, nothing spent).
@@ -12440,6 +12462,13 @@ pub fn request_viewer_reconfigure(ps: &mut PlaybackSession,
         ViewerReconfigure::Relay(on) => {
             if ps.relay_toggle.is_none() || *on == is_relayed(ps) { return false; }
         }
+        // Only a relayed play has a preset to change, and a fixed preset whose name is the one
+        // the relay already plays is no edit (whole names: `A` is not `A+A`). Automatic always
+        // re-asks: the relay's choice rule is the relay's, not the app's to predict.
+        ViewerReconfigure::RelayPreset(preset) => {
+            let Some(playing) = relayed_play(ps) else { return false };
+            if preset.label().is_some_and(|label| label == playing.preset) { return false; }
+        }
     }
     retry.candidate_purpose = CandidatePurpose::NewCandidate;
     let caps = ps.attempt_caps();
@@ -12532,6 +12561,8 @@ fn request_play_with_queue(
                 ps.track_ctx.get_or_insert_with(TrackContext::default).forced_lang = lang;
             }
             ViewerReconfigure::SourceSubtitle { .. } => {}
+            // Already stored through the door ([`set_relay_preset`]); the snapshot below reads it.
+            ViewerReconfigure::RelayPreset(_) => {}
             ViewerReconfigure::Relay(_) => {
                 if let Some((rating_key, on)) = relay_flip.as_ref() {
                     let choice = if *on { plx_plex::plex::session::RelayChoice::Relay } else { plx_plex::plex::session::RelayChoice::Never };
@@ -13051,6 +13082,16 @@ pub fn relay_starved(ps: &mut PlaybackSession, now_ms: u32) -> bool {
     let holding = is_relayed(ps) && ps.readout().raw().frames > 0
         && crate::player::state(ps) == plx_playback_contract::readout::PlaybackState::Buffering;
     ps.relay_request.starved(now_ms, holding)
+}
+
+/// **A relayed play a newer resolve is replacing**: the play on screen is relayed and a resolve the
+/// request door accepted is in flight (a Relay preset pick's re-plan, `ViewerReconfigure::RelayPreset`,
+/// whose `open` makes the relay end the old session at once). The old Engine stays owned until the
+/// replacement starts, and a failure of its source is the replacement's consequence, not the relay's
+/// failure: the pump holds the spinner rather than run the ladder, so it is not handed to the next
+/// player, raises no notice and spends nothing. The re-plan's own outcome decides what plays.
+pub fn relayed_play_replaced(ps: &PlaybackSession) -> bool {
+    is_relayed(ps) && play_pending()
 }
 
 /// **The relay notice the viewer is owed**, once: a relay that was unavailable or busy when this

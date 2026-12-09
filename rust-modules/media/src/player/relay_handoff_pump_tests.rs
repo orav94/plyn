@@ -72,3 +72,98 @@ fn a_relayed_failure_of_a_superseded_attempt_fails_as_any_other() {
     assert!(rig.pa.is_live(), "no handoff released the Engine");
     assert_eq!(crate::route::take_relay_notice(&mut rig.ps), None, "nothing was spent");
 }
+
+/// **A Relay preset pick replaces the relayed play, and the old play's cut source is not a
+/// fallback** (`docs/pc-shader-relay.md`, "The forced preset"). The re-plan's `open` makes the relay
+/// end the old session at once (its stream answers `410`, its connections end) while the old
+/// Engine is still owned. While that re-plan is in flight, the old play's failure is not handed to
+/// the next player, raises no notice and does not mark the relay refused: the re-plan's own outcome
+/// decides what plays.
+fn pick_a_preset(rig: &mut Rig) {
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    rig.flight.hold_answers();
+    assert!(crate::route::set_relay_preset(&mut rig.ps, &mut meta, plx_plex::plex::session::RelayPreset::BB,
+        Some(PLAYHEAD_NS), Some(false)), "premise: the pick re-plans");
+}
+
+fn the_failure_was_not_a_fallback(rig: &mut Rig, how: &str) {
+    assert!(rig.pa.take_released_uri_recovery().is_none(), "{how}: not handed to the next player");
+    assert_eq!(crate::route::take_relay_notice(&mut rig.ps), None, "{how}: no notice");
+    assert!(rig.pa.is_live(), "{how}: the old Engine stays owned until the re-plan's player replaces it");
+    assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error, "{how}: no failure is read out");
+    // The pick's re-plan is withdrawn and its worker joined, so no later test starts with a play pending.
+    rig.flight.release_answers();
+    crate::route::cancel_play(&mut rig.ps);
+    assert!(crate::route::wait_resolve_workers_for_test(std::time::Duration::from_secs(15)), "the resolve worker ended");
+}
+
+#[test]
+fn a_preset_pick_in_flight_is_not_a_fallback_when_the_old_source_is_cut() {
+    let mut rig = pictured(RelayFallback::Next);
+    pick_a_preset(&mut rig);
+    fail_the_source(&mut rig);
+    // The re-plan then lands: what it planned is what plays, with no failure left over from the
+    // play it replaces.
+    rig.flight.release_answers();
+    assert!(land(&mut rig), "the re-plan lands");
+    assert!(crate::route::engine_failure(&rig.ps).is_none(), "no failure is carried into the re-plan's play");
+    the_failure_was_not_a_fallback(&mut rig, "a closed connection");
+}
+
+/// The pick's re-plan lands (its start staged, the new player not yet loaded).
+fn land(rig: &mut Rig) -> bool {
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    let since = std::time::Instant::now();
+    while since.elapsed() < std::time::Duration::from_secs(15) {
+        if crate::route::pump_play(&mut rig.ps, &mut meta).is_some() { return true; }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    false
+}
+
+/// The pick's re-plan has landed (its start is staged, the new player not yet loaded) when the old
+/// source is cut: the old Engine's failure belongs to an attempt the session has moved past.
+#[test]
+fn a_preset_pick_landed_before_its_picture_is_not_a_fallback_when_the_old_source_is_cut() {
+    let mut rig = pictured(RelayFallback::Next);
+    pick_a_preset(&mut rig);
+    rig.flight.release_answers();
+    assert!(land(&mut rig), "premise: the re-plan landed");
+    fail_the_source(&mut rig);
+    the_failure_was_not_a_fallback(&mut rig, "a closed connection after the landing");
+}
+
+/// The readout reads a held Buffering after the play's picture: the relay's starvation, once
+/// [`crate::route::relay_starved`]'s bound (8 s) has passed.
+fn hold_buffering(rig: &mut Rig) {
+    use crate::player::readout::ReadoutEvent;
+    rig.ps.step_readout(ReadoutEvent::ReleaseQueue { queued: false });
+    rig.ps.step_readout(ReadoutEvent::FactsIngested(plx_playback_contract::feed::FeedRaw {
+        frames: 10, ..Default::default()
+    }));
+    rig.ps.step_readout(ReadoutEvent::StateDerived(crate::player::PlaybackState::Buffering));
+}
+
+/// Eight seconds of silence while the pick's re-plan is in flight: the play reads Resolving (the
+/// resolve is pending), so the old play's hold is not the relay's starvation.
+#[test]
+fn a_preset_pick_in_flight_is_not_a_fallback_when_the_old_source_starves() {
+    let mut rig = pictured(RelayFallback::Next);
+    pick_a_preset(&mut rig);
+    hold_buffering(&mut rig);
+    assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Resolving, "the re-plan is pending");
+    assert!(!crate::route::relay_starved(&mut rig.ps, 1_000));
+    assert!(!crate::route::relay_starved(&mut rig.ps, 10_000), "past the bound: still not starved");
+    rig.frame();
+    the_failure_was_not_a_fallback(&mut rig, "eight seconds of silence");
+}
+
+/// The control: without a pick, the same hold IS the relay's starvation.
+#[test]
+fn without_a_pick_the_same_silence_is_the_relays_starvation() {
+    let mut rig = pictured(RelayFallback::Next);
+    hold_buffering(&mut rig);
+    assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Buffering, "premise");
+    assert!(!crate::route::relay_starved(&mut rig.ps, 1_000));
+    assert!(crate::route::relay_starved(&mut rig.ps, 10_000), "held past the bound");
+}

@@ -1117,6 +1117,7 @@ pub fn relay_fallback() -> RelayFallback { RelayFallbackPref::live() }
 pub fn relay_cache() -> RelayCache { RelayCachePref::live() }
 /// The seated profile's relay preset (Automatic, or a forced Anime4K mode).
 pub fn relay_preset() -> RelayPreset { RelayPresetPref::live() }
+pub fn restore_relay_preset(preset: RelayPreset) { restore_live::<RelayPresetPref>(preset) }
 /// The seated profile's relay cache window.
 pub fn relay_window() -> RelayWindow { RelayWindowPref::live() }
 
