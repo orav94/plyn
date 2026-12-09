@@ -665,8 +665,8 @@ On Linux, the directory is the cached host build
   an element with `avio_skip(length - 1)` and reads its last byte, so each reopen asks for the
   last byte of the slot. This is why the relay pads with Voids of at most 16 KiB.
 - A seek is one `Range` request at the slot's first byte, and the first video packet is that
-  slot's keyframe. This holds with Cue times at the nominal group starts and the keyframes a frame
-  later. The exception is a seek into the LAST group: `matroska_read_seek` parses on from the last
+  slot's keyframe. This holds with Cue times at the nominal group starts and the keyframes up to a
+  frame later (39 ms at 25 fps). The exception is a seek into the LAST group: `matroska_read_seek` parses on from the last
   index entry to the end of the file and seeks to the entry again, which makes two identical requests.
 - A `Range` answer 3 s late is waited for. The pump's seek watchdog is shorter, and that is the
   route's concern.
