@@ -1403,6 +1403,12 @@ pub(crate) fn settings_boot_page(target: &str) -> Option<plx_screens::family::Se
         "picker-instant-dpad-seeking" => SettingsPage::Picker(PickerKind::InstantDpadSeeking),
         "picker-dolby-vision" => SettingsPage::Picker(PickerKind::DolbyVision),
         "picker-uri-engine" => SettingsPage::Picker(PickerKind::UriEngine),
+        // root → Playback → Relay player (→ its pickers and Libraries): `SettingsPage::boot_trail`
+        "relay" => SettingsPage::Relay,
+        "relay-libraries" => SettingsPage::RelayLibraries,
+        "picker-relay-engine" => SettingsPage::Picker(PickerKind::RelayEngine),
+        "picker-relay-cache" => SettingsPage::Picker(PickerKind::RelayCache),
+        "picker-relay-fallback" => SettingsPage::Picker(PickerKind::RelayFallback),
         "picker-skip-interval" => SettingsPage::Picker(PickerKind::SkipInterval),
         "picker-remote-control" => SettingsPage::Picker(PickerKind::RemoteControl),
         "picker-subtitle-timing" => SettingsPage::Picker(PickerKind::SubtitleTimingScope),
