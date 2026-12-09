@@ -1,0 +1,1069 @@
+//! The PC shader relay's fixed-layout Matroska file, read by the app's own demuxer.
+//!
+//! **What this proves.** The relay (a service on the owner's PC) serves a transcode as a file
+//! whose layout is fixed before a frame is encoded: the header (Info, Attachments, Tracks, Cues),
+//! then one slot of exactly `slot_bytes` per 2 s group, each slot a Cluster followed by Void
+//! padding. The design was proven against the `ffmpeg` command line tool's own HTTP reader; these
+//! tests run it through what the television runs instead: `plx_play_feed::demux` with its AVIO
+//! callbacks (`read_cb`, `seek_cb`), its own socket code (`plx_net::stream`), and the bundled
+//! FFmpeg build. A loopback server stands in for the relay and records every request it is sent,
+//! and the assertions are on what it saw and on what reached the lanes.
+//!
+//! **The fixture is made here, never committed.** The system `ffmpeg` encodes a few seconds of a
+//! generated picture (`testsrc2`, HEVC, no B-frames, a keyframe every 2 s), a sine tone (AC-3), an
+//! ASS track and one attached font (`pkg/appfont.ttf`, renamed by `synth_fonts`); [`fixed_layout`]
+//! then rewrites that file into the layout the relay contract describes (an independent writer,
+//! deliberately not the relay's own, so the tests pin the contract and not one implementation).
+//! Variants differ only in padding ([`Padding`]) and in an optional offset between the Cues'
+//! nominal group starts and the keyframes' own timestamps.
+//!
+//! **How a mid-play seek is driven.** The lanes are given small caps, so the demuxer parks in
+//! `aq_push` once a second or so is queued. The test arms `seek_to_ns` while it is parked, which
+//! the demuxer takes at the top of its next packet loop, exactly where the pump's in-place seek
+//! hands it over; the queued pre-seek access units are told from post-seek ones by the break in
+//! the video's 40 ms series ([`Lanes::seek`]).
+//!
+//! Needs the host build of the bundled FFmpeg and the `ffmpeg` CLI (with libx265), so
+//! every test is `#[ignore]`d in the plain suite; each skips, loudly, when the CLI is absent. Run:
+//! `cd rust-modules && PLX_FFMPEG_DIR=<dir holding libav*-plx.*> CARGO_INCREMENTAL=0
+//! cargo test --lib -p plx_media ff::relay_layout_tests -- --ignored --test-threads=1`.
+//! On Linux the directory is the cached host build,
+//! `~/.cache/plxnative/ffmpeg/host-<version>/destdir/plx/lib`.
+//!
+//! [`a_live_relay_stream_is_measured`] is the harness for a running relay: it reads
+//! `PLX_RELAY_STREAM_URL` and runs the same open, read-on and seeks against it through a
+//! recording loopback proxy, printing what it measured. It never runs in `make check`.
+
+use plx_play_feed::shared::FEED_SHARED;
+use super::*;
+use super::image_subtitle_tests::bind_host_ffmpeg;
+use std::io::{Read, Write};
+use std::os::raw::c_long;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// The contract's group length.
+const GROUP_MS: i64 = 2000;
+/// The fixture's frame period (25 fps).
+const FRAME_MS: i64 = 40;
+/// The fixture's length: six groups, the last one partial.
+const SOURCE_S: u32 = 11;
+/// Every fixture's slot size. The biggest generated Cluster is well under 100 KiB, so one Void
+/// per slot is larger than the AVIO buffer plus FFmpeg's short-seek threshold (64 + 32 KiB).
+const SLOT_BYTES: usize = 256 * 1024;
+/// The contract's largest Void.
+const SMALL_VOID: usize = 16 * 1024;
+const NS_PER_MS: i64 = 1_000_000;
+/// How long a lane may take to deliver what a step waits for before the test fails.
+const DEADLINE: Duration = Duration::from_secs(20);
+
+// -- a minimal EBML reader and writer -------------------------------------------------------------
+
+const ID_EBML: u64 = 0x1A45DFA3;
+const ID_SEGMENT: u64 = 0x18538067;
+const ID_INFO: u64 = 0x1549A966;
+const ID_TRACKS: u64 = 0x1654AE6B;
+const ID_ATTACHMENTS: u64 = 0x1941A469;
+const ID_CLUSTER: u64 = 0x1F43B675;
+const ID_CUES: u64 = 0x1C53BB6B;
+const ID_CUE_POINT: u64 = 0xBB;
+const ID_CUE_TIME: u64 = 0xB3;
+const ID_CUE_TRACK_POSITIONS: u64 = 0xB7;
+const ID_CUE_TRACK: u64 = 0xF7;
+const ID_CUE_CLUSTER_POSITION: u64 = 0xF1;
+const ID_TIMESTAMP: u64 = 0xE7;
+const ID_SIMPLE_BLOCK: u64 = 0xA3;
+const ID_BLOCK_GROUP: u64 = 0xA0;
+const ID_BLOCK: u64 = 0xA1;
+const ID_REFERENCE_BLOCK: u64 = 0xFB;
+const ID_VOID: u64 = 0xEC;
+
+fn vint_len(first: u8) -> usize {
+    first.leading_zeros() as usize + 1
+}
+
+fn read_id(b: &[u8], p: usize) -> (u64, usize) {
+    let n = vint_len(b[p]);
+    (b[p..p + n].iter().fold(0, |v, &x| (v << 8) | u64::from(x)), p + n)
+}
+
+/// A size field: `None` for the "unknown" value.
+fn read_size(b: &[u8], p: usize) -> (Option<u64>, usize) {
+    let n = vint_len(b[p]);
+    let raw = b[p..p + n].iter().fold(0u64, |v, &x| (v << 8) | u64::from(x));
+    let val = raw & ((1u64 << (7 * n)) - 1);
+    ((val != (1u64 << (7 * n)) - 1).then_some(val), p + n)
+}
+
+/// One element's id, payload start and end.
+fn read_elem(b: &[u8], p: usize) -> (u64, usize, usize) {
+    let (id, q) = read_id(b, p);
+    let (size, q) = read_size(b, q);
+    let end = size.map_or(b.len(), |s| q + s as usize);
+    (id, q, end)
+}
+
+fn enc_id(id: u64) -> Vec<u8> {
+    let n = (64 - id.leading_zeros() as usize).div_ceil(8);
+    id.to_be_bytes()[8 - n..].to_vec()
+}
+
+/// An element with an 8-byte size field (fixed width keeps every offset computable up front).
+fn elem(id: u64, payload: &[u8]) -> Vec<u8> {
+    let mut out = enc_id(id);
+    out.push(0x01);
+    out.extend_from_slice(&(payload.len() as u64).to_be_bytes()[1..]);
+    out.extend_from_slice(payload);
+    out
+}
+
+fn uint8(id: u64, v: u64) -> Vec<u8> {
+    let mut out = enc_id(id);
+    out.push(0x88);
+    out.extend_from_slice(&v.to_be_bytes());
+    out
+}
+
+/// One Void element occupying exactly `total` bytes (`total` is 0 or at least 2).
+fn void(total: usize) -> Vec<u8> {
+    assert!(total != 1, "a Void cannot be one byte");
+    match total {
+        0 => Vec::new(),
+        9.. => elem(ID_VOID, &vec![0; total - 9]),
+        _ => {
+            let n = total - 1; // a size field of n bytes encoding 0, no payload
+            let mut out = vec![0xEC, 0x80 >> (n - 1)];
+            out.resize(total, 0);
+            out
+        }
+    }
+}
+
+/// Voids filling exactly `total` bytes, none larger than `max`.
+fn voids(mut total: usize, max: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(total);
+    while total > max {
+        let piece = if total - max < 2 { max - 2 } else { max };
+        out.extend(void(piece));
+        total -= piece;
+    }
+    out.extend(void(total));
+    out
+}
+
+// -- the fixture ----------------------------------------------------------------------------------
+
+fn tool_present(name: &str) -> bool {
+    Command::new(name).arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+/// A scratch directory removed on drop.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Scratch {
+        let dir = std::env::temp_dir().join(format!("plx-relay-layout-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create the scratch directory");
+        Scratch(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The attached font's family, and its attachment's file name.
+const FONT_FAMILY: &str = "Plx Relay";
+const FONT_FILE: &str = "relay.ttf";
+
+/// An ordinary Matroska file as `ffmpeg` writes it: HEVC 320x180 25 fps with a keyframe every
+/// 2 s and no B-frames, AC-3, one ASS track with three events, one attached font.
+fn generate_source(dir: &Path) -> PathBuf {
+    let inter = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pkg/appfont.ttf"))
+        .expect("pkg/appfont.ttf, the font the fixture attaches");
+    std::fs::write(dir.join(FONT_FILE), crate::player::ass::synth_fonts::rename(&inter, FONT_FAMILY, "Regular", None))
+        .expect("write the font");
+    std::fs::write(
+        dir.join("sub.ass"),
+        format!(
+            "[Script Info]\nScriptType: v4.00+\nPlayResX: 320\nPlayResY: 180\n\n[V4+ Styles]\n\
+             Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
+             Style: Default,{FONT_FAMILY},24,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,0,0,0,1\n\n\
+             [Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+             Dialogue: 0,0:00:00.50,0:00:01.50,Default,,0,0,0,,one\n\
+             Dialogue: 0,0:00:04.50,0:00:05.50,Default,,0,0,0,,two\n\
+             Dialogue: 0,0:00:10.20,0:00:10.80,Default,,0,0,0,,three\n"
+        ),
+    )
+    .expect("write the ASS script");
+    let out = dir.join("source.mkv");
+    let status = Command::new("ffmpeg")
+        .current_dir(dir)
+        .args(["-nostdin", "-v", "error", "-y"])
+        .args(["-f", "lavfi", "-i", &format!("testsrc2=s=320x180:r=25:d={SOURCE_S}")])
+        .args(["-f", "lavfi", "-i", &format!("sine=frequency=440:sample_rate=48000:duration={SOURCE_S}")])
+        .args(["-i", "sub.ass", "-attach", FONT_FILE, "-metadata:s:t:0", "mimetype=font/ttf"])
+        .args(["-map", "0:v", "-map", "1:a", "-map", "2:s"])
+        .args(["-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p"])
+        .args(["-x265-params", "log-level=error:keyint=50:min-keyint=50:scenecut=0:open-gop=0:bframes=0"])
+        .args(["-c:a", "ac3", "-b:a", "96k", "-c:s", "copy"])
+        .arg(&out)
+        .status()
+        .expect("run ffmpeg");
+    assert!(status.success(), "ffmpeg could not write the fixture (is libx265 in this ffmpeg?)");
+    out
+}
+
+/// How a slot's padding is written.
+#[derive(Clone, Copy, Debug)]
+enum Padding {
+    /// Voids of at most 16 KiB, as the contract requires.
+    Small,
+    /// One Void per slot: the layout the rule exists to forbid.
+    OneLarge,
+}
+
+/// A fixed-layout file and the numbers its index was built from.
+struct Layout {
+    bytes: Vec<u8>,
+    header_bytes: u64,
+    groups: u64,
+}
+
+impl Layout {
+    fn slot_at(&self, n: u64) -> u64 {
+        self.header_bytes + n * SLOT_BYTES as u64
+    }
+}
+
+/// One block of the source, re-timed into its group.
+struct Block {
+    abs_ms: i64,
+    id: u64,
+    payload: Vec<u8>,
+    /// Where the Block's 16-bit relative timestamp sits in `payload`.
+    ts_at: usize,
+    /// The video track's block (track 1), and whether it is a keyframe.
+    video: bool,
+    key: bool,
+}
+
+/// Rewrite an `ffmpeg`-muxed Matroska file into the contract's layout: EBML header, one sized
+/// Segment holding Info, Attachments, Tracks and Cues, Void up to `header_bytes`, then one slot of
+/// [`SLOT_BYTES`] per [`GROUP_MS`] group. `video_shift_ms` delays every video block, so each
+/// group's keyframe sits that far after the nominal start its Cue names; it must stay under a
+/// frame, as a real grid offset does, so the frame before each keyframe stays in the group before
+/// (asserted: every group's first video block is a keyframe, CONTRACT's rule).
+fn fixed_layout(src: &[u8], padding: Padding, video_shift_ms: i64) -> Layout {
+    let (id, _, ebml_end) = read_elem(src, 0);
+    assert_eq!(id, ID_EBML);
+    let ebml_head = &src[..ebml_end];
+    let (id, seg_start, seg_end) = read_elem(src, ebml_end);
+    assert_eq!(id, ID_SEGMENT);
+    let (mut info, mut tracks, mut attachments) = (None, None, Vec::new());
+    let mut blocks = Vec::new();
+    let mut p = seg_start;
+    while p < seg_end {
+        let (id, q, end) = read_elem(src, p);
+        match id {
+            ID_INFO => info = Some(elem(ID_INFO, &src[q..end])),
+            ID_TRACKS => tracks = Some(elem(ID_TRACKS, &src[q..end])),
+            ID_ATTACHMENTS => attachments = elem(ID_ATTACHMENTS, &src[q..end]),
+            ID_CLUSTER => {
+                let mut cluster_ms = 0i64;
+                let mut c = q;
+                while c < end {
+                    let (cid, cq, cend) = read_elem(src, c);
+                    let body = &src[cq..cend];
+                    // (where the timestamp sits, whether the block is a keyframe)
+                    let found = match cid {
+                        ID_TIMESTAMP => {
+                            cluster_ms = body.iter().fold(0, |v, &x| (v << 8) | i64::from(x));
+                            None
+                        }
+                        ID_SIMPLE_BLOCK => {
+                            let ts_at = vint_len(body[0]);
+                            Some((ts_at, body[ts_at + 2] & 0x80 != 0))
+                        }
+                        ID_BLOCK_GROUP => {
+                            let (bid, bq, mut g) = read_elem(body, 0);
+                            assert_eq!(bid, ID_BLOCK, "a BlockGroup leads with its Block");
+                            let mut key = true; // a BlockGroup without a ReferenceBlock is a keyframe
+                            while g < body.len() {
+                                let (gid, _, gend) = read_elem(body, g);
+                                key &= gid != ID_REFERENCE_BLOCK;
+                                g = gend;
+                            }
+                            Some((bq + vint_len(body[bq]), key))
+                        }
+                        _ => None,
+                    };
+                    if let Some((ts_at, key)) = found {
+                        let track = body[ts_at - 1] & 0x7f; // one-byte track numbers only
+                        let rel = i16::from_be_bytes([body[ts_at], body[ts_at + 1]]);
+                        let video = track == 1;
+                        let shift = if video { video_shift_ms } else { 0 };
+                        blocks.push(Block { abs_ms: cluster_ms + i64::from(rel) + shift, id: cid, payload: body.to_vec(), ts_at, video, key });
+                    }
+                    c = cend;
+                }
+            }
+            _ => {} // SeekHead, Cues, Tags, Void: rebuilt or dropped
+        }
+        p = end;
+    }
+    let (info, tracks) = (info.expect("an Info element"), tracks.expect("a Tracks element"));
+    let last_ms = blocks.iter().map(|b| b.abs_ms).max().expect("blocks");
+    let groups = (last_ms / GROUP_MS + 1) as u64;
+
+    let cue_len = elem(ID_CUE_POINT, &[uint8(ID_CUE_TIME, 0), elem(ID_CUE_TRACK_POSITIONS, &[uint8(ID_CUE_TRACK, 1), uint8(ID_CUE_CLUSTER_POSITION, 0)].concat())].concat()).len();
+    let cues_len = 4 + 8 + groups as usize * cue_len;
+    let seg_data_at = ebml_head.len() + 4 + 8;
+    let raw = seg_data_at + info.len() + attachments.len() + tracks.len() + cues_len;
+    let header_bytes = (raw + 9).div_ceil(4096) * 4096;
+    let first_slot_rel = (header_bytes - seg_data_at) as u64;
+    let cues = elem(
+        ID_CUES,
+        &(0..groups)
+            .flat_map(|n| {
+                elem(ID_CUE_POINT, &[
+                    uint8(ID_CUE_TIME, n * GROUP_MS as u64),
+                    elem(ID_CUE_TRACK_POSITIONS, &[uint8(ID_CUE_TRACK, 1), uint8(ID_CUE_CLUSTER_POSITION, first_slot_rel + n * SLOT_BYTES as u64)].concat()),
+                ].concat())
+            })
+            .collect::<Vec<u8>>(),
+    );
+    assert_eq!(cues.len(), cues_len);
+
+    let mut out = ebml_head.to_vec();
+    out.extend(enc_id(ID_SEGMENT));
+    out.push(0x01);
+    out.extend_from_slice(&(first_slot_rel + groups * SLOT_BYTES as u64).to_be_bytes()[1..]);
+    for part in [&info, &attachments, &tracks, &cues] {
+        out.extend_from_slice(part);
+    }
+    out.extend(voids(header_bytes - out.len(), SMALL_VOID));
+    assert_eq!(out.len(), header_bytes);
+    for n in 0..groups as i64 {
+        let mut cluster = uint8(ID_TIMESTAMP, (n * GROUP_MS) as u64);
+        let first_video = blocks.iter().find(|b| b.video && (b.abs_ms.max(0) / GROUP_MS) == n);
+        assert!(first_video.is_some_and(|b| b.key), "CONTRACT: group {n}'s first video frame is a keyframe");
+        for b in blocks.iter().filter(|b| (b.abs_ms.max(0) / GROUP_MS) == n) {
+            let rel = i16::try_from(b.abs_ms - n * GROUP_MS).expect("a block's offset in its group fits 16 bits");
+            let mut payload = b.payload.clone();
+            payload[b.ts_at..b.ts_at + 2].copy_from_slice(&rel.to_be_bytes());
+            cluster.extend(elem(b.id, &payload));
+        }
+        let cluster = elem(ID_CLUSTER, &cluster);
+        assert!(cluster.len() + 2 <= SLOT_BYTES, "group {n}'s Cluster ({} bytes) fits its slot", cluster.len());
+        let pad = SLOT_BYTES - cluster.len();
+        out.extend(cluster);
+        out.extend(match padding {
+            Padding::Small => voids(pad, SMALL_VOID),
+            Padding::OneLarge => void(pad),
+        });
+    }
+    assert_eq!(out.len() as u64, header_bytes as u64 + groups * SLOT_BYTES as u64);
+    Layout { bytes: out, header_bytes: header_bytes as u64, groups }
+}
+
+// -- the stand-in relay ---------------------------------------------------------------------------
+
+/// One request the server was sent.
+#[derive(Clone, Debug)]
+struct Seen {
+    /// Which accepted connection carried it (0-based).
+    conn: usize,
+    /// The `Range: bytes=N-` start, `None` without a Range header.
+    range: Option<u64>,
+    at: Instant,
+}
+
+/// What the server does differently from the contract.
+#[derive(Clone, Copy, Default)]
+struct Misbehave {
+    /// Wait this long before answering a Range request.
+    range_delay: Duration,
+    /// Answer the first GET with no `Content-Length` (and close at the end of the body).
+    no_length: bool,
+    /// Answer a Range request from this many bytes AFTER the one asked for, saying so in
+    /// `Content-Range`.
+    range_skew: u64,
+}
+
+#[derive(Default)]
+struct Log {
+    seen: Mutex<Vec<Seen>>,
+    conns: AtomicUsize,
+}
+
+impl Log {
+    fn seen(&self) -> Vec<Seen> {
+        self.seen.lock().unwrap().clone()
+    }
+    fn ranges(&self) -> Vec<Option<u64>> {
+        self.seen().iter().map(|s| s.range).collect()
+    }
+}
+
+use std::sync::atomic::AtomicUsize;
+
+/// A loopback HTTP server: serves `body` by the contract's rules (or a `Misbehave`), keeps a
+/// connection alive between requests, and records every request.
+struct Relay {
+    port: u16,
+    log: Arc<Log>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Relay {
+    fn start(body: Vec<u8>, how: Misbehave) -> Relay {
+        let body = Arc::new(body);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).expect("set_nonblocking");
+        let (log, stop) = (Arc::new(Log::default()), Arc::new(AtomicBool::new(false)));
+        let (accept_log, accept_stop) = (log.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !accept_stop.load(Ordering::Acquire) {
+                match plx_base::testnet::accept(&listener) {
+                    Ok((s, _)) => {
+                        let conn = accept_log.conns.fetch_add(1, Ordering::AcqRel);
+                        let (body, log, stop) = (body.clone(), accept_log.clone(), accept_stop.clone());
+                        std::thread::spawn(move || serve(s, conn, &body, how, &log, &stop));
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(1)),
+                    Err(_) => break,
+                }
+            }
+        });
+        Relay { port, log, stop }
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+/// Read one request head; `None` when the peer closed.
+fn read_head(s: &mut std::net::TcpStream) -> Option<String> {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        match s.read(&mut byte) {
+            Ok(1) => head.push(byte[0]),
+            _ => return None,
+        }
+    }
+    Some(String::from_utf8_lossy(&head).into_owned())
+}
+
+fn range_of(head: &str) -> Option<u64> {
+    head.lines().find_map(|l| {
+        let lower = l.to_ascii_lowercase();
+        let rest = lower.strip_prefix("range:")?.trim().strip_prefix("bytes=")?.to_owned();
+        rest.split('-').next()?.trim().parse().ok()
+    })
+}
+
+fn serve(mut s: std::net::TcpStream, conn: usize, body: &[u8], how: Misbehave, log: &Log, stop: &AtomicBool) {
+    let size = body.len() as u64;
+    while let Some(head) = read_head(&mut s) {
+        let range = range_of(&head);
+        log.seen.lock().unwrap().push(Seen { conn, range, at: Instant::now() });
+        let common = "Content-Type: video/x-matroska\r\nAccept-Ranges: bytes\r\n";
+        let (status, from, close) = match range {
+            Some(n) if n >= size => {
+                let _ = s.write_all(format!("HTTP/1.1 416 Range Not Satisfiable\r\n{common}Content-Range: bytes */{size}\r\nContent-Length: 0\r\n\r\n").as_bytes());
+                continue;
+            }
+            Some(n) => {
+                std::thread::sleep(how.range_delay);
+                let from = (n + how.range_skew).min(size);
+                (format!("206 Partial Content\r\n{common}Content-Range: bytes {from}-{}/{size}\r\nContent-Length: {}\r\n", size - 1, size - from), from, false)
+            }
+            None if how.no_length => ("200 OK\r\nConnection: close\r\n".to_owned() + common, 0, true),
+            None => (format!("200 OK\r\n{common}Content-Length: {size}\r\n"), 0, false),
+        };
+        if s.write_all(format!("HTTP/1.1 {status}\r\n").as_bytes()).is_err() {
+            return;
+        }
+        for chunk in body[from as usize..].chunks(16 * 1024) {
+            if stop.load(Ordering::Acquire) || s.write_all(chunk).is_err() {
+                return;
+            }
+        }
+        if close {
+            return;
+        }
+    }
+}
+
+/// A recording loopback proxy in front of a live relay: the demuxer talks to it, it forwards each
+/// connection to `upstream` unchanged and records the requests exactly like [`Relay`].
+fn proxy(upstream: String) -> (u16, Arc<Log>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    let log = Arc::new(Log::default());
+    let accept_log = log.clone();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let Ok(mut client) = client else { break };
+            let conn = accept_log.conns.fetch_add(1, Ordering::AcqRel);
+            let (log, upstream) = (accept_log.clone(), upstream.clone());
+            std::thread::spawn(move || {
+                let Ok(mut up) = std::net::TcpStream::connect(&upstream) else { return };
+                let mut down = up.try_clone().expect("clone");
+                let mut to_client = client.try_clone().expect("clone");
+                std::thread::spawn(move || { let _ = std::io::copy(&mut down, &mut to_client); });
+                while let Some(head) = read_head(&mut client) {
+                    log.seen.lock().unwrap().push(Seen { conn, range: range_of(&head), at: Instant::now() });
+                    let head = head.lines().map(|l| if l.to_ascii_lowercase().starts_with("host:") { format!("Host: {upstream}") } else { l.to_owned() })
+                        .collect::<Vec<_>>().join("\r\n") + "\r\n";
+                    if up.write_all(head.as_bytes()).is_err() {
+                        return;
+                    }
+                }
+                let _ = up.shutdown(std::net::Shutdown::Both);
+            });
+        }
+    });
+    (port, log)
+}
+
+// -- the demuxer over two lanes -------------------------------------------------------------------
+
+/// One access unit popped from a lane.
+#[derive(Clone, Copy, Debug)]
+struct Au {
+    video: bool,
+    key: bool,
+    pts_ms: i64,
+}
+
+/// `ff::demux` running over two lanes, torn down however the test leaves.
+struct Lanes {
+    video: Box<AuQueue>,
+    audio: Box<AuQueue>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    hs: Box<HttpStream>,
+    /// The last video pts popped, the end of the series a seek breaks.
+    last_video_ms: Option<i64>,
+    /// The demuxer's event log, filled when its thread returns.
+    events: Arc<Mutex<String>>,
+}
+
+/// The lane caps: `Wide` lets the demuxer read a fixture to its end without a consumer; `Narrow`
+/// parks it after about a second of media, so a seek can be armed mid-file.
+#[derive(Clone, Copy)]
+enum Caps {
+    Wide,
+    Narrow,
+}
+
+/// Reset the shared fields one demux run reads, and declare `declared_v` (the Load's video code:
+/// 0 none, 1 H.264, 2 HEVC).
+fn arm(declared_v: u8, subtitle: i32) {
+    FEED_SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
+    FEED_SHARED.desired_audio_idx.store(-1, Ordering::Relaxed);
+    FEED_SHARED.dg_load_v.store(declared_v, Ordering::Relaxed);
+    FEED_SHARED.dg_load_a.store(0, Ordering::Relaxed);
+    FEED_SHARED.dg_demux_exit.store(0, Ordering::Relaxed);
+    FEED_SHARED.file_size.store(-1, Ordering::Relaxed);
+    FEED_SHARED.duration_ns.store(0, Ordering::Relaxed);
+    FEED_SHARED.side_subs_owner.store(false, Ordering::Relaxed);
+    FEED_SHARED.demux_failed.store(false, Ordering::Relaxed);
+    FEED_SHARED.demux_io_failed.store(false, Ordering::Relaxed);
+    FEED_AUDIO.store(true, Ordering::Relaxed);
+    crate::player::ass_source::reset();
+    crate::player::request_subtitle(subtitle);
+}
+
+impl Lanes {
+    fn start(origin: plx_plex::plex::Origin, path: &str, caps: Caps) -> Lanes {
+        let (video_cap, audio_cap) = match caps {
+            Caps::Wide => crate::player::engine::aq_caps(),
+            Caps::Narrow => (48 * 1024, 16 * 1024),
+        };
+        let mut video = plx_play_feed::aq::aq_new(video_cap as c_long);
+        let mut audio = plx_play_feed::aq::aq_new(audio_cap as c_long);
+        let mut hs = plx_net::stream::http_stream_boxed();
+        let (vp, ap, hp) = (
+            SendPtr(&mut *video as *mut AuQueue),
+            SendPtr(&mut *audio as *mut AuQueue),
+            SendPtr(&mut *hs as *mut HttpStream),
+        );
+        let path = path.to_owned();
+        let events = Arc::new(Mutex::new(String::new()));
+        let log = events.clone();
+        let thread = std::thread::spawn(move || {
+            let off = plx_base::task::OffFrame::for_test();
+            plx_base::eventlog::with_private_log(|| {
+                super::test_support::with_demux_session(|session| {
+                    demux(&off, origin, path, "ac3".into(), DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE), session, None, None, vp, ap, hp)
+                });
+                *log.lock().unwrap() = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
+            })
+        });
+        Lanes { video, audio, thread: Some(thread), hs, last_video_ms: None, events }
+    }
+
+    fn local(port: u16, caps: Caps) -> Lanes {
+        Lanes::start(plx_plex::plex::Origin::http("127.0.0.1", i32::from(port)), "/v1/s/fixture/stream.mkv", caps)
+    }
+
+    fn finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(|t| t.is_finished())
+    }
+
+    fn pop(&mut self) -> Option<Au> {
+        for (lane, video) in [(&mut *self.video as *mut AuQueue, true), (&mut *self.audio as *mut AuQueue, false)] {
+            let node = plx_play_feed::aq::aq_pop(lane, std::ptr::null_mut());
+            if !node.is_null() {
+                let (_es, key, pts, _len, _data) = unsafe { plx_play_feed::aq::au_fields(node) };
+                unsafe { libc::free(node as *mut c_void) };
+                if video {
+                    self.last_video_ms = Some(pts / NS_PER_MS);
+                }
+                return Some(Au { video, key: key != 0, pts_ms: pts / NS_PER_MS });
+            }
+        }
+        None
+    }
+
+    /// Pop until the demuxer has ended and both lanes are empty.
+    fn drain_to_end(&mut self) -> Vec<Au> {
+        let until = Instant::now() + DEADLINE;
+        let mut out = Vec::new();
+        loop {
+            match self.pop() {
+                Some(au) => out.push(au),
+                None if self.finished() => {
+                    while let Some(au) = self.pop() {
+                        out.push(au);
+                    }
+                    return out;
+                }
+                None => {
+                    assert!(Instant::now() < until, "the demuxer did not reach the end in {DEADLINE:?}");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        }
+    }
+
+    /// Pop until the first video AU arrives; how long it took.
+    fn first_video(&mut self) -> (Au, Duration) {
+        let began = Instant::now();
+        loop {
+            if let Some(au) = self.pop().filter(|a| a.video) {
+                return (au, began.elapsed());
+            }
+            assert!(began.elapsed() < DEADLINE && !(self.finished() && self.lanes_empty()), "no video AU arrived");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn lanes_empty(&mut self) -> bool {
+        plx_play_feed::aq::aq_bytes(&mut *self.video) == 0 && plx_play_feed::aq::aq_bytes(&mut *self.audio) == 0
+    }
+
+    /// Wait until the demuxer stops filling the lanes (parked on a cap), without popping.
+    fn wait_parked(&mut self) {
+        let until = Instant::now() + DEADLINE;
+        let mut last = (-1, -1);
+        let mut stable_since = Instant::now();
+        loop {
+            let now = (plx_play_feed::aq::aq_bytes(&mut *self.video), plx_play_feed::aq::aq_bytes(&mut *self.audio));
+            if now != last {
+                (last, stable_since) = (now, Instant::now());
+            } else if now.0 > 0 && stable_since.elapsed() > Duration::from_millis(300) {
+                assert!(!self.finished(), "the demuxer ended instead of parking: the lanes are too wide for the fixture");
+                return;
+            }
+            assert!(Instant::now() < until, "the demuxer never parked");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Arm a seek to `target_ms` while the demuxer is parked, then pop until the first video AU
+    /// AFTER the seek: the first one that does not continue the 40 ms series already queued.
+    /// Returns it and the time from arming to its arrival.
+    fn seek(&mut self, target_ms: i64) -> (Au, Duration) {
+        self.seek_where(target_ms, None)
+    }
+
+    /// [`Lanes::seek`] for a stream whose frame grid is unknown (a live relay may encode B-frames,
+    /// so its pts do not form a series): the first video AU within `window_ms` before the target
+    /// is the post-seek one. The caller keeps targets further than that from the play position.
+    fn seek_within(&mut self, target_ms: i64, window_ms: i64) -> (Au, Duration) {
+        self.seek_where(target_ms, Some(window_ms))
+    }
+
+    fn seek_where(&mut self, target_ms: i64, window_ms: Option<i64>) -> (Au, Duration) {
+        self.wait_parked();
+        let armed = Instant::now();
+        FEED_SHARED.seek_to_ns.store(target_ms * NS_PER_MS, Ordering::Release);
+        let mut prev = self.last_video_ms;
+        loop {
+            match self.pop() {
+                Some(au) if au.video => {
+                    if let Some(w) = window_ms {
+                        if (target_ms - w..=target_ms).contains(&au.pts_ms) {
+                            return (au, armed.elapsed());
+                        }
+                        continue;
+                    }
+                    // A post-seek keyframe exactly one frame after the last queued pre-seek pts
+                    // would read as part of the run; no caller's target lands there (each lands on a keyframe
+                    // a group or more past the queued run, or behind it).
+                    if prev.is_some_and(|p| au.pts_ms == p + FRAME_MS) {
+                        prev = Some(au.pts_ms); // still the queued pre-seek run
+                        continue;
+                    }
+                    return (au, armed.elapsed());
+                }
+                Some(_) => {}
+                None => {
+                    assert!(armed.elapsed() < DEADLINE && !(self.finished() && self.lanes_empty()), "no video AU arrived after the seek to {target_ms} ms");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Lanes {
+    fn drop(&mut self) {
+        plx_play_feed::aq::aq_abort(&mut *self.video);
+        plx_play_feed::aq::aq_abort(&mut *self.audio);
+        plx_net::stream::http_shutdown(&mut *self.hs);
+        if let Some(t) = self.thread.take() {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !t.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if t.is_finished() {
+                let _ = t.join();
+            } else if !std::thread::panicking() {
+                panic!("the demuxer did not stop within 10 s of its lanes being aborted");
+            }
+        }
+    }
+}
+
+/// The source, generated once per test, and the bound FFmpeg. `None` (a skip) without the CLI.
+struct Fixture {
+    source: Vec<u8>,
+    _ffmpeg: super::image_subtitle_tests::HostFfmpeg,
+    _scratch: Scratch,
+}
+
+fn fixture(tag: &str) -> Option<Fixture> {
+    if !tool_present("ffmpeg") {
+        assert!(std::env::var_os("CI").is_none(), "{tag}: the ffmpeg CLI is missing under CI");
+        eprintln!("SKIP {tag}: the ffmpeg command line tool is not installed");
+        return None;
+    }
+    let ffmpeg = bind_host_ffmpeg();
+    let scratch = Scratch::new(tag);
+    let source = std::fs::read(generate_source(&scratch.0)).expect("read the source");
+    Some(Fixture { source, _ffmpeg: ffmpeg, _scratch: scratch })
+}
+
+fn keyframes(aus: &[Au]) -> Vec<i64> {
+    aus.iter().filter(|a| a.video && a.key).map(|a| a.pts_ms).collect()
+}
+
+// -- the tests ------------------------------------------------------------------------------------
+
+/// Brief items 1 and 2: the open is ONE request from byte 0 with no Range, nothing near the end
+/// of the file is asked for, and reading on through every slot, past every run of 16 KiB Voids,
+/// opens no further connection. The size and the duration are the file's own.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn the_open_and_a_read_through_every_slot_is_one_request() {
+    let _g = plx_base::testlock::serial();
+    let Some(fx) = fixture("small") else { return };
+    let layout = fixed_layout(&fx.source, Padding::Small, 0);
+    arm(2, -1);
+    let relay = Relay::start(layout.bytes.clone(), Misbehave::default());
+    let mut lanes = Lanes::local(relay.port, Caps::Wide);
+    let aus = lanes.drain_to_end();
+    let seen = relay.log.seen();
+    eprintln!("requests: {:?}, connections {}", relay.log.ranges(), relay.log.conns.load(Ordering::Acquire));
+    assert_eq!(relay.log.ranges(), vec![None], "one request, from byte 0, with no Range");
+    assert_eq!(seen.len(), 1);
+    assert_eq!(relay.log.conns.load(Ordering::Acquire), 1, "one connection");
+    assert_eq!(FEED_SHARED.file_size.load(Ordering::Acquire), layout.bytes.len() as i64, "the size is the file's");
+    assert_eq!(FEED_SHARED.duration_ns.load(Ordering::Acquire), i64::from(SOURCE_S) * 1000 * NS_PER_MS, "the duration is the header's");
+    let expected: Vec<i64> = (0..layout.groups as i64).map(|n| n * GROUP_MS).collect();
+    assert_eq!(keyframes(&aus), expected, "every group's keyframe, in order");
+    let frames = aus.iter().filter(|a| a.video).count() as i64;
+    assert_eq!(frames, i64::from(SOURCE_S) * 1000 / FRAME_MS, "every frame");
+    assert!(aus.iter().any(|a| !a.video), "audio reached its lane");
+    assert!(!FEED_SHARED.demux_failed.load(Ordering::Acquire));
+}
+
+/// Brief item 3: the same read with ONE Void per slot reconnects at each slot, which is the
+/// reason for the contract's 16 KiB rule. `matroskadec` skips an element it does not parse by
+/// `avio_skip(length - 1)` and reads the last byte to detect a cut (`ebml_parse`), so each reopen
+/// asks for the LAST byte of a slot's Void: one byte before the next slot, and for the final slot
+/// the file's last byte.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn one_large_void_per_slot_reconnects_at_every_slot() {
+    let _g = plx_base::testlock::serial();
+    let Some(fx) = fixture("large") else { return };
+    let layout = fixed_layout(&fx.source, Padding::OneLarge, 0);
+    arm(2, -1);
+    let relay = Relay::start(layout.bytes.clone(), Misbehave::default());
+    let mut lanes = Lanes::local(relay.port, Caps::Wide);
+    let aus = lanes.drain_to_end();
+    let ranges = relay.log.ranges();
+    eprintln!("requests: {ranges:?}, connections {}", relay.log.conns.load(Ordering::Acquire));
+    let expected: Vec<Option<u64>> = std::iter::once(None)
+        .chain((1..=layout.groups).map(|n| Some(layout.slot_at(n) - 1)))
+        .collect();
+    assert_eq!(ranges, expected, "one reopen at the end of every slot's Void");
+    assert_eq!(relay.log.conns.load(Ordering::Acquire), layout.groups as usize + 1, "each reopen is a new connection");
+    assert_eq!(keyframes(&aus), (0..layout.groups as i64).map(|n| n * GROUP_MS).collect::<Vec<_>>());
+}
+
+/// Brief item 4: each seek is exactly one Range request, at the first byte of the slot holding the
+/// target, and the first video AU after it is that slot's keyframe: a target on a group's first
+/// frame, one just before a boundary, a backward one, and one in the last group.
+///
+/// The last group is the exception, and it is FFmpeg's: when the index entry found is the LAST
+/// one, `matroska_read_seek` jumps to it, parses Clusters onward looking for a later entry, and
+/// having read the final slot to the end of the file seeks to the entry again. So a seek into the
+/// last group is TWO identical Range requests on two connections, the second after the whole
+/// final slot was read (the relay's "repeats are the same request" rule covers it).
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn a_seek_is_one_range_request_at_the_slot_and_lands_on_its_keyframe() {
+    let _g = plx_base::testlock::serial();
+    let Some(fx) = fixture("seek") else { return };
+    let layout = fixed_layout(&fx.source, Padding::Small, 0);
+    seeks_land(&layout, 0, Misbehave::default());
+}
+
+/// Brief item 5: the Cues name the NOMINAL group starts while each keyframe sits up to a frame
+/// later (here 39 ms, the most a 40 ms frame allows while the frame before the keyframe stays in
+/// the previous group). A seek still lands on the right group's keyframe, including a target
+/// between the nominal start and the keyframe and one just before the next boundary.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn nominal_cue_times_up_to_a_frame_before_the_keyframes_still_land_in_the_group() {
+    let _g = plx_base::testlock::serial();
+    let Some(fx) = fixture("nominal") else { return };
+    let layout = fixed_layout(&fx.source, Padding::Small, FRAME_MS - 1);
+    seeks_land(&layout, FRAME_MS - 1, Misbehave::default());
+}
+
+/// Brief item 6: a relay that takes 3 s to answer a Range request is waited for by the reader
+/// itself (the shorter seek watchdog is the pump's, not the demuxer's).
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn a_range_answer_three_seconds_late_is_tolerated() {
+    let _g = plx_base::testlock::serial();
+    let Some(fx) = fixture("slow") else { return };
+    let layout = fixed_layout(&fx.source, Padding::Small, 0);
+    let took = seeks_land(&layout, 0, Misbehave { range_delay: Duration::from_secs(3), ..Misbehave::default() });
+    assert!(took.iter().all(|t| *t >= Duration::from_secs(3)), "every seek waited for the late answer: {took:?}");
+}
+
+/// Seek a parked demuxer through `layout` (keyframes `shift_ms` after their nominal starts) and
+/// check each seek's request and landing. Returns each seek's time to its first video AU.
+fn seeks_land(layout: &Layout, shift_ms: i64, how: Misbehave) -> Vec<Duration> {
+    arm(2, -1);
+    let relay = Relay::start(layout.bytes.clone(), how);
+    let mut lanes = Lanes::local(relay.port, Caps::Narrow);
+    let (first, _) = lanes.first_video();
+    assert_eq!((first.pts_ms, first.key), (shift_ms, true), "playback starts on group 0's keyframe");
+    let last = layout.groups as i64 - 1;
+    let targets = [
+        (2 * GROUP_MS + shift_ms, 2),         // a group's first frame
+        (4 * GROUP_MS - FRAME_MS / 2, 3),     // just before a boundary
+        (GROUP_MS + shift_ms / 2, 1),         // backward; between the Cue time and the keyframe
+        (last * GROUP_MS + 500, last),        // the last group
+    ];
+    let mut took = Vec::new();
+    for (target_ms, group) in targets {
+        let before = relay.log.seen().len();
+        let (au, elapsed) = lanes.seek(target_ms);
+        let after: Vec<Seen> = relay.log.seen()[before..].to_vec();
+        eprintln!("seek {target_ms} ms: {:?} in {elapsed:?}, requests {:?}", au, after.iter().map(|s| (s.conn, s.range)).collect::<Vec<_>>());
+        let requests = if group == last { 2 } else { 1 };
+        assert_eq!(after.iter().map(|s| s.range).collect::<Vec<_>>(), vec![Some(layout.slot_at(group as u64)); requests],
+            "the seek to {target_ms} ms is {requests} Range request(s), at slot {group}");
+        assert_eq!((au.pts_ms, au.key), (group * GROUP_MS + shift_ms, true), "the seek to {target_ms} ms lands on slot {group}'s keyframe");
+        took.push(elapsed);
+    }
+    took
+}
+
+/// Brief item 7, the first half: a first GET answered with no `Content-Length` leaves the file
+/// unsized, and the pump's in-place seek is gated on a sized file (`pump.rs`, the pending-seek
+/// branch: `file_size > 0`), so such a relay can never be seeked in place.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn a_first_answer_without_content_length_leaves_the_file_unsized() {
+    let _g = plx_base::testlock::serial();
+    let Some(fx) = fixture("unsized") else { return };
+    let layout = fixed_layout(&fx.source, Padding::Small, 0);
+    arm(2, -1);
+    let relay = Relay::start(layout.bytes.clone(), Misbehave { no_length: true, ..Misbehave::default() });
+    let mut lanes = Lanes::local(relay.port, Caps::Narrow);
+    let _ = lanes.first_video();
+    let size = FEED_SHARED.file_size.load(Ordering::Acquire);
+    eprintln!("unsized: file_size={size}, requests {:?}", relay.log.ranges());
+    assert!(size <= 0, "an answer with no Content-Length gives no size (file_size={size}), so the pump refuses an in-place seek");
+}
+
+/// Brief item 7, the second half: a Range answer whose `Content-Range` starts at another byte than
+/// the one asked for is refused by `seek_cb` (`status == 206 && start == target`): its body is
+/// never read, the seek never lands, the reader's heals are refused the same way, and the demuxer
+/// ends on a transport failure.
+///
+/// Observed, not asserted: `av_seek_frame` returns 0 although its reopen was refused, and the
+/// demuxer then reads on from the bytes still in its buffer; in some runs that delivered one
+/// keyframe stamped 10 s (no request for slot 5 was accepted, so it is stale data mislabelled).
+/// That is the app's behaviour after any refused seek, not the relay's to cure.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn a_range_answer_from_the_wrong_byte_is_refused() {
+    let _g = plx_base::testlock::serial();
+    let Some(fx) = fixture("skew") else { return };
+    let layout = fixed_layout(&fx.source, Padding::Small, 0);
+    arm(2, -1);
+    let relay = Relay::start(layout.bytes.clone(), Misbehave { range_skew: 4096, ..Misbehave::default() });
+    let mut lanes = Lanes::local(relay.port, Caps::Narrow);
+    let _ = lanes.first_video();
+    lanes.wait_parked();
+    FEED_SHARED.seek_to_ns.store(4 * GROUP_MS * NS_PER_MS, Ordering::Release);
+    let rest = lanes.drain_to_end();
+    let ranges = relay.log.ranges();
+    eprintln!("skew: requests {ranges:?}; after the seek: keyframes {:?}, {} video AUs, io_failed={}, failed={}",
+        keyframes(&rest), rest.iter().filter(|a| a.video).count(),
+        FEED_SHARED.demux_io_failed.load(Ordering::Acquire), FEED_SHARED.demux_failed.load(Ordering::Acquire));
+    let slot = layout.slot_at(4);
+    assert_eq!(ranges[..2], [None, Some(slot)], "the open, then the seek's request for slot 4");
+    let events = lanes.events.lock().unwrap().clone();
+    assert!(
+        events.contains(&format!("seek_cb reopen refused: status=206 range_start={} wanted={slot}", slot + 4096)),
+        "seek_cb refused the skewed answer",
+    );
+    assert!(!events.lines().any(|l| l.contains("reopen off=") && l.contains("ok=true")), "no reopen was accepted");
+    assert!(
+        !rest.iter().any(|a| a.video && (4 * GROUP_MS..5 * GROUP_MS).contains(&a.pts_ms)),
+        "nothing was delivered as slot 4's: {rest:?}",
+    );
+    assert!(FEED_SHARED.demux_io_failed.load(Ordering::Acquire), "the read ends as a transport failure");
+}
+
+/// Brief item 8: Attachments written BEFORE Tracks are still found, and the subtitle track and its
+/// font reach the ASS store exactly as they do from the ordinary file `ffmpeg` wrote.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn attachments_before_tracks_reach_the_same_places() {
+    let _g = plx_base::testlock::serial();
+    let _reset = super::image_subtitle_tests::AssReset; // the ASS store and the subtitle request start clean after
+    let Some(fx) = fixture("attach") else { return };
+    let layout = fixed_layout(&fx.source, Padding::Small, 0);
+    let read = |bytes: Vec<u8>| {
+        arm(2, 0);
+        let relay = Relay::start(bytes, Misbehave::default());
+        let mut lanes = Lanes::local(relay.port, Caps::Wide);
+        let _ = lanes.drain_to_end();
+        let (_, fonts) = crate::player::ass_source::font_snapshot();
+        let source = crate::player::ass_source::selected(0).expect("the ASS track is in the store");
+        let crate::player::ass::Content::Embedded { header, events, fonts: track_fonts } = &source.content else {
+            panic!("an embedded track");
+        };
+        (fonts.to_vec(), header.to_vec(), events.to_vec(), track_fonts.to_vec())
+    };
+    let ordinary = read(fx.source.clone());
+    let fixed = read(layout.bytes.clone());
+    eprintln!(
+        "fonts {:?}, events {:?}",
+        fixed.0.iter().map(|f| (&f.name, f.data.len())).collect::<Vec<_>>(),
+        fixed.2.iter().map(|e| (e.start_ms, e.duration_ms)).collect::<Vec<_>>()
+    );
+    assert_eq!(fixed.0.len(), 1, "the one attached font reached the store");
+    assert_eq!(fixed.0, ordinary.0, "the store's fonts");
+    assert_eq!(fixed.1, ordinary.1, "the track's header");
+    assert_eq!(fixed.2.len(), 3, "every event");
+    assert_eq!(fixed.2, ordinary.2, "the track's events");
+    assert_eq!(fixed.3, ordinary.3, "the track's fonts");
+}
+
+/// Brief item 9: the Load's declared codec is checked against the file: `hevc` plays, `h264` is
+/// refused as a mismatch.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn the_declared_codec_must_be_hevc() {
+    let _g = plx_base::testlock::serial();
+    let Some(fx) = fixture("codec") else { return };
+    let layout = fixed_layout(&fx.source, Padding::Small, 0);
+    let mismatch = crate::player::demux_session::demux_exit_latch(plx_playback_contract::demux::DemuxFault::LoadMismatch);
+    for (declared, plays) in [(2u8, true), (1u8, false)] {
+        arm(declared, -1);
+        let relay = Relay::start(layout.bytes.clone(), Misbehave::default());
+        let mut lanes = Lanes::local(relay.port, Caps::Wide);
+        let aus = lanes.drain_to_end();
+        let exit = FEED_SHARED.dg_demux_exit.load(Ordering::Acquire);
+        assert_eq!(aus.iter().any(|a| a.video), plays, "declared {declared}: video delivered");
+        assert_eq!(exit == mismatch, !plays, "declared {declared}: exit latch {exit} (LoadMismatch is {mismatch})");
+    }
+}
+
+/// Brief step 4: the harness for a running relay. `PLX_RELAY_STREAM_URL=http://<host>:<port>/v1/s/<id>/stream.mkv`
+/// (from a `/v1/open`); `PLX_RELAY_SEEKS_MS` optionally lists seek targets (default: a third, two
+/// thirds and back to the start of `PLX_RELAY_DURATION_MS`, default 60000; keep them more than
+/// two groups apart) and `PLX_RELAY_GROUP_MS` the group length (default 2000). Prints each request,
+/// the time to the first video packet and each seek's time to its first video packet; asserts only
+/// that each seek lands on a keyframe in the target's group or the one before. A seek into the
+/// file's last group is two requests (see the seek test), any other one.
+///
+/// `cargo test --lib -p plx_media ff::relay_layout_tests::a_live_relay_stream_is_measured --
+/// --ignored --nocapture`, with `PLX_FFMPEG_DIR` as for the other tests.
+#[test]
+#[ignore = "drives a live relay: set PLX_RELAY_STREAM_URL"]
+fn a_live_relay_stream_is_measured() {
+    let _g = plx_base::testlock::serial();
+    let Ok(url) = std::env::var("PLX_RELAY_STREAM_URL") else {
+        eprintln!("SKIP: PLX_RELAY_STREAM_URL is not set");
+        return;
+    };
+    let rest = url.strip_prefix("http://").expect("a plain http:// relay URL");
+    let (authority, path) = rest.split_at(rest.find('/').expect("a path"));
+    let _ffmpeg = bind_host_ffmpeg();
+    let duration_ms: i64 = std::env::var("PLX_RELAY_DURATION_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(60_000);
+    let targets: Vec<i64> = std::env::var("PLX_RELAY_SEEKS_MS").ok()
+        .map(|v| v.split(',').filter_map(|t| t.trim().parse().ok()).collect())
+        .unwrap_or_else(|| vec![duration_ms / 3, 2 * duration_ms / 3, 0]);
+    let group_ms: i64 = std::env::var("PLX_RELAY_GROUP_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(GROUP_MS);
+    arm(2, -1);
+    let (port, log) = proxy(authority.to_owned());
+    let began = Instant::now();
+    let mut lanes = Lanes::start(plx_plex::plex::Origin::http("127.0.0.1", i32::from(port)), path, Caps::Narrow);
+    let (first, to_first) = lanes.first_video();
+    eprintln!("live: open → first video AU {first:?} in {to_first:?}; requests {:?}", log.ranges());
+    for target in targets {
+        let before = log.seen().len();
+        let (au, took) = lanes.seek_within(target, 2 * group_ms);
+        let after: Vec<Option<u64>> = log.seen()[before..].iter().map(|s| s.range).collect();
+        eprintln!("live: seek {target} ms → {au:?} in {took:?}; requests {after:?}");
+        assert!(au.key && au.pts_ms > target - 2 * group_ms, "the seek to {target} ms lands on a keyframe of its group");
+    }
+    let at: Vec<(usize, Option<u64>, Duration)> = log.seen().iter().map(|s| (s.conn, s.range, s.at.duration_since(began))).collect();
+    eprintln!("live: total {:?}, {} connections; requests (connection, range, sent at) {at:?}", began.elapsed(), log.conns.load(Ordering::Acquire));
+}
