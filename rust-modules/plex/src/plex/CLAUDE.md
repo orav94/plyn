@@ -542,8 +542,8 @@ a dead source is **absent** from Home and states itself in its own library secti
   list at that re-sign-in. An unnamed roster leaves it. `profile_prefs` is account-bound (`ACCOUNT_BOUND_PREFERENCES`, so
   sign-out drops it and the legacy keys stay). Who is seated is `session::Seat`
   (`Seat::of(profile, stamp)`, `current_seat()`); the live cells follow it in `plx_media::route`.
-  **The PC shader relay's settings** (`session/relay_options.rs`) follow the same split: its four
-  scalars (`relay_engine`, `relay_fallback`, `relay_cache`, `relay_window_min`) are per-profile rows
+  **The PC shader relay's settings** (`session/relay_options.rs`) follow the same split: its
+  scalars (`relay_engine`, `relay_fallback`, `relay_cache`, `relay_window_min`, `relay_preset`) are per-profile rows
   with frozen top-level fallbacks like `uri_engine`; the profile's library selection
   (`relay_libraries`, `(machine_id, key)` pairs) is a field of its `profile_prefs` record, bounded by
   `RELAY_LIBRARIES_BUDGET_BYTES` and written only through `persist_profile_relay_libraries`; and the

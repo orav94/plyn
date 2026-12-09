@@ -681,7 +681,7 @@ pub(super) fn projected_document(
 /// the loaded envelope, ledger and any pending refresh are in hand, and future preference keys
 /// preserved above count), and if it would not fit, regenerable Frame-0 hints and per-profile
 /// memory are shed from the payload — `server_catalog`, `movie_track_memory`, `track_memory`, `subtitle_offsets`,
-/// `version_choices`, then `library_sorts` (`prefs::shed_memory`) — only as far as the document
+/// `version_choices`, `relay_choices`, then `library_sorts` (`prefs::shed_memory`) — only as far as the document
 /// needs.
 ///
 /// Returns the lists that lost entries and how many. Nothing is ever refused here: if everything

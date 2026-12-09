@@ -676,7 +676,7 @@ full-screen sheet. All three are modal while open: they take every key, and BACK
 - **More** opens a popover led by the **Quality** ladder — Auto plus the fixed rungs — then
   **Playback speed** (0.5× to 2×, Plex Web's seven, back to Normal on a new item; a pick reloads the
   stream at the same position; shown only where the playback can play a speed — not over segmented
-  HLS, and not above 60 fps fed), with an *Options* section beneath them: **Shader relay** while the PC shader relay could play the title (an On/Off switch that reloads it at the same position on the other route and is remembered for the show; `docs/pc-shader-relay.md`), **Stats for nerds**, an On/Off toggle that overlays live playback
+  HLS, and not above 60 fps fed), with an *Options* section beneath them: **Shader relay** while the PC shader relay could play the title (an On/Off switch that reloads it at the same position on the other route and is remembered for the show; `docs/pc-shader-relay.md`), **Relay preset** beneath it while the play is relayed (a page of Automatic and the six modes; a pick becomes the profile's default and reloads the play), **Stats for nerds**, an On/Off toggle that overlays live playback
   statistics, plus **Send diagnostics** when that row is enabled. LEFT/RIGHT are deliberately
   swallowed here: it is one column.
 

@@ -143,6 +143,7 @@ address while the relay is On, or On) opens its own page (`screens/src/preferenc
 | Relay player | picker: Off, On | `relay_engine` |
 | Address | the television keyboard; OK parses it with `plex::relay_address`, an empty field clears it | `relay_address` |
 | Libraries | a page with a switch per movie and show library (the Favorite libraries list) | `relay_libraries` |
+| Preset | picker: Automatic, A, B, C, A+A, B+B, C+A | `relay_preset` |
 | Cache | picker: Window, Whole file | `relay_cache` |
 | Window length | LEFT / RIGHT, 2 to 20 minutes (the form's stepped row, `FormSection::stepped`) | `relay_window_min` |
 | If the relay is unavailable | picker: Next player, Standard | `relay_fallback` |

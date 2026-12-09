@@ -37,9 +37,9 @@ and its operator. Płyń’s developer does not receive them.
 
 The relay player is off unless you turn it on (Settings > Video & playback > Relay player). When it
 is on, Płyń contacts the address you typed, which must be a private address on your own network,
-for the libraries you selected. For each title it plays that way it sends the relay the server's
+for the libraries you selected and for shows you turned the relay on for in the player's menu. For each title it plays that way it sends the relay the server's
 identifier, the file's path on that server, the position playback starts from, your cache mode and
-window length, and the player's client and session identifiers. It sends no account credential. The relay is a program you run on your own computer; Płyń’s developer
+window length, the preset if you chose a fixed one, and the player's client and session identifiers. It sends no account credential. The relay is a program you run on your own computer; Płyń’s developer
 receives nothing from it.
 
 ## Data stored on this television

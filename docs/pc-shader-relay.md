@@ -9,8 +9,8 @@ The stored settings are in `docs/playback-settings.md`, "Relay".
 
 ## The viewer's side
 
-Everything is under Settings > Video & playback > **Relay player**, and nothing changes until the
-viewer turns it on: **Off** is the default, and while it is Off the app contacts no relay and plays
+Setup is under Settings > Video & playback > **Relay player** (the player's menu adds a per-show
+switch and the preset, described below), and nothing changes until the viewer turns it on: **Off** is the default, and while it is Off the app contacts no relay and plays
 every title as before. The stored keys and their scopes are in
 [`playback-settings.md`](playback-settings.md#relay-pc-shader-relay), which also describes each row.
 
