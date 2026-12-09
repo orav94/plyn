@@ -121,6 +121,14 @@ pub(crate) fn apply_more_action(ps: &mut plx_media::route::PlaybackSession, pa: 
                     plx_media::route::ViewerReconfigure::Relay(!on), position, paused);
             }
         }
+        // The Relay preset page: stored for the profile, then, while the play is relayed and the
+        // pick does not name the preset already playing, the title is re-asked of the relay at the
+        // viewer's position through the same reload door (`route::set_relay_preset`).
+        plx_appkit::more_menu::Action::SetRelayPreset(preset) => {
+            let position = plx_media::player::intended_pos_known_ns(ps);
+            let paused = pa.backend_viewer_paused();
+            let _ = plx_media::route::set_relay_preset(ps, bridge.metadata_mut(), preset, position, paused);
+        }
         // A rung of the playback-quality ladder — a routing POLICY, not a number handed to a
         // running stream. Not deferred either: `route::set_quality` re-asks the routing question
         // for the playback on screen and reloads only when the answer changed.

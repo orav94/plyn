@@ -294,8 +294,16 @@ pub(crate) const NEED_H: f32 = 600.0;
 /// a playback happens to offer, and the HUD lint (`hud_format::lint_menus`, M2) asks the same function for
 /// the most rows a package can fold. `root_height_is_the_tables` pins the three numbers to the real table.
 pub(crate) fn need_h(folded: usize) -> f32 {
+    root_need_h(folded, 0)
+}
+
+/// [`need_h`] for a root that also lists `relay_rows` of the relay's rows (the Relay switch, and
+/// the Relay preset row under it while the play is relayed), each [`RELAY_ROW_H`]. A playback
+/// without the relay asks exactly what [`need_h`] asks; the count is fixed when the menu opens
+/// ([`MoreMenuState::open_focused`]), so the side does not change between pages.
+fn root_need_h(folded: usize, relay_rows: usize) -> f32 {
     let root = if folded == 0 { ROOT_BASE_H } else { ROOT_BASE_H + FOLDED_SECTION_H + FOLDED_ROW_H * folded as f32 };
-    NEED_H.max(root)
+    NEED_H.max(root + RELAY_ROW_H * relay_rows as f32)
 }
 
 /// The root's height with Quality, Speed, Stats for nerds and Send diagnostics and no folded row.
@@ -304,6 +312,8 @@ const ROOT_BASE_H: f32 = 344.0;
 const FOLDED_ROW_H: f32 = 60.0;
 /// The gap the folded section adds between Speed and Options.
 const FOLDED_SECTION_H: f32 = 24.0;
+/// One of the relay's rows in Options: a compact table row, as a folded row.
+const RELAY_ROW_H: f32 = 60.0;
 
 /// The hand-assigned focus key of each row. `SetQuality` rungs are an exhaustive match, so a new
 /// rung cannot compile without claiming a key; none of these is a discriminant, a position or a
@@ -512,12 +522,14 @@ fn relay_preset_label(preset: plx_plex::plex::session::RelayPreset) -> std::borr
 
 /// **The Relay preset row's value: "{stored} · {playing}"**, on [`quality_readout`]'s rule: the
 /// second word is the relay's name for the preset on screen, left out only when it would repeat
-/// the first ("B+B", not "B+B · B+B"). Automatic always shows the relay's choice.
+/// the first ("B+B", not "B+B · B+B"). Automatic always shows the relay's choice, and reads by the
+/// Quality row's short word ("Auto · A+A", as "Auto · 720p"): the page keeps the full "Automatic".
 fn relay_preset_readout(stored: plx_plex::plex::session::RelayPreset, playing: &str) -> String {
     if stored.label() == Some(playing) || playing.is_empty() {
         return relay_preset_label(stored).into_owned();
     }
-    format!("{} \u{b7} {playing}", relay_preset_label(stored))
+    let first = stored.label().unwrap_or_else(plx_os::i18n::msg::settings_playback_auto);
+    format!("{first} \u{b7} {playing}")
 }
 
 /// A speed's name: `Normal` at 1x, else the multiplier (`plx_media::player::rate_name`).
@@ -594,7 +606,8 @@ impl MoreCore {
                 Page::new(speed_form(ps, self.speed, &self.speeds), MorePage::Speed.title())
                     .initial(Some(MoreRow::Act(Action::SetSpeed(self.speed))))
             }),
-            Some(MorePage::RelayPreset) => self.presets.playing.is_some().then(|| {
+            // listed under the Relay switch only, so offered with it
+            Some(MorePage::RelayPreset) => (self.relay.is_some() && self.presets.playing.is_some()).then(|| {
                 Page::new(relay_preset_form(ps, self.presets.stored), MorePage::RelayPreset.title())
                     .initial(Some(MoreRow::Act(Action::SetRelayPreset(self.presets.stored))))
             }),
@@ -606,12 +619,12 @@ impl MoreCore {
 /// sheet's dim weight (the player's Tracks menu is darker). The anchor is the rect the host names, the segment's
 /// ([`MoreMenuState::new_folded_with_quality`]); every page opens on the side the root's tallest shape holds
 /// ([`need_h`] of the `folded` rows it lists).
-fn host(anchor: Rect, folded: usize) -> Host {
+fn host(anchor: Rect, folded: usize, relay_rows: usize) -> Host {
     Host::Video {
         anchor: bits(anchor),
         placement: plx_ui::popover::Placement::PLAYER_MENU,
         shade: Shade::Sheet,
-        need_h: Some(need_h(folded)),
+        need_h: Some(root_need_h(folded, relay_rows)),
     }
 }
 
@@ -634,8 +647,9 @@ impl MoreMenuState {
         let speed = plx_media::player::selected_rate(ps).unwrap_or(plx_media::player::RATE_NORMAL);
         let speeds = plx_media::player::speed_offer(ps);
         // a short action list: BODY labels, like the profile menu
-        let mut menu = Menu::new(host(anchor, folded.len()), Class::Action, plx_ui::table_screen::BAND_BASE);
         let presets = RelayPresets::of(ps, preset);
+        let relay_rows = usize::from(relay.is_some()) + usize::from(relay.is_some() && presets.playing.is_some());
+        let mut menu = Menu::new(host(anchor, folded.len(), relay_rows), Class::Action, plx_ui::table_screen::BAND_BASE);
         let core = MoreCore { rows, forced, current, speed, speeds, relay, presets, folded };
         menu.step(Event::ReplaceRoot { slide: None }, &mut |p| core.build(ps, p));
         let mut st = MoreMenuState { core, menu };
@@ -1118,7 +1132,7 @@ mod tests {
         let ps = plx_media::route::PlaybackSession::default();
         let rows = rows_for(forced, None);
         let core = MoreCore { rows, forced, current, speed: plx_media::player::RATE_NORMAL, speeds: plx_media::player::PLAY_RATES.to_vec(), relay: None, presets: RelayPresets::default(), folded: Vec::new() };
-        let mut menu = Menu::new(host(crate::player_hud::classic::ctrl_row_hit_rect(), 0), Class::Action, plx_ui::table_screen::BAND_BASE);
+        let mut menu = Menu::new(host(crate::player_hud::classic::ctrl_row_hit_rect(), 0, 0), Class::Action, plx_ui::table_screen::BAND_BASE);
         menu.form_mut().set_or_open(root_form(&ps, &core.rows, forced, current, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, None, &RelayPresets::default(), &[]), None);
         MoreMenuState { core, menu }
     }
@@ -1330,6 +1344,94 @@ mod tests {
         assert_eq!(st.menu.form().selected_id(), Some(&MoreRow::OpenSpeed), "on the row that opened it");
     }
 
+    /// A menu whose root lists the Relay switch on (the play is relayed) and the Relay preset row
+    /// with `stored` and the relay's answer `playing`.
+    pub(super) fn relayed_menu(ps: &plx_media::route::PlaybackSession, stored: RelayPreset, playing: Option<&str>) -> MoreMenuState {
+        let mut st = MoreMenuState::new(ps);
+        let presets = RelayPresets { stored, playing: playing.map(str::to_owned) };
+        let rows = rows_for(false, Some(true));
+        st.menu.form_mut().set(root_form(ps, &rows, false, Quality::Auto, 1000, &plx_media::player::PLAY_RATES, Some(true), &presets, &[]), None);
+        (st.core.rows, st.core.relay, st.core.presets) = (rows, Some(true), presets);
+        st
+    }
+
+    use plx_plex::plex::session::RelayPreset;
+
+    /// **The Relay preset row sits directly under the Relay switch, only while the play is
+    /// relayed**, and reads "{stored} · {playing}" on the Quality row's rule: Automatic always
+    /// shows the relay's choice, a fixed preset alone when it is the one playing (whole names: `A`
+    /// is not `A+A`).
+    #[test]
+    fn the_relay_preset_row_is_under_the_switch_while_relayed_and_reads_choice_then_playing() {
+        plx_media::speed_audio::force_speed_decoder_for_test(true); // a host test loads no FFmpeg
+        let ps = plx_media::route::PlaybackSession::default();
+        let auto = plx_os::i18n::msg::settings_playback_auto();
+        for (stored, playing, want) in [
+            (RelayPreset::Auto, "A+A", format!("{auto} \u{b7} A+A")),
+            (RelayPreset::BB, "B+B", "B+B".to_owned()),
+            (RelayPreset::BB, "A+A", "B+B \u{b7} A+A".to_owned()),
+            (RelayPreset::A, "A+A", "A \u{b7} A+A".to_owned()),
+        ] {
+            let mut st = relayed_menu(&ps, stored, Some(playing));
+            let form = st.menu.form();
+            let switch = form.index_of(&MoreRow::Act(Action::ToggleRelay)).expect("the switch");
+            assert_eq!(form.index_of(&MoreRow::OpenRelayPreset), Some(switch + 1), "directly under the switch");
+            assert_eq!(value_of(&mut st, MoreRow::OpenRelayPreset), Some(want), "{stored:?} playing {playing}");
+        }
+        let st = relayed_menu(&ps, RelayPreset::BB, None);
+        assert!(st.menu.form().index_of(&MoreRow::OpenRelayPreset).is_none(), "a play the relay does not process lists no row");
+        assert!(st.menu.form().index_of(&MoreRow::Act(Action::ToggleRelay)).is_some(), "the switch stays");
+        let mut plain = MoreMenuState::new(&ps);
+        assert!(plain.menu.form().index_of(&MoreRow::OpenRelayPreset).is_none(), "an idle session lists no row");
+        plain.push_page(&ps, MorePage::RelayPreset);
+        assert_eq!(plain.page(), None, "and has no page to open");
+    }
+
+    /// **The Relay preset page** lists Automatic then Anime4K's six modes, the stored one checked
+    /// and focused; a row commits its own preset, and BACK returns to the row that opened it.
+    #[test]
+    fn the_relay_preset_page_offers_the_seven_presets_with_the_stored_one_checked() {
+        plx_media::speed_audio::force_speed_decoder_for_test(true); // a host test loads no FFmpeg
+        let ps = plx_media::route::PlaybackSession::default();
+        let mut st = relayed_menu(&ps, RelayPreset::BB, Some("A+A"));
+        st.focus_key(MoreRow::OpenRelayPreset.key().0);
+        st.push_page(&ps, MorePage::RelayPreset);
+        assert_eq!(st.page(), Some(MorePage::RelayPreset));
+        assert_eq!(st.menu.form().table.title(), Some("Relay preset"));
+        let ids: Vec<MoreRow> = (0..st.menu.form().table.n_rows() as usize).filter_map(|i| st.menu.form().id_at(i).copied()).collect();
+        let want: Vec<MoreRow> = RelayPreset::LADDER.iter().map(|p| MoreRow::Act(Action::SetRelayPreset(*p))).collect();
+        assert_eq!(ids, want, "Automatic, then A, B, C, A+A, B+B, C+A");
+        assert_eq!(st.menu.form().selected_id(), Some(&MoreRow::Act(Action::SetRelayPreset(RelayPreset::BB))), "on the stored one");
+        for p in RelayPreset::LADDER {
+            assert_eq!(checked(&mut st, MoreRow::Act(Action::SetRelayPreset(p))), p == RelayPreset::BB, "{p:?}");
+        }
+        let i = st.menu.form().index_of(&MoreRow::Act(Action::SetRelayPreset(RelayPreset::CA))).unwrap();
+        match st.menu.form().activate(i) {
+            Some(Activation::Action(got)) => assert_eq!(got, Action::SetRelayPreset(RelayPreset::CA)),
+            _ => panic!("a preset row must commit its own preset"),
+        }
+        let height = st.menu.form().table.measured_height();
+        assert!(height <= NEED_H, "the Relay preset page is {height} px, taller than NEED_H {NEED_H}");
+        assert!(st.pop(&ps), "BACK returns to the root");
+        assert_eq!(st.menu.form().selected_id(), Some(&MoreRow::OpenRelayPreset), "on the row that opened it");
+    }
+
+    /// Every focus key and accessibility name of the new rows is its own: no preset shares a key
+    /// with another row of the menu, and each names its wire word.
+    #[test]
+    fn the_relay_preset_rows_have_their_own_keys_and_names() {
+        let mut keys: Vec<u32> = RelayPreset::LADDER.iter().map(|p| Action::SetRelayPreset(*p).key().0).collect();
+        assert_eq!(keys, (50..=56).collect::<Vec<_>>());
+        keys.extend([MoreRow::OpenQuality.key().0, MoreRow::OpenSpeed.key().0, MoreRow::OpenRelayPreset.key().0,
+            Action::ToggleRelay.key().0, Action::ToggleStats.key().0, Action::SendDiagnostics.key().0, Action::None.key().0]);
+        let n = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), n, "no two rows share a key");
+        assert_eq!(MoreRow::Act(Action::SetRelayPreset(RelayPreset::BB)).a11y_path(), A11yPath::new().name("preset").name("bb"));
+        assert_eq!(MoreRow::OpenRelayPreset.a11y_path(), A11yPath::new().name("relay_preset"));
+    }
+
     /// **`open_more {page: speed}` opens the Speed page itself** — no drill-in press, no slide —
     /// on the current speed, and BACK returns to the root on the row that would have opened it. A
     /// playback that takes one speed only has no Speed page to open, so it is the ordinary root
@@ -1417,7 +1519,7 @@ mod tests {
             presets: RelayPresets::default(),
             folded: Vec::new(),
         };
-        let mut menu = Menu::new(host(crate::player_hud::classic::ctrl_row_hit_rect(), 0), Class::Action, plx_ui::table_screen::BAND_BASE);
+        let mut menu = Menu::new(host(crate::player_hud::classic::ctrl_row_hit_rect(), 0, 0), Class::Action, plx_ui::table_screen::BAND_BASE);
         menu.form_mut().set(quality_form(&ps, &rows, Quality::Auto), None);
         let st = MoreMenuState { core, menu };
         for a in rows_for(false, None).into_iter().filter(|a| matches!(a, Action::SetQuality(_))) {
@@ -1830,7 +1932,7 @@ mod focus_tests {
             presets: RelayPresets::default(),
             folded: Vec::new(),
         };
-        let mut menu = Menu::new(host(crate::player_hud::classic::ctrl_row_hit_rect(), 0), Class::Action, plx_ui::table_screen::BAND_BASE);
+        let mut menu = Menu::new(host(crate::player_hud::classic::ctrl_row_hit_rect(), 0, 0), Class::Action, plx_ui::table_screen::BAND_BASE);
         *menu.form_mut() = form;
         MoreMenuState { core, menu }
     }
@@ -2053,6 +2155,15 @@ mod focus_tests {
             let mut page = MoreMenuState::new(&ps);
             page.focus_key(MoreRow::OpenSpeed.key().0);
             page.push_page(&ps, MorePage::Speed);
+            check(language.tag(), page.menu.form());
+            // the relayed root reading out the longest preset value, and the Relay preset page
+            for stored in plx_plex::plex::session::RelayPreset::LADDER {
+                let st = super::tests::relayed_menu(&ps, stored, Some("C+A"));
+                check(language.tag(), st.menu.form());
+            }
+            let mut page = super::tests::relayed_menu(&ps, plx_plex::plex::session::RelayPreset::Auto, Some("C+A"));
+            page.push_page(&ps, MorePage::RelayPreset);
+            assert_eq!(page.page(), Some(MorePage::RelayPreset));
             check(language.tag(), page.menu.form());
             // the root with every command folded, which no package can exceed, under both readings of Go to
             // (a show's and a movie's) and the longest quality readout
@@ -2531,6 +2642,14 @@ mod folded_tests {
             let formula = if n == 0 { ROOT_BASE_H } else { ROOT_BASE_H + FOLDED_SECTION_H + FOLDED_ROW_H * n as f32 };
             assert_eq!(form.table.measured_height(), formula, "{n} folded rows");
             assert_eq!(need_h(n), NEED_H.max(formula), "{n}");
+            // relayed: the Relay switch and, under it, the Relay preset row
+            let mut relayed = rows.clone();
+            relayed.insert(2, Action::ToggleRelay);
+            let presets = RelayPresets { stored: plx_plex::plex::session::RelayPreset::Auto, playing: Some("A+A".into()) };
+            let mut form = FormTable::with_class(plx_ui::table_screen::BAND_BASE, Class::Action);
+            form.set_or_open(root_form(&ps, &relayed, false, plx_media::route::Quality::Auto, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, Some(true), &presets, &folded), None);
+            assert_eq!(form.table.measured_height(), formula + 2.0 * RELAY_ROW_H, "{n} folded rows, relayed: {relayed:?}");
+            assert_eq!(root_need_h(n, 2), NEED_H.max(formula + 2.0 * RELAY_ROW_H), "{n}, relayed");
         }
     }
 }

@@ -3,5 +3,5 @@
   "player.relay.busy": "Relé de shaders ocupado. A reproduzir sem ele.",
   "player.relay.failed": "O relé de shaders parou. A continuar noutro leitor.",
   "player.relay.toggle": "Relé de shaders",
-  "player.relay.preset": "Predefinição do relé"
+  "player.relay.preset": "Modo do relé"
 }
