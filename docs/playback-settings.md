@@ -94,6 +94,32 @@ handoff to Standard. When a play stays on Standard with Experimental on, the eve
 in one line, `uri: original declined (<reason>)` (`docs/uri-mode.md`, "Why a play stayed in Standard"); that line
 is local and nothing about this setting is sent to telemetry or diagnostics.
 
+## Relay (PC shader relay)
+
+The relay is a player that plays a title through a service on a PC on the same network, which
+upscales it with shaders before the television shows it. Its stored settings
+(`plex/src/plex/session/relay_options.rs`); the Settings page that writes them and the playback
+that reads them are separate:
+
+| Key | Scope | Values | Default |
+|---|---|---|---|
+| `relay_engine` | profile | `off`, `on` | `off` |
+| `relay_fallback` | profile | `next` (the next player in the order), `standard` | `next` |
+| `relay_cache` | profile | `window`, `file` | `window` |
+| `relay_window_min` | profile | whole minutes, 2 to 20 | 10 |
+| `relay_libraries` | profile | libraries, each `{machine_id, key}` (at most 2 KiB stored) | empty |
+| `relay_address` | install | `http://a.b.c.d:port`, a private IPv4 address; the port defaults to 8787 | empty |
+
+The four scalars are per-profile rows like Playback engine: a profile's own pick, else the frozen
+top-level key, else the default; garbage and a window outside 2 to 20 read as the default, and a
+default is never written. The library selection lives in the profile's own record, so sign-out
+drops it with the other picks. The address describes the network, not a person: it is shared by
+every profile and kept by sign-out. It is stored only in its normalized form; an address that is
+public, `https://`, carries a path or a `@`, or is a hostname is refused unwritten, and an empty one
+clears it. A resolve captures all of it once (`route::RelayEnv`): Off unless the profile turned the
+relay on, and with it off nothing else is read. With it on, which titles go to the relay and what
+the resolve does with its answer are in `docs/pc-shader-relay.md`, "The route".
+
 ## Plex account preferences
 
 The screen loads and saves the active profile using its own plex.tv credential. A save sends

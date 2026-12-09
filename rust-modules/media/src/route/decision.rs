@@ -7685,6 +7685,11 @@ fn retire_hls_encoder_keep_source(ps: &PlaybackSession, encoder: String) {
 pub fn is_relayed(ps: &PlaybackSession) -> bool {
     ps.cur_relay.is_some()
 }
+/// Test-only: make the session's play relayed (or not) without resolving one.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_relayed_for_test(ps: &mut PlaybackSession, play: Option<super::RelayedPlay>) {
+    ps.cur_relay = play;
+}
 /// The relayed play's facts (preset, output size, relay session), `None` unless [`is_relayed`].
 pub fn relayed_play(ps: &PlaybackSession) -> Option<&super::RelayedPlay> {
     ps.cur_relay.as_ref()
@@ -9074,8 +9079,9 @@ pub fn set_stream_codecs(ps: &mut PlaybackSession, vc: &str, ac: &str) {
 
 /// **The widest raster this session can put through the decoder**, for the Starfish Load's
 /// `adaptiveStreaming` ceiling — `(0, 0)` when nobody said. The pipeline allocates against the
-/// DECLARED ceiling (issue #665), so it must be what is actually fed. Three routes:
+/// DECLARED ceiling (issue #665), so it must be what is actually fed. Four routes:
 ///
+/// * a relayed play: the relay's output size ([`super::RelayedPlay`]), never the source's;
 /// * direct play / remux and the progressive re-encode (`ProgressiveMkv`): the SOURCE's coded
 ///   size (`cur_src`), capped by the session's quality ceiling when one is set. Original and
 ///   Auto-Original carry no ceiling, so direct play declares the source; a fixed quality's forced
@@ -9095,6 +9101,15 @@ pub fn set_stream_codecs(ps: &mut PlaybackSession, vc: &str, ac: &str) {
 pub fn sink_max_raster(ps: &PlaybackSession) -> (u16, u16) {
     let s = &*ps;
     let clamp = |v: i64| u16::try_from(v).unwrap_or(u16::MAX);
+    // A relayed play is fed the relay's output, not the source it read (`docs/pc-shader-relay.md`):
+    // its size as the open's answer named it, or nothing when it named none.
+    if let Some(play) = s.cur_relay.as_ref() {
+        return if play.width > 0 && play.height > 0 {
+            (clamp(i64::from(play.width)), clamp(i64::from(play.height)))
+        } else {
+            (0, 0)
+        };
+    }
     // 0 on either side means "nobody said"; the other side's number wins.
     let axis = |src: u16, cap: i64| match (src, clamp(cap)) {
         (0, c) => c,
@@ -11494,6 +11509,9 @@ impl ResolveEnv {
         self.preview = preview;
         if preview {
             self.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+            // A trailer or hero preview is never relayed (`docs/pc-shader-relay.md`): the relay is
+            // off for it, so nothing about the relay is decided or logged.
+            self.relay = super::RelayEnv::Off;
         }
     }
 
@@ -16518,6 +16536,10 @@ mod carried_audio_tests;
 #[cfg(test)]
 #[path = "plan_audio_enhancement_tests.rs"]
 mod plan_audio_enhancement_tests;
+
+#[cfg(test)]
+#[path = "plan_relay_tests.rs"]
+mod plan_relay_tests;
 
 #[cfg(test)]
 #[path = "decision_audio_enhancement_tests.rs"]

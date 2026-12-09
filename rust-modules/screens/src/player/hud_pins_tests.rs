@@ -471,6 +471,7 @@ impl Chaptered {
         };
         assert!(test_store().run(plx_data::stores::metadata::MetadataCmd::InstallPlaying(Some(
             plx_data::metadata::PlayingItem {
+                library_section_id: 0,
                 sid: plx_plex::plex::ServerId::from_raw(0),
                 rk: "rk".into(),
                 duration_ms: None,

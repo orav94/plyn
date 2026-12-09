@@ -8101,6 +8101,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
             let mut app = self::app();
             app.runtime.bridge(&mut app.bridge).seed_player_compiled(plx_appkit::player_hud::loaded::reference_without_openers_for_test(policy));
             assert!(app.runtime.bridge(&mut app.bridge).metadata_run(plx_data::stores::metadata::MetadataCmd::InstallPlaying(Some(plx_data::metadata::PlayingItem {
+                library_section_id: 0,
                 sid: plx_plex::plex::ServerId::from_raw(0),
                 rk: "rk".into(),
                 duration_ms: None,

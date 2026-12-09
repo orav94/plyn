@@ -1278,6 +1278,25 @@ pub fn http_open_until_result(
     deadline: Instant,
     checkpoint: &mut dyn Checkpoint,
 ) -> Result<(), HttpOpenError> {
+    http_open_until_connect_result(hs, host, port, path, extra, method, CONNECT_TIMEOUT_MS, deadline, checkpoint)
+}
+
+/// [`http_open_until_result`] with the caller's own connect ceiling, for a peer whose absence must
+/// cost less than the ordinary [`CONNECT_TIMEOUT_MS`] (the PC shader relay's `/v1/open`: 700 ms to
+/// connect inside a 3000 ms whole). `deadline` still bounds the whole chain; the shorter of the two
+/// ends the connect.
+#[allow(clippy::too_many_arguments)]
+pub fn http_open_until_connect_result(
+    hs: *mut HttpStream,
+    host: *const c_char,
+    port: c_int,
+    path: *const c_char,
+    extra: *const c_char,
+    method: &str,
+    connect_timeout_ms: c_int,
+    deadline: Instant,
+    checkpoint: &mut dyn Checkpoint,
+) -> Result<(), HttpOpenError> {
     http_open_with_timeouts(
         hs,
         host,
@@ -1285,7 +1304,7 @@ pub fn http_open_until_result(
         path,
         extra,
         method,
-        CONNECT_TIMEOUT_MS,
+        connect_timeout_ms.clamp(1, CONNECT_TIMEOUT_MS),
         MEDIA_RECV_TIMEOUT_MS,
         MEDIA_SEND_TIMEOUT_MS,
         Some(deadline),

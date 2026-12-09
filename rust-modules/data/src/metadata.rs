@@ -1826,6 +1826,10 @@ pub struct Detail {
     /// tone-mapping (a Plex Pass server feature; see docs/plex-pass-audit.md). Any weaker
     /// combination shows nothing.
     pub hdr: bool,
+    /// The library (section key) the item belongs to on its server, `librarySectionID`; 0 when the
+    /// server sent none. The PC shader relay offers only titles of the libraries a profile selected.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub library_section_id: i64,
     /// The video stream's Dolby Vision layering. [`Self::hdr`] answers "should the facts row warn
     /// about tone mapping"; this answers the harder one the PLAY path needs — whether the base
     /// layer alone is a correct picture, i.e. whether direct play is honest for this file. Read by
@@ -2586,6 +2590,7 @@ fn fetch_detail(client: &'static plx_plex::plex::Client, sid: plx_plex::plex::Se
         aspect_ratio: 0.0,
         video: None,
         hdr: false,
+        library_section_id: it.library_section_id,
         dovi: Dovi::default(),
         art: it.art.clone(),
         thumb: it.thumb.clone(),
@@ -2898,6 +2903,7 @@ mod convert_streams_tests {
 /// the ONE version (see `plex::Metadata::media_version`), and both are borrowed from a show's
 /// hero episode by the same call in `backfill_episode`, so they can't describe different files.
 fn parse_streams(it: &plx_plex::plex::Metadata, d: &mut Detail) {
+    d.library_section_id = it.library_section_id;
     d.version_parts = if crate::pms::versions_of(it).is_empty() { Vec::new() } else { version_parts_of(it) };
     if let Some(m) = it.media_version(None).map(|(_, m)| m) {
         d.video_resolution = m.video_resolution.clone();
@@ -3069,6 +3075,9 @@ pub struct PlayingItem {
     /// (`convert_streams`' `hdr`). The SOURCE's fact, not the picture's: a server re-encode to SDR
     /// keeps it true, so the HDR overlay dim also asks the route (`route::overlay_gain`).
     pub hdr: bool,
+    /// The library (section key) the played item belongs to on [`Self::sid`], `librarySectionID`;
+    /// 0 when unknown. What the relay's library selection is checked against.
+    pub library_section_id: i64,
     /// The subtitle half of the pre-play pick this item was planned under ([`PreplayPick::apply`],
     /// the one writer); `Server` when none applies.
     pub sub_choice: SubPick,
@@ -3111,6 +3120,7 @@ impl PlayingItem {
             markers: Vec::new(),
             chapters: Vec::new(),
             hdr: false,
+            library_section_id: 0,
             sub_choice: SubPick::Server,
             versions: Vec::new(),
         }
@@ -3163,6 +3173,7 @@ fn cached_playing(state: &MetadataState, sid: plx_plex::plex::ServerId, rk: &str
             markers: d.markers.clone(),
             chapters: d.chapters.clone(),
             hdr: d.hdr,
+            library_section_id: d.library_section_id,
             sub_choice: SubPick::Server,
             versions: d.versions.clone(),
         })
@@ -3443,6 +3454,7 @@ fn playing_item_of(
         markers,
         chapters,
         hdr,
+        library_section_id: it.map_or(0, |it| it.library_section_id),
         sub_choice: SubPick::Server,
         versions: it
             .filter(|it| it.kind == "movie" || it.kind == "episode")

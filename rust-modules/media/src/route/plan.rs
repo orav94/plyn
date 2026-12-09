@@ -22,6 +22,8 @@ use super::track_memory::{blank_lang, match_audio, memory_subtitle, Miss, SubMod
 // `track-memory:` line), a child module so this file keeps the route plan and the ladder.
 #[path = "plan_memory.rs"]
 mod memory;
+#[path = "plan_relay.rs"]
+pub(super) mod relay;
 pub(super) use memory::external_on_part;
 use memory::{consulted_memory, item_memory, landed_sub_mode, memory_log, memory_subtitle_id, write_back_of};
 #[cfg(test)]
@@ -2024,6 +2026,8 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 None => (None, None),
             },
         };
+        // What an earlier candidate of this resolve made of the relay: one open per resolve at most.
+        let relay_prior: std::cell::RefCell<Option<super::RelayOutcome>> = std::cell::RefCell::new(None);
         let resolve_candidate = |mut plan: Plan,
                                  playing: Option<plx_data::metadata::PlayingItem>,
                                  played: Option<plx_data::metadata::PlayedVersion>,
@@ -2220,6 +2224,59 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 subtitle_sid: source_sub_stream.map_or(0, |sub| sub.id),
                 audio_contract: env.audio_enhancements };
             plan.source_selection = Some(source_selection);
+            // Standard's own verdicts on this original, read by both offers below: the relay's
+            // qualification and the Experimental engine's. The track the URI source would play is the
+            // intended one, with no sibling stand-in, and only the set's own decoder reaches it
+            // ([`uri_original_audio_plays`]).
+            let standard_audio_plays = source_audio.as_ref().is_some_and(|(position, codec, _)| {
+                match usize::try_from(*position).ok().and_then(|i| tracks.get(i)) {
+                    Some(track) => uri_original_audio_plays(&env.caps, env.direct_play_mode,
+                        &track.codec, track.channels, track.sampling_rate),
+                    // No track list: the Media-level codec stands in, as the direct-play decision
+                    // reads it, and no codec at all is a file with no audio.
+                    None => codec.is_empty() || uri_original_audio_plays(&env.caps,
+                        env.direct_play_mode, codec, 0, 0),
+                }
+            });
+            let original_ceiling_kbps = plan.playing.as_ref()
+                .map(|p| ceiling_kbps(p.video_kbps, p.bitrate))
+                .filter(|&kbps| kbps > 0)
+                .unwrap_or(src_kbps);
+            let (original_width, original_height) = plan.playing.as_ref().map_or((0, 0), |p| (p.width, p.height));
+            let quality_allows_original = quality_policy(playback_quality, true, original_ceiling_kbps,
+                original_width, original_height).direct_play
+                && env.direct_play_mode != DirectPlayMode::Disabled;
+            let link_allows_original = client.link() != Some(plx_plex::plex::probe::Location::Relay);
+            // **The relay comes first** (Relay, Experimental, Standard: `plan_relay`). With it off
+            // nothing below is computed and nothing changes.
+            let relay = if env.relay.is_on() {
+                let playing = plan.playing.as_ref();
+                let dovi = playing.map_or(plx_data::metadata::Dovi::NONE, |item| item.dovi);
+                let facts = relay::RelayFacts {
+                    part,
+                    machine_id: if env.machine_id.is_empty() { client.machine_id() } else { &env.machine_id },
+                    section: playing.map_or(0, |p| p.library_section_id),
+                    hdr: playing.is_some_and(|p| p.hdr),
+                    dolby_vision: dovi.present,
+                    width: original_width,
+                    height: original_height,
+                    audio_plays: standard_audio_plays,
+                    container_plays: streamable,
+                    quality_allows_original,
+                    link_allows_original,
+                    subtitle_burn: env.sub_sid > 0,
+                    session: &session,
+                    client_id: client.client_identifier(),
+                };
+                let prior = relay_prior.borrow().clone();
+                let decision = relay::decide_relay(env, &facts, prior.as_ref());
+                *relay_prior.borrow_mut() = decision.outcome.clone();
+                decision
+            } else {
+                relay::RelayDecision::OFF
+            };
+            plan.relay = relay.outcome.clone();
+            let relay_blocks_experimental = relay.accepted.is_some() || relay.skip_experimental;
             // The guards that skip qualification, and the reason each leaves on the plan.
             plan.uri_decline = match env.uri_preflight_port.as_ref() {
                 None => Some(super::uri_preflight::UriDecline::NoPort),
@@ -2229,7 +2286,8 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                     Some(super::uri_preflight::UriDecline::TrackPickUnresolved),
                 Some(_) => None,
             };
-            if let Some(port) = env.uri_preflight_port.as_ref().filter(|_| plan.uri_decline.is_none()) {
+            if let Some(port) = env.uri_preflight_port.as_ref()
+                .filter(|_| plan.uri_decline.is_none() && !relay_blocks_experimental) {
                 let source_kbps = plan.playing.as_ref().map_or(src_kbps, |p|
                     if p.bitrate > 0 { p.bitrate } else { src_kbps });
                 let ceiling_source_kbps = plan.playing.as_ref()
@@ -2247,18 +2305,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 let dv_decision = frozen_dv_decision(env.dolby_vision_mode, env.dv_capability, dovi, vcodec);
                 let source_decodable = video_direct_plays(vcodec, width, height,
                     dv_decision.presentation, &env.caps);
-                // The track the URI source would play is the intended one, with no sibling stand-in, and
-                // only the set's own decoder reaches it ([`uri_original_audio_plays`]).
-                let audio_plays = source_audio.as_ref().is_some_and(|(position, codec, _)| {
-                    match usize::try_from(*position).ok().and_then(|i| tracks.get(i)) {
-                        Some(track) => uri_original_audio_plays(&env.caps, env.direct_play_mode,
-                            &track.codec, track.channels, track.sampling_rate),
-                        // No track list: the Media-level codec stands in, as the direct-play decision
-                        // reads it, and no codec at all is a file with no audio.
-                        None => codec.is_empty() || uri_original_audio_plays(&env.caps,
-                            env.direct_play_mode, codec, 0, 0),
-                    }
-                });
+                let audio_plays = standard_audio_plays;
                 let audio_codec = source_audio
                     .as_ref()
                     .map_or_else(|| acodec.to_owned(), |(_, codec, _)| codec.clone());
@@ -2303,9 +2350,8 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                         .filter(|(w, h)| *w > 0 && *h > 0),
                     requested_rate_permille: env.requested_rate_permille,
                     resume_ns: env.resume_ns,
-                    quality_allows_original: quality_policy(quality, true, ceiling_source_kbps, width, height).direct_play
-                        && env.direct_play_mode != DirectPlayMode::Disabled,
-                    link_allows_original: client.link() != Some(plx_plex::plex::probe::Location::Relay),
+                    quality_allows_original,
+                    link_allows_original,
                     auto_allows_original: quality != Quality::Auto
                         || client.link() == Some(plx_plex::plex::probe::Location::Local),
                     requires_subtitle_burn: env.sub_sid > 0,
@@ -2349,12 +2395,12 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                     return plan;
                 }
             }
-            if uri_original_only {
+            if uri_original_only && relay.accepted.is_none() {
                 // The first Part was not URI-qualified. Try the alternative before making any
                 // PMS decision, track write, or encoder request for the rejected candidate.
                 return plan;
             }
-            let pms_uri_possible = !forced && !env.preview
+            let pms_uri_possible = !forced && !env.preview && !relay_blocks_experimental
                 && env.uri_offers.any_pms()
                 && env.uri_preflight_port.as_ref().is_some_and(|port| port.could_qualify_pms());
             if !env.backends.feed && !pms_uri_possible {
@@ -2584,6 +2630,32 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                     show_prefs.subtitle.as_deref().unwrap_or(""),
                     show_prefs.subtitle_mode
                 ));
+            }
+            // **A relayed play** (`plan_relay`): a direct play of the original file, read from the
+            // relay's address, so nothing is asked of the server. The audio and the subtitle are a
+            // direct play's picks, because the relayed file keeps every track in the source's order;
+            // the video is the relay's HEVC, with the source's frame rate and no Dolby Vision. A track
+            // list with no direct-play pick cannot be relayed after all: the resolve goes on as today
+            // (the relay's session is replaced by the next open or ends on its own).
+            if let Some(accepted) = relay.accepted.as_ref().filter(|_| audio_sel.is_some() || tracks.is_empty()) {
+                log_memory(false);
+                let none = plx_data::metadata::Dovi::NONE;
+                let relay_dv = frozen_dv_decision(env.dolby_vision_mode, env.dv_capability, none, "hevc");
+                fill_direct_plan(&mut plan, client, part, &session, "hevc", acodec, audio_sel.as_ref(), none, relay_dv, sub_pick);
+                plan.url = accepted.url.clone();
+                // The set decodes the relay's HEVC, whatever it would make of the source.
+                plan.source_decodable = true;
+                plan.write_back = write_back_of(env, rk, audio_memory.as_ref(), audio_sel.as_ref(), sub_decision.as_ref(), plan.playing.as_ref());
+                let landed_sub = plan.sub_sid;
+                if let Some(ctx) = plan.track_ctx.as_mut() {
+                    ctx.owe_rematch(consulted_memo, landed_sub);
+                }
+                return plan;
+            }
+            if relay.accepted.is_some() {
+                crate::player::log("relay: accepted, but no audio track plays directly; planning without it");
+                plan.relay = Some(super::RelayOutcome::NotOffered(super::RelayNotOffered::Audio));
+                *relay_prior.borrow_mut() = plan.relay.clone();
             }
             // The SOURCE's whole-stream bitrate in kbps: the playing item's own, else `src_kbps`.
             let source_transport_kbps = plan
@@ -3519,7 +3591,8 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
         };
         let first_original = first_for_uri
             .map(|item| resolve_candidate(new_plan(), Some(item), None, true))
-            .filter(|plan| plan.uri_original.is_some());
+            .filter(|plan| plan.uri_original.is_some()
+                || plan.relay.as_ref().is_some_and(|outcome| outcome.relayed().is_some()));
         let mut plan = first_original.unwrap_or_else(|| resolve_candidate(new_plan(), playing, played, false));
         if let Some(line) = uri_decline_line(env.uri_engine, &plan) {
             crate::player::log(&line);

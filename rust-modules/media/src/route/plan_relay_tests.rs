@@ -1,0 +1,467 @@
+//! **The relayed route** (`plan_relay`, `docs/pc-shader-relay.md`): a title that qualifies is opened
+//! on the relay once per resolve and, when the relay accepts, planned as a direct play of the
+//! relay's stream; every other outcome leaves the plan exactly as today's, the Experimental offer
+//! included, except an unavailable relay under the `standard` fallback, which skips that offer.
+//!
+//! The relay is a fixed answer behind the port; the Plex server is the shared mock that answers a
+//! direct play at `/decision`.
+
+use super::*;
+use super::test_support::*;
+use crate::route::{
+    RelayAccepted, RelayAnswer, RelayEnv, RelayNotOffered, RelayOn, RelayOpenRequest, RelayOpener, RelayOutcome,
+    RelayPort, RelayReason, RelayedPlay,
+};
+use plx_plex::plex::session::{RelayCache, RelayFallback, RelayLibrary, RelayWindow};
+use std::sync::{Arc, Mutex};
+
+fn trk(id: i64, codec: &str, lang: &str, default: bool) -> plx_data::metadata::Stream {
+    plx_data::metadata::Stream {
+        id,
+        index: id,
+        lang_code: lang.into(),
+        codec: codec.into(),
+        channels: 2,
+        default,
+        ..Default::default()
+    }
+}
+
+fn sub(id: i64, index: i64, lang: &str, external: bool) -> plx_data::metadata::Stream {
+    plx_data::metadata::Stream { index, external, ..trk(id, "srt", lang, false) }
+}
+
+const MACHINE: &str = "m-relay";
+const SECTION: i64 = 7;
+const MKV: &str = "/library/parts/970001/1/file.mkv";
+const STREAM: &str = "http://192.168.1.20:8787/v1/s/5f2c9a7e41d03b68/stream.mkv";
+
+struct FixedRelay {
+    answer: RelayAnswer,
+    asked: Mutex<Vec<RelayOpenRequest>>,
+}
+
+impl RelayOpener for FixedRelay {
+    fn open(&self, request: &RelayOpenRequest) -> RelayAnswer {
+        self.asked.lock().unwrap().push(request.clone());
+        self.answer.clone()
+    }
+}
+
+fn relay(answer: RelayAnswer) -> (RelayPort, Arc<FixedRelay>) {
+    let opener = Arc::new(FixedRelay { answer, asked: Mutex::new(Vec::new()) });
+    (RelayPort::new(opener.clone()), opener)
+}
+
+fn accepted() -> RelayAnswer {
+    RelayAnswer::Accepted(RelayAccepted {
+        url: STREAM.into(),
+        session: "5f2c9a7e41d03b68".into(),
+        width: 3840,
+        height: 2160,
+        preset: "A+A".into(),
+    })
+}
+
+fn relay_on(fallback: RelayFallback, key: i64) -> RelayEnv {
+    RelayEnv::On(RelayOn {
+        address: plx_plex::plex::relay_address::parse("192.168.1.20").ok(),
+        fallback,
+        cache: RelayCache::Window,
+        window: RelayWindow::DEFAULT,
+        libraries: vec![RelayLibrary { machine_id: MACHINE.into(), key }],
+    })
+}
+
+/// A 1080p SDR episode with an AC3 track the set plays and an embedded SRT the app draws.
+fn hd_item(sid: ServerId) -> plx_data::metadata::PlayingItem {
+    let mut item = fourk_item_with_subs(
+        sid,
+        vec![trk(11, "ac3", "eng", true), trk(12, "ac3", "jpn", false)],
+        vec![sub(21, 3, "eng", false)],
+    );
+    item.width = 1920;
+    item.height = 1080;
+    item.library_section_id = SECTION;
+    item
+}
+
+struct Resolved {
+    plan: Plan,
+    requests: Vec<String>,
+}
+
+fn resolve(
+    ps: &mut PlaybackSession,
+    item: impl FnOnce(ServerId) -> plx_data::metadata::PlayingItem,
+    setup: impl FnOnce(&mut ResolveEnv),
+) -> Resolved {
+    assert!(plx_net::net::global_init() && crate::curlio::available());
+    let (port, done, server) = enhancement_pms_parts(MDE_DIRECTPLAY, EnhMode::Ignore, 0, PartAnswer::Serve);
+    let sid = plx_plex::plex::register_for_test("relay-pms", "127.0.0.1", port, "token", "relay-client");
+    plx_plex::plex::client_for(sid).unwrap().set_link(plx_plex::plex::probe::Location::Local);
+    let mut env = ResolveEnv::snapshot(ps, plx_data::stores::metadata::MetadataStore::default().view(), sid, "rk-relay");
+    env.quality = Quality::Original;
+    env.machine_id = MACHINE.into();
+    env.resume_ns = 61_000_000_000;
+    env.cached_item = Some(item(sid));
+    setup(&mut env);
+    let plan = build_stream(&plx_base::task::OffFrame::for_test(), "rk-relay", MKV, "h264", "ac3", &env);
+    done.send(()).unwrap();
+    let requests = server.join().unwrap();
+    plx_plex::plex::reset_servers_for_test();
+    Resolved { plan, requests }
+}
+
+/// Every field a viewer's play is made of, with the resolve's random session id taken out.
+fn fingerprint(plan: &Plan) -> String {
+    let url = if plan.sess.is_empty() { plan.url.clone() } else { plan.url.replace(&plan.sess, "SESS") };
+    // Each resolve has its own loopback server; its port is not part of the play.
+    let url = match url.strip_prefix("http://127.0.0.1:") {
+        Some(rest) => format!("http://127.0.0.1:PORT{}", &rest[rest.find('/').unwrap_or(rest.len())..]),
+        None => url,
+    };
+    format!(
+        "url={url} vcodec={} acodec={} fps={} tsession={} audio={:?} feed_audio={:?} sub={} ord={:?} \
+         dovi={:?} immersive={} write_back={} uri_decline={:?} pms_decline={:?} verdict={} decodable={} \
+         auto_watched={} auto_original={}",
+        plan.vcodec, plan.acodec, plan.fps, plan.tsession, plan.audio.as_ref().map(|a| a.sid), plan.feed_audio_ordinal,
+        plan.sub_sid, plan.sub_render_ordinal, plan.dovi.present, plan.immersive, plan.write_back.is_some(),
+        plan.uri_decline, plan.pms_decline, plan.verdict.is_some(), plan.source_decodable,
+        plan.auto_original_watched, plan.auto_original.is_some(),
+    )
+}
+
+fn today(item: fn(ServerId) -> plx_data::metadata::PlayingItem) -> String {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let r = resolve(&mut ps, item, |env| env.relay = RelayEnv::Off);
+    fingerprint(&r.plan)
+}
+
+fn hdr_item(sid: ServerId) -> plx_data::metadata::PlayingItem {
+    plx_data::metadata::PlayingItem { hdr: true, ..hd_item(sid) }
+}
+
+fn uhd_item(sid: ServerId) -> plx_data::metadata::PlayingItem {
+    plx_data::metadata::PlayingItem { width: 3840, height: 2160, ..hd_item(sid) }
+}
+
+/// Characterisation: with the relay off, and on but with the title's library not selected, the plan
+/// is today's for each representative title, and the relay is never contacted.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn relay_off_or_library_not_selected_plans_exactly_today() {
+    for item in [hd_item as fn(ServerId) -> _, hdr_item, uhd_item] {
+        let base = today(item);
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let (port, opener) = relay(accepted());
+        let off = resolve(&mut ps, item, |env| {
+            env.relay = RelayEnv::Off;
+            env.relay_port = Some(port.clone());
+        });
+        assert_eq!(fingerprint(&off.plan), base);
+        assert_eq!(off.plan.relay, None, "the relay off leaves no outcome");
+        let unselected = resolve(&mut ps, item, |env| {
+            env.relay = relay_on(RelayFallback::Standard, SECTION + 1);
+            env.relay_port = Some(port.clone());
+        });
+        assert_eq!(fingerprint(&unselected.plan), base);
+        assert_eq!(unselected.plan.relay, Some(RelayOutcome::NotOffered(RelayNotOffered::LibraryNotSelected)));
+        assert!(opener.asked.lock().unwrap().is_empty(), "never contacted");
+    }
+}
+
+/// Accepted: the relay's URL, HEVC declared, the relayed fact, the direct play's audio and subtitle
+/// picks unchanged, nothing asked of the server's decision engine, and one open with the snapshot's
+/// values.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn an_accepted_open_plans_a_direct_play_of_the_relays_stream() {
+    let direct = {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        resolve(&mut ps, hd_item, |_| {}).plan
+    };
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let (port, opener) = relay(accepted());
+    let r = resolve(&mut ps, hd_item, |env| {
+        env.relay = relay_on(RelayFallback::Next, SECTION);
+        env.relay_port = Some(port);
+    });
+    let plan = &r.plan;
+    assert_eq!(plan.url, STREAM);
+    assert_eq!(plan.vcodec, "hevc");
+    assert!(plan.tsession.is_empty(), "reports to Plex as a direct play");
+    assert!(!plan.dovi.present);
+    assert_eq!(plan.fps, direct.fps, "the source's frame rate");
+    assert_eq!(plan.acodec, direct.acodec);
+    assert_eq!(plan.audio.as_ref().map(|a| a.sid), direct.audio.as_ref().map(|a| a.sid));
+    assert_eq!(plan.feed_audio_ordinal, direct.feed_audio_ordinal);
+    assert_eq!((plan.sub_sid, plan.sub_render_ordinal), (direct.sub_sid, direct.sub_render_ordinal));
+    assert!(!plan.auto_original_watched && plan.auto_original.is_none(), "no Auto supervisor");
+    match &plan.relay {
+        Some(RelayOutcome::Relayed(play)) => {
+            assert_eq!((play.preset.as_str(), play.height), ("A+A", 2160));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!r.requests.iter().any(|line| line.contains("/decision?")), "nothing is asked of the server: {:?}", r.requests);
+    let asked = opener.asked.lock().unwrap();
+    assert_eq!(asked.len(), 1, "one open per resolve");
+    let open = &asked[0];
+    assert_eq!(open.base_url, "http://192.168.1.20:8787");
+    assert_eq!((open.server.as_str(), open.part.as_str()), (MACHINE, MKV));
+    assert_eq!((open.start_ms, open.cache, open.ahead_s), (61_000, RelayCache::Window, 600));
+    assert_eq!(open.psid, plan.sess);
+    assert_eq!(open.client, "relay-client");
+}
+
+/// Declined by design, and not qualifying: today's plan, whichever fallback is set.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_decline_by_design_plans_today_with_either_fallback() {
+    let base = today(hd_item);
+    for fallback in [RelayFallback::Next, RelayFallback::Standard] {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let (port, opener) = relay(RelayAnswer::Refused(RelayReason::Hdr));
+        let r = resolve(&mut ps, hd_item, |env| {
+            env.relay = relay_on(fallback, SECTION);
+            env.relay_port = Some(port);
+        });
+        assert_eq!(fingerprint(&r.plan), base, "{fallback:?}");
+        let refusal = r.plan.relay.as_ref().and_then(RelayOutcome::refusal).expect("the open's outcome");
+        assert!(!refusal.notice());
+        assert_eq!(opener.asked.lock().unwrap().len(), 1);
+    }
+}
+
+/// Unavailable: today's plan under `next`.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn an_unavailable_relay_under_next_plans_today() {
+    let base = today(hd_item);
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let (port, _) = relay(RelayAnswer::Refused(RelayReason::Unreachable));
+    let r = resolve(&mut ps, hd_item, |env| {
+        env.relay = relay_on(RelayFallback::Next, SECTION);
+        env.relay_port = Some(port);
+    });
+    assert_eq!(fingerprint(&r.plan), base);
+    assert!(r.plan.relay.as_ref().and_then(RelayOutcome::refusal).is_some_and(|r| r.notice()));
+}
+
+/// A retry the fallback lane marks as refused for this play is not offered again.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_play_already_refused_is_not_offered_again() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let (port, opener) = relay(accepted());
+    let r = resolve(&mut ps, hd_item, |env| {
+        env.relay = relay_on(RelayFallback::Next, SECTION);
+        env.relay_port = Some(port);
+        env.relay_refused = true;
+    });
+    assert_eq!(r.plan.relay, Some(RelayOutcome::NotOffered(RelayNotOffered::RefusedForThisPlay)));
+    assert!(opener.asked.lock().unwrap().is_empty());
+}
+
+/// The Experimental engine's qualifier, counting the offers it is made; it certifies nothing, so the
+/// resolve goes on to today's plan.
+struct CountingQualifier(Arc<Mutex<usize>>);
+
+impl crate::route::uri_preflight::OriginalQualifier for CountingQualifier {
+    fn qualify(&self, _: &plx_base::task::OffFrame,
+        _: crate::route::uri_preflight::OriginalRequest) -> crate::route::uri_preflight::Verdict {
+        *self.0.lock().unwrap() += 1;
+        crate::route::uri_preflight::Verdict::Unknown(crate::route::uri_preflight::UriDecline::NotCertified)
+    }
+}
+
+/// The order is Relay, Experimental, Standard, through the whole resolve: a title that does not
+/// qualify and one the relay declines by design still get the Experimental offer under either
+/// fallback; an unavailable relay gets it under `next` and not under `standard`; an accepted open
+/// makes none.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn the_experimental_offer_follows_the_relays_outcome() {
+    let capabilities = plx_playback_contract::Capabilities { progressive_uri: true, hls_uri: false,
+        packet_feed: false, pause: true, seek: true, audio_track: true, subtitle_track: true,
+        audio_off: true, subtitle_off: true };
+    let cases = [
+        ("not qualifying", SECTION + 1, accepted(), RelayFallback::Next, 1),
+        ("not qualifying", SECTION + 1, accepted(), RelayFallback::Standard, 1),
+        ("declined by design", SECTION, RelayAnswer::Refused(RelayReason::Hdr), RelayFallback::Next, 1),
+        ("declined by design", SECTION, RelayAnswer::Refused(RelayReason::Hdr), RelayFallback::Standard, 1),
+        ("unavailable", SECTION, RelayAnswer::Refused(RelayReason::Busy), RelayFallback::Next, 1),
+        ("unavailable", SECTION, RelayAnswer::Refused(RelayReason::Unreachable), RelayFallback::Standard, 0),
+        ("accepted", SECTION, accepted(), RelayFallback::Next, 0),
+    ];
+    for (what, section, answer, fallback, offers) in cases {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let asked = Arc::new(Mutex::new(0));
+        ps.install_uri_preflight_port(crate::route::uri_preflight::ResolvePort::new(
+            crate::route::uri_preflight::ProductEvidence {
+                display: plx_playback_contract::uri::DisplayEvidence::ready("test"),
+                callable: capabilities, certified: capabilities },
+            Arc::new(CountingQualifier(asked.clone()))));
+        let (port, _) = relay(answer);
+        // The Experimental engine is offered only a title with a duration.
+        let item = |sid| plx_data::metadata::PlayingItem { duration_ms: Some(1_430_000), ..hd_item(sid) };
+        let r = resolve(&mut ps, item, |env| {
+            env.uri_offers.original = true;
+            env.relay = relay_on(fallback, section);
+            env.relay_port = Some(port);
+        });
+        assert_eq!(*asked.lock().unwrap(), offers, "{what} under {fallback:?}: {:?}", r.plan.uri_decline);
+    }
+}
+
+/// Under Quality "Auto" a relayed play is not the Auto supervisor's: it is held as an Original is
+/// under Quality "Original" (`is_progressive_original`), never handed to HLS.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn auto_leaves_a_relayed_play_to_the_original_hold() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let (port, _) = relay(accepted());
+    let r = resolve(&mut ps, hd_item, |env| {
+        env.quality = Quality::Auto;
+        env.relay = relay_on(RelayFallback::Next, SECTION);
+        env.relay_port = Some(port);
+    });
+    assert_eq!(r.plan.url, STREAM);
+    assert!(!r.plan.auto_original_watched, "the Auto supervisor does not watch a relayed play");
+    assert!(r.plan.auto_original.is_none());
+}
+
+/// The Load's raster ceiling is what is fed (issue #665): a relayed play is fed the relay's output,
+/// not the source the relay read, so a 1080p title relayed at 2160p declares 2160p.
+#[test]
+fn a_relayed_play_declares_the_relays_output_raster() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    ps.cur_src = (8_000, 1920, 1080);
+    assert_eq!(sink_max_raster(&ps), (1920, 1080), "a direct play declares its source");
+    ps.cur_relay = Some(RelayedPlay { session: "5f2c".into(), preset: "A+A".into(), width: 3840, height: 2160 });
+    assert_eq!(sink_max_raster(&ps), (3840, 2160));
+    // An answer that named no size declares nothing rather than the source's smaller picture.
+    ps.cur_relay = Some(RelayedPlay { session: "5f2c".into(), preset: "A+A".into(), width: 0, height: 0 });
+    assert_eq!(sink_max_raster(&ps), (0, 0));
+}
+
+/// A preview resolve turns the relay off, as it turns the audio enhancements off.
+#[test]
+fn a_preview_resolve_turns_the_relay_off() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let mut env = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(),
+        ServerId::from_raw(0), "rk");
+    env.relay = relay_on(RelayFallback::Next, SECTION);
+    env.set_preview(false);
+    assert!(env.relay.is_on(), "a film keeps the profile's relay");
+    env.set_preview(true);
+    assert_eq!(env.relay, RelayEnv::Off);
+}
+
+mod gates {
+    use crate::route::plan::relay::{decide_relay, relay_gate, RelayFacts};
+    use super::*;
+
+    fn facts() -> RelayFacts<'static> {
+        RelayFacts {
+            part: MKV,
+            machine_id: MACHINE,
+            section: SECTION,
+            hdr: false,
+            dolby_vision: false,
+            width: 1920,
+            height: 1088,
+            audio_plays: true,
+            container_plays: true,
+            quality_allows_original: true,
+            link_allows_original: true,
+            subtitle_burn: false,
+            session: "sess-1",
+            client_id: "client-1",
+        }
+    }
+
+    fn env(fallback: RelayFallback, port: Option<RelayPort>) -> ResolveEnv {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let mut env = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(),
+            ServerId::from_raw(0), "rk");
+        env.relay = relay_on(fallback, SECTION);
+        env.relay_port = port;
+        env.backends.feed = true;
+        env
+    }
+
+    /// Each qualification gate declines with its own reason.
+    #[test]
+    fn each_gate_declines_with_its_reason() {
+        let (port, _) = relay(accepted());
+        let base = env(RelayFallback::Next, Some(port));
+        let refused = |env: &ResolveEnv, facts: RelayFacts<'_>| relay_gate(env, &facts).unwrap().unwrap_err();
+        assert!(relay_gate(&base, &facts()).unwrap().is_ok(), "the reference title qualifies");
+        let cases: Vec<(RelayNotOffered, Box<dyn Fn(&mut ResolveEnv, &mut RelayFacts<'static>)>)> = vec![
+            (RelayNotOffered::RefusedForThisPlay, Box::new(|e, _| e.relay_refused = true)),
+            (RelayNotOffered::NoAddress, Box::new(|e, _| {
+                if let RelayEnv::On(on) = &mut e.relay { on.address = None }
+            })),
+            (RelayNotOffered::NoPort, Box::new(|e, _| e.relay_port = None)),
+            (RelayNotOffered::NoFeed, Box::new(|e, _| e.backends.feed = false)),
+            (RelayNotOffered::Preview, Box::new(|e, _| e.preview = true)),
+            (RelayNotOffered::NoSource, Box::new(|_, f| f.machine_id = "")),
+            (RelayNotOffered::LibraryNotSelected, Box::new(|_, f| f.section = SECTION + 1)),
+            (RelayNotOffered::DolbyVision, Box::new(|_, f| f.dolby_vision = true)),
+            (RelayNotOffered::Hdr, Box::new(|_, f| f.hdr = true)),
+            (RelayNotOffered::TooLarge, Box::new(|_, f| f.width = 1921)),
+            (RelayNotOffered::TooLarge, Box::new(|_, f| f.height = 1089)),
+            (RelayNotOffered::Audio, Box::new(|_, f| f.audio_plays = false)),
+            (RelayNotOffered::Container, Box::new(|_, f| f.container_plays = false)),
+            (RelayNotOffered::Quality, Box::new(|_, f| f.quality_allows_original = false)),
+            (RelayNotOffered::Link, Box::new(|_, f| f.link_allows_original = false)),
+            (RelayNotOffered::SubtitleBurn, Box::new(|_, f| f.subtitle_burn = true)),
+        ];
+        for (want, change) in cases {
+            let mut e = base.clone();
+            let mut f = facts();
+            change(&mut e, &mut f);
+            assert_eq!(refused(&e, f), want);
+        }
+        let mut off = base.clone();
+        off.relay = RelayEnv::Off;
+        assert!(relay_gate(&off, &facts()).is_none(), "the relay off decides nothing");
+    }
+
+    /// The fallback setting applies only to an unavailable relay, and an earlier candidate's
+    /// refusal is carried over without a second open.
+    #[test]
+    fn standard_skips_the_experimental_offer_only_when_the_relay_is_unavailable() {
+        for (answer, fallback, skip) in [
+            (RelayAnswer::Refused(RelayReason::Busy), RelayFallback::Standard, true),
+            (RelayAnswer::Refused(RelayReason::Unreachable), RelayFallback::Standard, true),
+            (RelayAnswer::Refused(RelayReason::Busy), RelayFallback::Next, false),
+            (RelayAnswer::Refused(RelayReason::Hdr), RelayFallback::Standard, false),
+            (RelayAnswer::Refused(RelayReason::Other("new".into())), RelayFallback::Standard, false),
+            (accepted(), RelayFallback::Standard, false),
+        ] {
+            let (port, opener) = relay(answer.clone());
+            let e = env(fallback, Some(port));
+            let first = decide_relay(&e, &facts(), None);
+            assert_eq!(first.skip_experimental, skip, "{answer:?} {fallback:?}");
+            let again = decide_relay(&e, &facts(), first.outcome.as_ref().filter(|o| o.refusal().is_some()));
+            assert_eq!(again.skip_experimental, skip);
+            let opens = if matches!(answer, RelayAnswer::Accepted(_)) { 2 } else { 1 };
+            assert_eq!(opener.asked.lock().unwrap().len(), opens, "a refusal is not asked twice");
+        }
+    }
+}

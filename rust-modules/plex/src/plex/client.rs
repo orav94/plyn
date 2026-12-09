@@ -519,6 +519,11 @@ impl Client {
     pub fn id(&self) -> ServerId {
         self.id
     }
+    /// This install's `X-Plex-Client-Identifier`, the stable device id this client sends. The PC
+    /// shader relay's open forwards it to the server (`docs/pc-shader-relay.md`).
+    pub fn client_identifier(&self) -> &str {
+        &self.client_id
+    }
     /// The server's `machineIdentifier`, `""` if it has not been learned yet.
     pub fn machine_id(&self) -> &str {
         &self.machine_id
