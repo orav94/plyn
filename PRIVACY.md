@@ -33,6 +33,15 @@ To browse and play media, update watch progress and use server features, Płyń 
 directly with the Plex Media Servers you select. Those requests are handled by the selected server
 and its operator. Płyń’s developer does not receive them.
 
+## Relay player
+
+The relay player is off unless you turn it on (Settings > Video & playback > Relay player). When it
+is on, Płyń contacts the address you typed, which must be a private address on your own network,
+for the libraries you selected. For each title it plays that way it sends the relay the server's
+identifier, the file's path on that server and the player's client and session identifiers. It
+sends no account credential. The relay is a program you run on your own computer; Płyń’s developer
+receives nothing from it.
+
 ## Data stored on this television
 
 Płyń has a developer-only input/frame recorder used to reproduce and test bugs. It is not
