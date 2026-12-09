@@ -255,6 +255,9 @@ enum OpenRecoveryRun {
     DecodeInApp { offset_ns: i64 },
     /// Nothing to recover with: the Engine failed for good and the viewer has the read-out.
     Failed,
+    /// A relayed play failed ([`super::recovery::RecoveryEffect::NextPlayer`]): the caller, which
+    /// holds the adapter, hands the request to the next player ([`hand_failed_relay_to_next_player`]).
+    NextPlayer { refusal: super::recovery::LoadRefusal, played: bool },
     /// The ladder asked for nothing; the frame goes on.
     Quiet,
 }
@@ -273,6 +276,7 @@ fn open_facts(ps: &crate::route::PlaybackSession, native_audio: Option<plx_os::d
         direct: !crate::route::is_transcoding(ps),
         audio: crate::route::stream_audio(ps),
         video: crate::route::stream_video(ps),
+        relayed: crate::route::is_relayed(ps),
     }
 }
 
@@ -441,6 +445,13 @@ fn drive_open_recovery(ps: &mut crate::route::PlaybackSession, first: super::rec
                     run = OpenRecoveryRun::Failed;
                     continue;
                 }
+                RecoveryEffect::NextPlayer { refusal, played } => {
+                    super::log(&format!(
+                        "open recovery: the relayed play failed ({refusal}, played={played}); the next player takes it"
+                    ));
+                    run = OpenRecoveryRun::NextPlayer { refusal, played };
+                    continue;
+                }
                 RecoveryEffect::ReportRecovered(recovered) => {
                     // One event per rescued request, under the error-report consent (the report
                     // path checks it); nothing answers.
@@ -486,11 +497,61 @@ fn recover_failed_open(
     let facts = open_facts(ps, native_audio);
     let run = drive_open_recovery(ps, super::recovery::RecoveryEvent::Refused { refusal, facts }, why);
     match run {
-        OpenRecoveryRun::Flying => hold_connecting_state(ps, loading),
+        OpenRecoveryRun::Flying | OpenRecoveryRun::NextPlayer { .. } => hold_connecting_state(ps, loading),
         OpenRecoveryRun::Failed | OpenRecoveryRun::DecodeInApp { .. } => {}
         OpenRecoveryRun::Quiet => fail_engine_for_good(ps),
     }
     run
+}
+
+/// What a failure branch does with the ladder's answer once it holds the adapter again: the
+/// app-decode reload, or a failed relayed play's handoff to the next player. The other answers
+/// were settled by [`recover_failed_open`].
+fn finish_open_recovery(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::PlayerAdapter,
+    run: OpenRecoveryRun) {
+    match run {
+        OpenRecoveryRun::DecodeInApp { offset_ns } => decode_in_app(ps, pa, offset_ns),
+        OpenRecoveryRun::NextPlayer { played, .. } => hand_failed_relay_to_next_player(ps, pa, played),
+        OpenRecoveryRun::Flying | OpenRecoveryRun::Failed | OpenRecoveryRun::Quiet => {}
+    }
+}
+
+/// **A relayed play failed: the next player takes the request** (the relay's
+/// [`super::recovery::RecoveryEffect::NextPlayer`]). The failed play is released
+/// ([`super::stop_for_replacement`], which reports its stop) and the handoff is recorded on the
+/// adapter's released-attempt slot, the one a failed Experimental play uses, so the app's drain
+/// re-resolves the same request on the next player (`route::retry_failed_uri_after_release`): at
+/// the playhead when this Engine had shown a picture (`played`), else at the request's own resume,
+/// with the viewer's pause, track picks and speed. When the request has no player left, or the
+/// position is unknown, the Engine fails as any other does.
+fn hand_failed_relay_to_next_player(ps: &mut crate::route::PlaybackSession,
+    pa: &mut super::adapter::PlayerAdapter, played: bool) {
+    let Some(attempt) = pa.active_feed_attempt() else {
+        fail_engine_for_good(ps);
+        return;
+    };
+    let phase = if played { crate::route::UriFailurePhase::Runtime } else { crate::route::UriFailurePhase::Startup };
+    let known_position_ns = if played { super::intended_pos_known_ns(ps) } else { None };
+    if !ps.can_retry_relay_after_release(attempt, phase, known_position_ns) {
+        super::log("relay: no next player for this request; failing the Engine");
+        fail_engine_for_good(ps);
+        return;
+    }
+    let viewer_paused = super::transport::viewer_paused_for(ps, pa);
+    if let Some(request) = ps.metric_request() {
+        pa.begin_automatic_handoff(request, attempt.contract_id());
+    }
+    if !super::stop_for_replacement(ps, pa) {
+        // The server ended this playback: its stop is the answer, not a next player.
+        return;
+    }
+    pa.hand_off_released_relay(crate::route::UriRecoveryNotice {
+        attempt,
+        offer_id: crate::route::backend_policy::OfferId::FEED_RELAY,
+        phase,
+        known_position_ns,
+        viewer_paused,
+    });
 }
 
 /// The ladder's app-decode rung ([`super::recovery::RecoveryEffect::DecodeInApp`]; the very last rung
@@ -630,9 +691,8 @@ fn land_recovery_flight(
         }
         crate::route::RecoveryVerdict::Refused => {
             match drive_open_recovery(ps, super::recovery::RecoveryEvent::FlightRefused, "") {
-                OpenRecoveryRun::DecodeInApp { offset_ns } => decode_in_app(ps, pa, offset_ns),
                 OpenRecoveryRun::Quiet => fail_engine_for_good(ps),
-                OpenRecoveryRun::Flying | OpenRecoveryRun::Failed => {}
+                run => finish_open_recovery(ps, pa, run),
             }
         }
     }
@@ -1221,9 +1281,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         let refusal = load_refusal(ps);
         let native_audio = native_audio_fact(ps);
         let run = recover_failed_open(ps, loading, refusal, native_audio, "Audio Codec Not Supported");
-        if let OpenRecoveryRun::DecodeInApp { offset_ns } = run {
-            decode_in_app(ps, pa, offset_ns);
-        }
+        finish_open_recovery(ps, pa, run);
         return;
     }
     // ---------- Dolby Vision the server did not report: the demuxer found RPUs in a stream whose
@@ -1289,9 +1347,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
             let why = "it swallowed the feed: no picture";
             let loading = ps.readout().raw().load.loading();
             let run = recover_failed_open(ps, loading, super::recovery::LoadRefusal::Stalled, Some(audio), why);
-            if let OpenRecoveryRun::DecodeInApp { offset_ns } = run {
-                decode_in_app(ps, pa, offset_ns);
-            }
+            finish_open_recovery(ps, pa, run);
             return;
         }
     }
@@ -1352,9 +1408,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         }
         let loading = ps.readout().raw().load.loading();
         let run = recover_failed_open(ps, loading, source_refusal(ps), None, "");
-        if let OpenRecoveryRun::DecodeInApp { offset_ns } = run {
-            decode_in_app(ps, pa, offset_ns);
-        }
+        finish_open_recovery(ps, pa, run);
         return;
     }
     if ps.readout().raw().flags.demux_failed && ps.readout().raw().frames == 0 {
@@ -1374,7 +1428,9 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         let probe_v = raw.probe_actual_video;
         let probe_a = raw.probe_actual_audio;
         let retry_position = raw.seek_target_ns.unwrap_or(raw.playpos_ns);
-        if (probe_v != 0 || probe_a != 0) && crate::route::take_codec_probe_retry(ps) {
+        // A relayed stream's bytes are the relay's, not the file's: a refusal goes to the next player.
+        if (probe_v != 0 || probe_a != 0) && !crate::route::is_relayed(ps)
+            && crate::route::take_codec_probe_retry(ps) {
             if probe_v != 0 {
                 let v = match probe_v {
                     1 => "h264",
@@ -1405,9 +1461,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
             let _ = settle_reload(super::engine::reload_at(ps, pa, retry_position), "probe retry reload", ps);
         } else {
             let run = recover_failed_open(ps, loading, source_refusal(ps), None, "");
-            if let OpenRecoveryRun::DecodeInApp { offset_ns } = run {
-                decode_in_app(ps, pa, offset_ns);
-            }
+            finish_open_recovery(ps, pa, run);
         }
         return;
     }
