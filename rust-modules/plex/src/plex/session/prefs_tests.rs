@@ -136,7 +136,7 @@ fn every_marker_names_its_own_field() {
     check_row::<UiResolutionPref>(UiResolution::Hd720);
     check_row::<AnimationSpeedPref>(AnimationSpeed::Fastest);
     check_row::<HoldHintTaughtPref>(HoldHintTaught { card: true, pill: false });
-    // The table lists these thirty-two `Setting` rows, the six list rows below, the five
+    // The table lists these thirty-three `Setting` rows, the six list rows below, the five
     // memory-door rows (`TrackMemoryPref`, whose field check is
     // `track_memory_tests::the_list_row_names_its_own_field`, `MovieTrackMemoryPref`, checked by
     // `track_memory_tests::the_movie_row_names_its_own_field`, `RecentChannelsPref`, checked by
@@ -146,7 +146,7 @@ fn every_marker_names_its_own_field() {
     // `relay_choices_tests::the_relay_choices_row_names_its_own_field`) and the per-profile record list
     // (`ProfilePrefsPref`, `profile_prefs_tests::nothing_picked_serializes_to_no_key`): a row needs
     // its line in one of the four places.
-    assert_eq!(DESCRIPTORS.len(), 32 + 6 + 5 + 1 + 1 + 1 + 1,
+    assert_eq!(DESCRIPTORS.len(), 33 + 6 + 5 + 1 + 1 + 1 + 1,
         "plus `HudSelectionPref`, a `String` row checked by `profile_prefs_tests`, and `RelayAddressPref`, checked by \
          `the_relay_address_row_names_its_own_field_is_install_wide_and_omitted_while_empty`");
 }
