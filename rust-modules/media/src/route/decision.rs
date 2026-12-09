@@ -16707,6 +16707,10 @@ mod refused_start_tests;
 mod relay_fallback_tests;
 
 #[cfg(test)]
+#[path = "decision_relay_preset_tests.rs"]
+mod relay_preset_tests;
+
+#[cfg(test)]
 #[path = "decision_relay_toggle_tests.rs"]
 mod relay_toggle_tests;
 
