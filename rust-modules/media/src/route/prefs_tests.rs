@@ -945,3 +945,71 @@ fn remote_control_confirm_is_durable_and_isolated_per_profile() {
         "Put::drop must restore X-Plex-Provides alongside REMOTE_CONTROL"
     );
 }
+
+/// **The relay window's packed cell**: seeded at the default's ten minutes, every whole minute from
+/// 2 to 20 round-trips, and bits outside that range read as the default rather than a window.
+#[test]
+fn the_relay_window_cell_packs_its_minutes_and_reads_anything_else_as_the_default() {
+    assert_eq!(<RelayWindow as Packed>::SEED, 10);
+    assert_eq!(<RelayWindow as Packed>::from_bits(<RelayWindow as Packed>::SEED), RelayWindow::DEFAULT);
+    for m in RelayWindow::SHORTEST..=RelayWindow::LONGEST {
+        let w = RelayWindow::of_minutes(m).unwrap();
+        assert_eq!(<RelayWindow as Packed>::from_bits(w.to_bits()), w);
+    }
+    for bits in [0, 1, 21, 255, 256, u32::MAX] {
+        assert_eq!(<RelayWindow as Packed>::from_bits(bits), RelayWindow::DEFAULT, "{bits}");
+    }
+}
+
+/// **The relay's picks are the seated profile's own.** The four scalars through the Confirm door and
+/// the library selection through its own door land in the profile's record (and the mirror), never
+/// in the TV's top-level keys; another profile reads none of them; unseated, the library door
+/// refuses and the getter reads an empty selection.
+#[test]
+fn the_relay_picks_land_in_the_seated_profiles_record_only() {
+    let _g = plx_base::testlock::serial();
+    let session = session::TempSession::new("relay-picks");
+    let _restore = Put::back(cells());
+    let lib = |m: &str, k| RelayLibrary { machine_id: m.into(), key: k };
+    assert!(relay_libraries().is_empty(), "unseated: no selection");
+    assert!(!confirm_relay_libraries(vec![lib("m1", 1)]), "unseated: refused");
+    let (tx, rx) = std::sync::mpsc::channel();
+    choose_relay_libraries(vec![lib("m1", 1)], tx);
+    assert!(!rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(), "so does the queued door");
+
+    session.seated("u1", TOKEN);
+    let mut legacy = record(Preferences::default(), vec![]);
+    legacy.client_id = "cid-test".into();
+    session::save(&legacy);
+    seed_profile_prefs_for_test(&session::peek());
+    let w4 = RelayWindow::of_minutes(4).unwrap();
+    assert!(confirm::<RelayEnginePref>(RelayEngine::On));
+    assert!(confirm::<RelayFallbackPref>(RelayFallback::Standard));
+    assert!(confirm::<RelayCachePref>(RelayCache::File));
+    assert!(confirm::<RelayWindowPref>(w4));
+    let (tx, rx) = std::sync::mpsc::channel();
+    choose_relay_libraries(vec![lib("m1", 1), lib("m2", 5), lib("m1", 1)], tx);
+    assert!(rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap());
+    assert_eq!((relay_engine(), relay_fallback(), relay_cache(), relay_window()),
+        (RelayEngine::On, RelayFallback::Standard, RelayCache::File, w4));
+    assert_eq!(relay_libraries(), vec![lib("m1", 1), lib("m2", 5)], "stored normalized");
+
+    let after = session::load();
+    let top = serde_json::to_value(&after.prefs).unwrap();
+    for key in ["relay_engine", "relay_fallback", "relay_cache", "relay_window_min", "relay_libraries"] {
+        assert!(top.get(key).is_none(), "`{key}` is never written to the TV's keys");
+    }
+    let own = after.prefs.profile_prefs.iter().find(|r| r.user == "u1").expect("u1's record");
+    assert_eq!(own.prefs.relay_libraries, vec![lib("m1", 1), lib("m2", 5)]);
+    assert_eq!(own.prefs.relay_window_min, Some(w4));
+    assert_eq!(profile_prefs_mirror_for_test(), after.prefs.profile_prefs, "the mirror holds exactly what landed");
+
+    restore_profile_rows(&after, &seat("u2"), Overrides::default());
+    assert_eq!((relay_engine(), relay_window()), (RelayEngine::Off, RelayWindow::DEFAULT), "u2 picked nothing");
+    session.seated("u2", TOKEN);
+    assert!(relay_libraries().is_empty(), "and has no selection");
+    restore_relay_engine(RelayEngine::Off);
+    restore_live::<RelayFallbackPref>(RelayFallback::Next);
+    restore_live::<RelayCachePref>(RelayCache::Window);
+    restore_live::<RelayWindowPref>(RelayWindow::DEFAULT);
+}
