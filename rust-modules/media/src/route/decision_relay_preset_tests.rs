@@ -1,5 +1,6 @@
 //! **The player menu's Relay preset pick** (`route::set_relay_preset`,
-//! `ViewerReconfigure::RelayPreset`): a pick equal to the stored value does nothing; any other is
+//! `ViewerReconfigure::RelayPreset`): a pick equal to the stored value does nothing unless it is a fixed preset the relay is not
+//! playing, which re-asks; any other is
 //! stored first, and then, only while the play on screen is relayed and the pick does not name the
 //! preset already playing (whole names), the same title is re-planned through the menu's one
 //! reload door at the viewer's position with the viewer's pause goal, speed and track picks. A
@@ -89,15 +90,38 @@ fn a_new_preset_on_a_relayed_play_is_stored_and_reloads_where_the_viewer_was() {
     tidy();
 }
 
-/// **A pick equal to the stored value** does nothing at all, relayed or not.
+/// **A pick equal to the stored value** does nothing where it would change nothing: Automatic on
+/// Automatic, a fixed preset the relay is already playing, and any pick on a play that is not
+/// relayed.
 #[test]
 fn a_pick_equal_to_the_stored_value_does_nothing() {
     let (_g, _session, sid) = seated();
     let mut ps = playing(sid, Some("A+A"));
     no_replan(&mut ps, RelayPreset::Auto);
+    let mut ps = playing(sid, Some("C+A"));
     restore_relay_preset(RelayPreset::CA);
     no_replan(&mut ps, RelayPreset::CA);
+    let mut ps = playing(sid, None);
+    no_replan(&mut ps, RelayPreset::CA);
     assert_eq!(relay_preset(), RelayPreset::CA);
+    tidy();
+}
+
+/// **A fixed pick equal to the stored value while another preset plays** re-asks the relay. The two
+/// differ after a pick the busy door stored without a reload (or a relay that ignored the word):
+/// the row reads `C+A · A+A`, and picking C+A again must not be a dead press (integration review,
+/// round final).
+#[test]
+fn a_stored_pick_the_relay_is_not_playing_reloads_when_picked_again() {
+    let (_g, _session, sid) = seated();
+    let mut ps = playing(sid, Some("A+A"));
+    restore_relay_preset(RelayPreset::CA);
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    assert!(set_relay_preset(&mut ps, &mut meta, RelayPreset::CA, Some(42_000_000_000), Some(false)),
+        "stored C+A, playing A+A: the pick reloads");
+    assert_eq!(relay_preset(), RelayPreset::CA, "still stored");
+    assert_eq!(ps.requested_resume_ns, 42_000_000_000, "at the viewer's position");
+    finish(&mut ps);
     tidy();
 }
 

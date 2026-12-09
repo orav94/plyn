@@ -10654,7 +10654,8 @@ pub fn set_quality_for_retry(q: Quality) {
 
 /// **The player menu's Relay preset pick** (`docs/pc-shader-relay.md`, "The forced preset"), the
 /// one place the key and the pointer both reach, on [`set_quality`]'s rule: a pick equal to the
-/// stored value does nothing; any other is stored through the door first, so the page's check is
+/// stored value does nothing, except a fixed preset the relay is not playing, which is re-asked
+/// without a write; any other is stored through the door first, so the page's check is
 /// truthful whatever follows, and then, while the play on screen is relayed, the title is re-asked
 /// of the relay at the viewer's position through the menu's one reload door
 /// ([`ViewerReconfigure::RelayPreset`]), unless the pick names the preset already playing. True
@@ -10662,7 +10663,13 @@ pub fn set_quality_for_retry(q: Quality) {
 /// is with the value stored, and the next play reads it.
 pub fn set_relay_preset(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore,
     preset: plx_plex::plex::session::RelayPreset, position_ns: Option<i64>, paused: Option<bool>) -> bool {
-    if preset == relay_preset() { return false; }
+    if preset == relay_preset() {
+        // Stored and playing can differ (a pick the busy door stored without a reload): a fixed
+        // pick is then re-asked, and the door refuses it when the relay already plays it.
+        // Automatic names no preset to compare, so Automatic on Automatic stays no edit.
+        return preset.label().is_some() && relayed_play(ps).is_some()
+            && request_viewer_reconfigure(ps, meta, ViewerReconfigure::RelayPreset(preset), position_ns, paused);
+    }
     choose::<plx_plex::plex::session::RelayPresetPref>(preset, How::Optimistic(None));
     relayed_play(ps).is_some()
         && request_viewer_reconfigure(ps, meta, ViewerReconfigure::RelayPreset(preset), position_ns, paused)

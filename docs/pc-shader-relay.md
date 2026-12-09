@@ -60,7 +60,8 @@ reads the stored preset and then the relay's name for the one playing, on the Qu
 not yet. Its page lists Automatic and the six modes, the stored one checked.
 
 A pick (`route::set_relay_preset`, the one place the key and the pointer both reach) does nothing
-when it equals the stored value. Any other pick is stored first, so the check is truthful whatever
+when it equals the stored value, except that a fixed preset the relay is not playing (stored while
+another reload was in flight) is asked for again. Any other pick is stored first, so the check is truthful whatever
 follows; then, while the play is relayed, the same title is asked of the relay again at the viewer's
 position, paused if they were, at their speed and with their track picks, through the menu's one
 reload door (`ViewerReconfigure::RelayPreset`), unless the pick names the preset already playing
