@@ -1877,6 +1877,10 @@ impl Bridge<'_> {
             skip_interval: Some(plx_media::route::skip_interval()),
             uri_engine: Some(plx_media::route::uri_engine()),
             dolby_vision_mode: Some(plx_media::route::dolby_vision_mode()),
+            relay_engine: Some(plx_media::route::relay_engine()),
+            relay_fallback: Some(plx_media::route::relay_fallback()),
+            relay_cache: Some(plx_media::route::relay_cache()),
+            relay_window_min: Some(plx_media::route::relay_window()),
             ..Default::default()
         });
         let key = (grant::revision(), before.0);
