@@ -739,3 +739,48 @@ fn a_relayed_plan_applies_the_shows_remembered_tracks_like_a_direct_play() {
     assert_ne!(direct, control, "the record changed the play");
     assert_eq!(relayed, direct, "and the relayed plan is the same play");
 }
+
+/// **Cross-lane (the player menu's Relay row x the fallback x the library selection): a show turned
+/// On that the relay then declines plays as it did before, with one notice.** The episode's library
+/// is not selected, so only the remembered "relay" (`relay-toggle`) has the resolve ask the relay at
+/// all; the relay answers `busy` (`relay-fallback`'s start refusal), and the plan is today's for the
+/// same episode with the row still offered, reading Off, and the notice owed once. The control is
+/// the same resolve without the choice: the relay is not asked and nothing is owed. A show turned
+/// Off in a selected library is likewise never asked and owes nothing.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_show_turned_on_that_the_relay_declines_plays_as_before_with_one_notice() {
+    use crate::route::{RelayNotice, RelayToggle};
+    use plx_plex::plex::session::{RelayChoice, RelayChoiceEntry};
+    const SHOW: &str = "4242";
+    fn episode(sid: ServerId) -> plx_data::metadata::PlayingItem {
+        plx_data::metadata::PlayingItem { kind: "episode".into(), show_rk: SHOW.into(), ..hd_item(sid) }
+    }
+    let base = today(episode);
+    let row = Some(RelayToggle { rating_key: SHOW.into() });
+    let run = |section: i64, choice: Option<RelayChoice>| {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let (port, opener) = relay(RelayAnswer::Refused(RelayReason::Busy));
+        let r = resolve(&mut ps, episode, |env| {
+            env.relay = relay_on(RelayFallback::Next, section);
+            if let RelayEnv::On(on) = &mut env.relay {
+                on.choices = vec![RelayChoiceEntry::new(MACHINE, SHOW, choice)];
+            }
+            env.relay_port = Some(port);
+        });
+        assert_eq!(fingerprint(&r.plan), base, "{section} {choice:?}: the play is today's");
+        assert_eq!(r.plan.relay_toggle, row, "{section} {choice:?}: the row stays offered");
+        super::test_support::apply_plan(&mut ps, r.plan, "rk-relay");
+        assert_eq!(relay_toggle(&ps), Some(false), "{section} {choice:?}: and reads Off");
+        let asked = opener.asked.lock().unwrap().len();
+        let first = take_relay_notice(&mut ps);
+        assert_eq!(take_relay_notice(&mut ps), None, "{section} {choice:?}: a notice is owed once");
+        (asked, first)
+    };
+    let unselected = SECTION + 1;
+    assert_eq!(run(unselected, Some(RelayChoice::Relay)), (1, Some(RelayNotice::Busy)), "turned On, declined");
+    assert_eq!(run(unselected, None), (0, None), "the control: an unselected library asks nothing");
+    assert_eq!(run(SECTION, Some(RelayChoice::Never)), (0, None), "turned Off in a selected library");
+    assert_eq!(run(SECTION, None), (1, Some(RelayNotice::Busy)), "the selection alone asks, as before");
+}
