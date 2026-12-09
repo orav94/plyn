@@ -477,7 +477,7 @@ where
 /// the page writes. A held key repeats the step.
 pub fn form_stepper<Id, A, Dest>(
     form: &FormTable<Id, A, Dest>,
-    focus: Option<plx_machine::machine::FocusKey>,
+    focus: Option<plx_machine::machine::FocusKey<u32>>,
     kind: &plx_machine::machine::InputKind<u32>,
 ) -> Option<Option<(A, i32)>>
 where

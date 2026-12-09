@@ -1,0 +1,36 @@
+{
+  "settings.relay.title": "Lecteur relais",
+  "settings.relay.copy": "Lit les bibliothèques choisies via un relais de votre réseau qui améliore l'image. Ordre des lecteurs : Relais, Expérimental, Standard. Désactivé n'envoie rien.",
+  "settings.relay.engine.copy": "Activé lit les bibliothèques choisies via le relais à l'adresse indiquée. Désactivé garde les autres lecteurs et ne contacte rien.",
+  "settings.relay.off": "Désactivé",
+  "settings.relay.on": "Activé",
+  "settings.relay.address": "Adresse",
+  "settings.relay.address.not_set": "Non définie",
+  "settings.relay.address.copy": "L'adresse du relais sur votre réseau, par exemple 192.168.1.20:8787.",
+  "settings.relay.address.lan": "Utilisez une adresse privée de votre réseau local.",
+  "settings.relay.address.form": "Saisissez une adresse comme 192.168.1.20:8787.",
+  "settings.relay.not_saved": "Non enregistré. Réessayez.",
+  "settings.relay.libraries": "Bibliothèques",
+  "settings.relay.libraries.none": "Aucune",
+  "settings.relay.libraries.count": {
+    "one": "{count} bibliothèque",
+    "many": "{count} bibliothèques",
+    "other": "{count} bibliothèques"
+  },
+  "settings.relay.libraries.copy": "Les vidéos des bibliothèques activées ici passent par le relais.",
+  "settings.relay.cache": "Cache",
+  "settings.relay.cache.window": "Fenêtre",
+  "settings.relay.cache.file": "Fichier entier",
+  "settings.relay.cache.copy": "Fenêtre prépare quelques minutes autour de la lecture. Fichier entier prépare toute la vidéo, les sauts sont plus rapides.",
+  "settings.relay.window": "Durée de fenêtre",
+  "settings.relay.window.minutes": {
+    "one": "{count} min",
+    "many": "{count} min",
+    "other": "{count} min"
+  },
+  "settings.relay.window.copy": "L'avance que prend le relais sur la lecture. Modifiez-la avec Gauche et Droite.",
+  "settings.relay.fallback": "Si le relais est absent",
+  "settings.relay.fallback.next": "Lecteur suivant",
+  "settings.relay.fallback.standard": "Standard",
+  "settings.relay.fallback.copy": "Lecteur suivant essaie Expérimental s'il est activé, puis Standard. Standard passe directement à Standard."
+}

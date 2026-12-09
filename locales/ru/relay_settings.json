@@ -1,0 +1,38 @@
+{
+  "settings.relay.title": "Плеер-ретранслятор",
+  "settings.relay.copy": "Воспроизводит выбранные медиатеки через ретранслятор в вашей сети, который улучшает картинку. Порядок: Ретранслятор, Экспериментальный, Стандартный. Выкл. ничего не отправляет.",
+  "settings.relay.engine.copy": "Вкл. воспроизводит выбранные медиатеки через ретранслятор по указанному адресу. Выкл. оставляет другие плееры и ни с чем не связывается.",
+  "settings.relay.off": "Выкл.",
+  "settings.relay.on": "Вкл.",
+  "settings.relay.address": "Адрес",
+  "settings.relay.address.not_set": "Не задан",
+  "settings.relay.address.copy": "Адрес ретранслятора в вашей сети, например 192.168.1.20:8787.",
+  "settings.relay.address.lan": "Укажите частный адрес домашней сети.",
+  "settings.relay.address.form": "Введите адрес вида 192.168.1.20:8787.",
+  "settings.relay.not_saved": "Не сохранено. Повторите попытку.",
+  "settings.relay.libraries": "Медиатеки",
+  "settings.relay.libraries.none": "Нет",
+  "settings.relay.libraries.count": {
+    "one": "{count} медиатека",
+    "few": "{count} медиатеки",
+    "many": "{count} медиатек",
+    "other": "{count} медиатеки"
+  },
+  "settings.relay.libraries.copy": "Видео из включённых здесь медиатек идут через ретранслятор.",
+  "settings.relay.cache": "Кэш",
+  "settings.relay.cache.window": "Окно",
+  "settings.relay.cache.file": "Весь файл",
+  "settings.relay.cache.copy": "Окно готовит несколько минут вокруг точки воспроизведения. Весь файл готовит всё видео, и переходы быстрее.",
+  "settings.relay.window": "Длина окна",
+  "settings.relay.window.minutes": {
+    "one": "{count} мин",
+    "few": "{count} мин",
+    "many": "{count} мин",
+    "other": "{count} мин"
+  },
+  "settings.relay.window.copy": "Насколько ретранслятор опережает воспроизведение. Меняется кнопками влево и вправо.",
+  "settings.relay.fallback": "Если ретранслятор недоступен",
+  "settings.relay.fallback.next": "Следующий",
+  "settings.relay.fallback.standard": "Стандартный",
+  "settings.relay.fallback.copy": "Следующий пробует Экспериментальный, если он включён, затем Стандартный. Стандартный сразу идёт к Стандартному."
+}

@@ -1,0 +1,36 @@
+{
+  "settings.relay.title": "Relej reproduktor",
+  "settings.relay.copy": "Reproducira odabrane biblioteke preko releja u vašoj mreži koji povećava razlučivost slike. Redoslijed: Relej, Eksperimentalno, Standardno. Isključeno ništa ne šalje.",
+  "settings.relay.engine.copy": "Uključeno reproducira odabrane biblioteke preko releja na zadanoj adresi. Isključeno zadržava ostale reproduktore i ništa ne kontaktira.",
+  "settings.relay.off": "Isključeno",
+  "settings.relay.on": "Uključeno",
+  "settings.relay.address": "Adresa",
+  "settings.relay.address.not_set": "Nije postavljeno",
+  "settings.relay.address.copy": "Adresa releja u vašoj mreži, npr. 192.168.1.20:8787.",
+  "settings.relay.address.lan": "Upotrijebite privatnu adresu kućne mreže.",
+  "settings.relay.address.form": "Upišite adresu poput 192.168.1.20:8787.",
+  "settings.relay.not_saved": "Nije spremljeno. Pokušajte ponovno.",
+  "settings.relay.libraries": "Biblioteke",
+  "settings.relay.libraries.none": "Nijedna",
+  "settings.relay.libraries.count": {
+    "one": "{count} biblioteka",
+    "few": "{count} biblioteke",
+    "other": "{count} biblioteka"
+  },
+  "settings.relay.libraries.copy": "Videozapisi iz ovdje uključenih biblioteka reproduciraju se preko releja.",
+  "settings.relay.cache": "Predmemorija",
+  "settings.relay.cache.window": "Prozor",
+  "settings.relay.cache.file": "Cijela datoteka",
+  "settings.relay.cache.copy": "Prozor priprema nekoliko minuta oko točke reprodukcije. Cijela datoteka priprema cijeli video pa su skokovi brži.",
+  "settings.relay.window": "Duljina prozora",
+  "settings.relay.window.minutes": {
+    "one": "{count} min",
+    "few": "{count} min",
+    "other": "{count} min"
+  },
+  "settings.relay.window.copy": "Koliko relej radi unaprijed. Mijenja se tipkama Lijevo i Desno.",
+  "settings.relay.fallback": "Ako relej nije dostupan",
+  "settings.relay.fallback.next": "Sljedeći",
+  "settings.relay.fallback.standard": "Standardno",
+  "settings.relay.fallback.copy": "Sljedeći pokušava Eksperimentalno ako je uključeno, zatim Standardno. Standardno ide ravno na Standardno."
+}

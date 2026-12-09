@@ -24,7 +24,7 @@ use std::borrow::Cow;
 use std::sync::mpsc::{self, Receiver};
 use plx_appkit::source_list::{self, Level, SrcTarget, Tail};
 use plx_data::stores::browse::DirectoryView;
-use plx_machine::machine::{Canon, Cx, Delivery, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputEvent,
+use plx_machine::machine::{Canon, Cx, Delivery, Effects, EntryId, Fx, GroupId, Handled, InputEvent,
     InputKind, InputOwner, InstanceId, Key, LogicalState, Machine, MachineId, TextEdit};
 use plx_media::route::Choice;
 use plx_plex::plex::relay_address::{self, RelayAddressError};
@@ -33,7 +33,7 @@ use plx_plex::plex::session::{RelayCache, RelayCachePref, RelayEngine, RelayEngi
 use plx_ui::form::{Activation, FormId, FormSection, FormTable, RowKey, RowKind, Steps};
 use plx_ui::frame::Budget;
 use plx_ui::route_screen::RouteLayout;
-use plx_ui::screen::{DrawFrame, Enter, FocusSource, FocusTarget, HitSource, RenderStrategy, Screen, ScreenEvent};
+use plx_ui::screen::{DrawFrame, FocusSource, HitSource, RenderStrategy, Screen, ScreenEvent};
 use plx_ui::table::Row;
 use plx_ui::table_screen::{Header, TableScreen};
 use plx_ui::text_buffer::{field_input, FieldInput, TextBuffer};
@@ -514,7 +514,7 @@ struct LibrariesState { selected: u32, selection: Vec<RelayLibrary>, failed: boo
 impl LogicalState for LibrariesState {
     fn write(&self, c: &mut Canon) {
         c.u32(self.selected).bool(self.failed).u32(self.selection.len() as u32);
-        for l in &self.selection { c.str(&l.machine_id).i64(l.key); }
+        for l in &self.selection { c.str(&l.machine_id).u64(l.key as u64); }
     }
     fn probe(&self, out: &mut String) {
         out.push_str(&format!("relay-libraries sel={} selected={}", self.selected, self.selection.len()));

@@ -1,0 +1,34 @@
+{
+  "settings.relay.title": "Luajtësi rele",
+  "settings.relay.copy": "Luan bibliotekat e zgjedhura përmes një releje në rrjetin tënd që përmirëson figurën. Radha: Rele, Eksperimental, Standard. Joaktiv nuk dërgon asgjë.",
+  "settings.relay.engine.copy": "Aktiv luan bibliotekat e zgjedhura përmes relesë në adresën e dhënë. Joaktiv mban luajtësit e tjerë dhe nuk lidhet me asgjë.",
+  "settings.relay.off": "Joaktiv",
+  "settings.relay.on": "Aktiv",
+  "settings.relay.address": "Adresa",
+  "settings.relay.address.not_set": "E pacaktuar",
+  "settings.relay.address.copy": "Adresa e relesë në rrjetin tënd, p.sh. 192.168.1.20:8787.",
+  "settings.relay.address.lan": "Përdor një adresë private të rrjetit të shtëpisë.",
+  "settings.relay.address.form": "Shkruaj një adresë si 192.168.1.20:8787.",
+  "settings.relay.not_saved": "Nuk u ruajt. Provo sërish.",
+  "settings.relay.libraries": "Bibliotekat",
+  "settings.relay.libraries.none": "Asnjë",
+  "settings.relay.libraries.count": {
+    "one": "{count} bibliotekë",
+    "other": "{count} biblioteka"
+  },
+  "settings.relay.libraries.copy": "Videot nga bibliotekat e aktivizuara këtu luhen përmes relesë.",
+  "settings.relay.cache": "Memoria",
+  "settings.relay.cache.window": "Dritare",
+  "settings.relay.cache.file": "Skedar i plotë",
+  "settings.relay.cache.copy": "Dritare përgatit disa minuta rreth pikës së luajtjes. Skedar i plotë përgatit gjithë videon, kërcimet janë më të shpejta.",
+  "settings.relay.window": "Gjatësia e dritares",
+  "settings.relay.window.minutes": {
+    "one": "{count} min",
+    "other": "{count} min"
+  },
+  "settings.relay.window.copy": "Sa përpara pikës së luajtjes punon releja. Ndryshoje me Majtas dhe Djathtas.",
+  "settings.relay.fallback": "Nëse releja mungon",
+  "settings.relay.fallback.next": "Luajtësi tjetër",
+  "settings.relay.fallback.standard": "Standard",
+  "settings.relay.fallback.copy": "Luajtësi tjetër provon Eksperimental nëse është aktiv, pastaj Standard. Standard shkon drejt te Standard."
+}

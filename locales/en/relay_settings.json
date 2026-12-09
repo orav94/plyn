@@ -1,0 +1,118 @@
+{
+  "settings.relay.title": {
+    "value": "Relay player",
+    "description": "Title of the relay player's Settings page and its row under Settings > Video & playback > Video. The relay is a computer on the viewer's own network that upscales the picture and streams it to the TV. A table row label, so short."
+  },
+  "settings.relay.copy": {
+    "value": "Plays the selected libraries through a relay on your network that upscales the picture. Players are tried in order: Relay, Experimental, Standard. Off sends nothing anywhere.",
+    "description": "Explanation of the Relay player page. Relay, Experimental and Standard name the three players (Experimental and Standard are the Playback engine setting's labels). Kept to five lines in every language."
+  },
+  "settings.relay.engine.copy": {
+    "value": "On plays the selected libraries through the relay at the address you set. Off keeps the other players and contacts nothing.",
+    "description": "Explanation of the Relay player switch (Off / On); default Off. Kept to five lines in every language."
+  },
+  "settings.relay.off": {
+    "value": "Off",
+    "description": "Choice for the Relay player switch: the relay is not used (the default)."
+  },
+  "settings.relay.on": {
+    "value": "On",
+    "description": "Choice for the Relay player switch: the selected libraries play through the relay."
+  },
+  "settings.relay.address": {
+    "value": "Address",
+    "description": "Row label on the Relay player page: the relay's network address, typed with the remote."
+  },
+  "settings.relay.address.not_set": {
+    "value": "Not set",
+    "description": "Value of the Address row when no relay address is stored."
+  },
+  "settings.relay.address.copy": {
+    "value": "The relay's address on your network, such as 192.168.1.20:8787.",
+    "description": "Explanation of the Address row. Keep the example address 192.168.1.20:8787 exactly as written."
+  },
+  "settings.relay.address.lan": {
+    "value": "Use a private address on your home network.",
+    "description": "One-line reason a typed relay address was refused: it is not a private (home network) IPv4 address."
+  },
+  "settings.relay.address.form": {
+    "value": "Type an address such as 192.168.1.20:8787.",
+    "description": "One-line reason a typed relay address was refused: it is not written as an IPv4 address with an optional port. Keep 192.168.1.20:8787 exactly as written."
+  },
+  "settings.relay.not_saved": {
+    "value": "Not saved. Try again.",
+    "description": "One-line notice on the Relay player pages when a change could not be stored on the TV."
+  },
+  "settings.relay.libraries": {
+    "value": "Libraries",
+    "description": "Row label on the Relay player page: which libraries play through the relay."
+  },
+  "settings.relay.libraries.none": {
+    "value": "None",
+    "description": "Value of the Libraries row when no library is chosen."
+  },
+  "settings.relay.libraries.count": {
+    "value": {
+      "one": "{count} library",
+      "other": "{count} libraries"
+    },
+    "args": {
+      "count": "i64"
+    },
+    "description": "Value of the Libraries row when more than one library is chosen, e.g. 3 libraries. Short."
+  },
+  "settings.relay.libraries.copy": {
+    "value": "Videos from the libraries switched on here play through the relay.",
+    "description": "Explanation of the Libraries row and of the list of libraries with a switch each."
+  },
+  "settings.relay.cache": {
+    "value": "Cache",
+    "description": "Row label on the Relay player page: how much of the video the relay keeps ready."
+  },
+  "settings.relay.cache.window": {
+    "value": "Window",
+    "description": "Choice for Cache: the relay keeps a stretch of minutes around the playing point (the default). A table row value, so short."
+  },
+  "settings.relay.cache.file": {
+    "value": "Whole file",
+    "description": "Choice for Cache: the relay keeps preparing until the whole video is ready. A table row value, so short."
+  },
+  "settings.relay.cache.copy": {
+    "value": "Window keeps a few minutes around the playing point ready. Whole file prepares the full video, so jumps are quicker.",
+    "description": "Explanation of the Cache setting. Names its two labels, settings.relay.cache.window and settings.relay.cache.file. Kept to five lines in every language."
+  },
+  "settings.relay.window": {
+    "value": "Window length",
+    "description": "Row label on the Relay player page: how many minutes the relay prepares ahead, changed with Left and Right."
+  },
+  "settings.relay.window.minutes": {
+    "value": {
+      "one": "{count} min",
+      "other": "{count} min"
+    },
+    "args": {
+      "count": "i64"
+    },
+    "description": "Value of the Window length row, 2 to 20 minutes. Abbreviated, as short as possible."
+  },
+  "settings.relay.window.copy": {
+    "value": "How far ahead of the playing point the relay prepares the picture. Change it with Left and Right.",
+    "description": "Explanation of the Window length row. Left and Right are the remote's arrow buttons."
+  },
+  "settings.relay.fallback": {
+    "value": "If the relay is unavailable",
+    "description": "Row label on the Relay player page: where a video goes when the relay cannot play it. A table row label, so short."
+  },
+  "settings.relay.fallback.next": {
+    "value": "Next player",
+    "description": "Choice for If the relay is unavailable: try the next player in order (the default)."
+  },
+  "settings.relay.fallback.standard": {
+    "value": "Standard",
+    "description": "Choice for If the relay is unavailable: go straight to the Standard player. Same word as settings.playback.uri_engine.off."
+  },
+  "settings.relay.fallback.copy": {
+    "value": "Next player tries Experimental if it is on, then Standard. Standard goes straight to Standard.",
+    "description": "Explanation of If the relay is unavailable. Experimental and Standard are the Playback engine setting's labels. Kept to five lines in every language."
+  }
+}

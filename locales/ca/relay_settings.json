@@ -1,0 +1,36 @@
+{
+  "settings.relay.title": "Reproductor relé",
+  "settings.relay.copy": "Reprodueix les biblioteques triades a través d'un relé de la teva xarxa que millora la imatge. Ordre: Relé, Experimental, Estàndard. Desactivat no envia res.",
+  "settings.relay.engine.copy": "Activat reprodueix les biblioteques triades a través del relé de l'adreça indicada. Desactivat manté els altres reproductors i no contacta res.",
+  "settings.relay.off": "Desactivat",
+  "settings.relay.on": "Activat",
+  "settings.relay.address": "Adreça",
+  "settings.relay.address.not_set": "Sense definir",
+  "settings.relay.address.copy": "L'adreça del relé a la teva xarxa, per exemple 192.168.1.20:8787.",
+  "settings.relay.address.lan": "Fes servir una adreça privada de la xarxa de casa.",
+  "settings.relay.address.form": "Escriu una adreça com 192.168.1.20:8787.",
+  "settings.relay.not_saved": "No s'ha desat. Torna-ho a provar.",
+  "settings.relay.libraries": "Biblioteques",
+  "settings.relay.libraries.none": "Cap",
+  "settings.relay.libraries.count": {
+    "one": "{count} biblioteca",
+    "many": "{count} biblioteques",
+    "other": "{count} biblioteques"
+  },
+  "settings.relay.libraries.copy": "Els vídeos de les biblioteques activades aquí es reprodueixen a través del relé.",
+  "settings.relay.cache": "Memòria",
+  "settings.relay.cache.window": "Finestra",
+  "settings.relay.cache.file": "Fitxer sencer",
+  "settings.relay.cache.copy": "Finestra prepara uns minuts al voltant del punt de reproducció. Fitxer sencer prepara tot el vídeo i els salts són més ràpids.",
+  "settings.relay.window": "Durada de finestra",
+  "settings.relay.window.minutes": {
+    "one": "{count} min",
+    "many": "{count} min",
+    "other": "{count} min"
+  },
+  "settings.relay.window.copy": "Quant s'avança el relé al punt de reproducció. Canvia-ho amb Esquerra i Dreta.",
+  "settings.relay.fallback": "Si el relé no respon",
+  "settings.relay.fallback.next": "Següent",
+  "settings.relay.fallback.standard": "Estàndard",
+  "settings.relay.fallback.copy": "Següent prova Experimental si està activat i després Estàndard. Estàndard va directament a Estàndard."
+}

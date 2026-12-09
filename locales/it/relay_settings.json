@@ -1,0 +1,36 @@
+{
+  "settings.relay.title": "Lettore relay",
+  "settings.relay.copy": "Riproduce le librerie scelte tramite un relay della tua rete che migliora l'immagine. Ordine: Relay, Sperimentale, Standard. Disattivato non invia nulla.",
+  "settings.relay.engine.copy": "Attivato riproduce le librerie scelte tramite il relay all'indirizzo impostato. Disattivato mantiene gli altri lettori e non contatta nulla.",
+  "settings.relay.off": "Disattivato",
+  "settings.relay.on": "Attivato",
+  "settings.relay.address": "Indirizzo",
+  "settings.relay.address.not_set": "Non impostato",
+  "settings.relay.address.copy": "L'indirizzo del relay nella tua rete, ad esempio 192.168.1.20:8787.",
+  "settings.relay.address.lan": "Usa un indirizzo privato della rete di casa.",
+  "settings.relay.address.form": "Scrivi un indirizzo come 192.168.1.20:8787.",
+  "settings.relay.not_saved": "Non salvato. Riprova.",
+  "settings.relay.libraries": "Librerie",
+  "settings.relay.libraries.none": "Nessuna",
+  "settings.relay.libraries.count": {
+    "one": "{count} libreria",
+    "many": "{count} librerie",
+    "other": "{count} librerie"
+  },
+  "settings.relay.libraries.copy": "I video delle librerie attivate qui passano dal relay.",
+  "settings.relay.cache": "Cache",
+  "settings.relay.cache.window": "Finestra",
+  "settings.relay.cache.file": "File intero",
+  "settings.relay.cache.copy": "Finestra prepara alcuni minuti attorno al punto di riproduzione. File intero prepara tutto il video, i salti sono più rapidi.",
+  "settings.relay.window": "Durata finestra",
+  "settings.relay.window.minutes": {
+    "one": "{count} min",
+    "many": "{count} min",
+    "other": "{count} min"
+  },
+  "settings.relay.window.copy": "Quanto il relay prepara in anticipo. Cambiala con Sinistra e Destra.",
+  "settings.relay.fallback": "Se il relay non risponde",
+  "settings.relay.fallback.next": "Lettore successivo",
+  "settings.relay.fallback.standard": "Standard",
+  "settings.relay.fallback.copy": "Lettore successivo prova Sperimentale se è attivo, poi Standard. Standard passa subito a Standard."
+}

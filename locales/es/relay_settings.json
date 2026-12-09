@@ -1,0 +1,36 @@
+{
+  "settings.relay.title": "Reproductor relé",
+  "settings.relay.copy": "Reproduce las bibliotecas elegidas a través de un relé de tu red que mejora la imagen. Orden de reproductores: Relé, Experimental, Estándar. Desactivado no envía nada.",
+  "settings.relay.engine.copy": "Activado reproduce las bibliotecas elegidas a través del relé de la dirección indicada. Desactivado mantiene los demás reproductores y no contacta con nada.",
+  "settings.relay.off": "Desactivado",
+  "settings.relay.on": "Activado",
+  "settings.relay.address": "Dirección",
+  "settings.relay.address.not_set": "Sin definir",
+  "settings.relay.address.copy": "La dirección del relé en tu red, por ejemplo 192.168.1.20:8787.",
+  "settings.relay.address.lan": "Usa una dirección privada de tu red doméstica.",
+  "settings.relay.address.form": "Escribe una dirección como 192.168.1.20:8787.",
+  "settings.relay.not_saved": "No se ha guardado. Inténtalo de nuevo.",
+  "settings.relay.libraries": "Bibliotecas",
+  "settings.relay.libraries.none": "Ninguna",
+  "settings.relay.libraries.count": {
+    "one": "{count} biblioteca",
+    "many": "{count} bibliotecas",
+    "other": "{count} bibliotecas"
+  },
+  "settings.relay.libraries.copy": "Los vídeos de las bibliotecas activadas aquí se reproducen a través del relé.",
+  "settings.relay.cache": "Caché",
+  "settings.relay.cache.window": "Ventana",
+  "settings.relay.cache.file": "Archivo entero",
+  "settings.relay.cache.copy": "Ventana prepara unos minutos alrededor del punto de reproducción. Archivo entero prepara todo el vídeo y los saltos son más rápidos.",
+  "settings.relay.window": "Duración de ventana",
+  "settings.relay.window.minutes": {
+    "one": "{count} min",
+    "many": "{count} min",
+    "other": "{count} min"
+  },
+  "settings.relay.window.copy": "Cuánto se adelanta el relé al punto de reproducción. Cámbialo con Izquierda y Derecha.",
+  "settings.relay.fallback": "Si el relé no responde",
+  "settings.relay.fallback.next": "Siguiente",
+  "settings.relay.fallback.standard": "Estándar",
+  "settings.relay.fallback.copy": "Siguiente prueba Experimental si está activado y luego Estándar. Estándar va directamente a Estándar."
+}

@@ -1,0 +1,36 @@
+{
+  "settings.relay.title": "Leitor relé",
+  "settings.relay.copy": "Reproduz as bibliotecas escolhidas através de um relé da sua rede que melhora a imagem. Ordem: Relé, Experimental, Padrão. Desativado não envia nada.",
+  "settings.relay.engine.copy": "Ativado reproduz as bibliotecas escolhidas através do relé no endereço definido. Desativado mantém os outros leitores e não contacta nada.",
+  "settings.relay.off": "Desativado",
+  "settings.relay.on": "Ativado",
+  "settings.relay.address": "Endereço",
+  "settings.relay.address.not_set": "Não definido",
+  "settings.relay.address.copy": "O endereço do relé na sua rede, por exemplo 192.168.1.20:8787.",
+  "settings.relay.address.lan": "Use um endereço privado da rede de casa.",
+  "settings.relay.address.form": "Escreva um endereço como 192.168.1.20:8787.",
+  "settings.relay.not_saved": "Não guardado. Tente novamente.",
+  "settings.relay.libraries": "Bibliotecas",
+  "settings.relay.libraries.none": "Nenhuma",
+  "settings.relay.libraries.count": {
+    "one": "{count} biblioteca",
+    "many": "{count} bibliotecas",
+    "other": "{count} bibliotecas"
+  },
+  "settings.relay.libraries.copy": "Os vídeos das bibliotecas ativadas aqui passam pelo relé.",
+  "settings.relay.cache": "Cache",
+  "settings.relay.cache.window": "Janela",
+  "settings.relay.cache.file": "Ficheiro inteiro",
+  "settings.relay.cache.copy": "Janela prepara alguns minutos à volta do ponto de reprodução. Ficheiro inteiro prepara o vídeo todo e os saltos são mais rápidos.",
+  "settings.relay.window": "Duração da janela",
+  "settings.relay.window.minutes": {
+    "one": "{count} min",
+    "many": "{count} min",
+    "other": "{count} min"
+  },
+  "settings.relay.window.copy": "Quanto o relé prepara à frente. Altere com Esquerda e Direita.",
+  "settings.relay.fallback": "Se o relé falhar",
+  "settings.relay.fallback.next": "Leitor seguinte",
+  "settings.relay.fallback.standard": "Padrão",
+  "settings.relay.fallback.copy": "Leitor seguinte tenta Experimental se estiver ativado e depois Padrão. Padrão vai diretamente para Padrão."
+}

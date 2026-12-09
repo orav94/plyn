@@ -43,7 +43,7 @@ use std::sync::mpsc::{self, Receiver};
 use plx_data::hudpacks::address::{self, AddressError};
 use plx_data::hudpacks::{DropFile, Entry, FetchError, Notice, OfferView, Refusal, Sha, Trust, Unloadable, BUILTIN_CLASSIC};
 use plx_machine::machine::{
-    Canon, Cx, Delivery, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputEvent, InputKind, InputOwner, InstanceId, Key, LogicalState,
+    Canon, Cx, Delivery, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputEvent, InputKind, InputOwner, InstanceId, LogicalState,
     Machine, MachineId, TextEdit, NavOp,
 };
 use plx_ui::a11y::{A11y, A11yPath, Role, Seg};

@@ -1,0 +1,34 @@
+{
+  "settings.relay.title": "Relayspeler",
+  "settings.relay.copy": "Speelt de gekozen bibliotheken af via een relay in je netwerk dat het beeld opschaalt. Volgorde: Relay, Experimenteel, Standaard. Uit verstuurt niets.",
+  "settings.relay.engine.copy": "Aan speelt de gekozen bibliotheken af via de relay op het ingestelde adres. Uit houdt de andere spelers en maakt geen verbinding.",
+  "settings.relay.off": "Uit",
+  "settings.relay.on": "Aan",
+  "settings.relay.address": "Adres",
+  "settings.relay.address.not_set": "Niet ingesteld",
+  "settings.relay.address.copy": "Het adres van de relay in je netwerk, bijvoorbeeld 192.168.1.20:8787.",
+  "settings.relay.address.lan": "Gebruik een privéadres in je thuisnetwerk.",
+  "settings.relay.address.form": "Typ een adres zoals 192.168.1.20:8787.",
+  "settings.relay.not_saved": "Niet opgeslagen. Probeer opnieuw.",
+  "settings.relay.libraries": "Bibliotheken",
+  "settings.relay.libraries.none": "Geen",
+  "settings.relay.libraries.count": {
+    "one": "{count} bibliotheek",
+    "other": "{count} bibliotheken"
+  },
+  "settings.relay.libraries.copy": "Video's uit de hier ingeschakelde bibliotheken spelen via de relay.",
+  "settings.relay.cache": "Cache",
+  "settings.relay.cache.window": "Venster",
+  "settings.relay.cache.file": "Hele bestand",
+  "settings.relay.cache.copy": "Venster bereidt enkele minuten rond het afspeelpunt voor. Hele bestand bereidt de hele video voor, zodat springen sneller gaat.",
+  "settings.relay.window": "Vensterlengte",
+  "settings.relay.window.minutes": {
+    "one": "{count} min",
+    "other": "{count} min"
+  },
+  "settings.relay.window.copy": "Hoe ver de relay vooruit werkt. Wijzig met Links en Rechts.",
+  "settings.relay.fallback": "Als de relay ontbreekt",
+  "settings.relay.fallback.next": "Volgende speler",
+  "settings.relay.fallback.standard": "Standaard",
+  "settings.relay.fallback.copy": "Volgende speler probeert Experimenteel als dat aan staat, dan Standaard. Standaard gaat direct naar Standaard."
+}
