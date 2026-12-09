@@ -1,0 +1,5 @@
+{
+  "player.relay.unavailable": "Releja e shader-ave nuk është e disponueshme. Luhet pa të.",
+  "player.relay.busy": "Releja e shader-ave është e zënë. Luhet pa të.",
+  "player.relay.failed": "Releja e shader-ave ndaloi. Vazhdon në një luajtës tjetër."
+}

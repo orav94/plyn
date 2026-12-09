@@ -40,11 +40,46 @@ fn pcm_output_does_not_mismatch_the_compressed_source() {
 pub struct DemuxTransport {
     range: Arc<dyn RangeFactory>,
     credential_gate: plx_net::stream::redirect::CredentialGate,
+    budget: SourceBudget,
 }
 impl DemuxTransport {
     pub fn new(range: Arc<dyn RangeFactory>,
         credential_gate: plx_net::stream::redirect::CredentialGate) -> Self {
-        Self { range, credential_gate }
+        Self { range, credential_gate, budget: SourceBudget::ORDINARY }
+    }
+
+    /// The same transport with the progressive-body patience of its source:
+    /// [`SourceBudget::RELAYED`] for a relayed source, [`SourceBudget::ORDINARY`] for every other.
+    pub fn for_source(self, relayed: bool) -> Self {
+        Self { budget: SourceBudget::for_source(relayed), ..self }
+    }
+
+    /// What the progressive reader's [`AvioState`] is given from this transport: the silence that
+    /// counts as a cut, and the reopen budget at one byte.
+    pub fn body_patience(&self) -> (std::time::Duration, HealBudget) {
+        (self.budget.silence, HealBudget::limited(self.budget.heal_attempts))
+    }
+}
+
+/// **How patient the reader is with a progressive body** that goes quiet: the silence that counts
+/// as a cut, and the reopens at the byte reached before the cut is a transport failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceBudget {
+    pub silence: std::time::Duration,
+    pub heal_attempts: u8,
+}
+
+impl SourceBudget {
+    /// Every source but the relay's: 15 s of silence, then three reopens.
+    pub const ORDINARY: Self = Self { silence: BODY_SILENCE, heal_attempts: BODY_HEAL_ATTEMPTS };
+    /// A relayed source (CONTRACT, "First byte"): 8 s of silence is a cut, then one reopen, then
+    /// the failure that hands the play to the next player. A relay that goes silent is let go after
+    /// 8 s, or about 16 s when its one reopen is accepted and then silent too, where the ordinary
+    /// budget (15 s, three reopens) would freeze the picture for up to a minute.
+    pub const RELAYED: Self = Self { silence: std::time::Duration::from_secs(8), heal_attempts: 1 };
+
+    pub fn for_source(relayed: bool) -> Self {
+        if relayed { Self::RELAYED } else { Self::ORDINARY }
     }
 }
 
@@ -1184,19 +1219,32 @@ pub struct AvioState {
 /// Reopens [`read_cb`] has spent at one byte of a cut body, across calls: libavformat retries a
 /// failed read with a fresh call, so a budget per call let a cut no reopen crosses be reopened
 /// round after round and then read as the end of the file. A byte read refills it.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct HealBudget {
     pub at: i64,
     pub spent: u8,
+    /// Reopens allowed at one byte ([`SourceBudget::heal_attempts`]).
+    pub limit: u8,
+}
+
+impl Default for HealBudget {
+    fn default() -> Self {
+        Self::limited(BODY_HEAL_ATTEMPTS)
+    }
 }
 
 impl HealBudget {
+    /// A budget of `limit` reopens at one byte.
+    pub fn limited(limit: u8) -> Self {
+        Self { at: 0, spent: 0, limit }
+    }
+
     /// Charge one reopen at byte `at`, or `false` when the budget there is spent.
     pub fn take(&mut self, at: i64) -> bool {
         if self.at != at {
-            *self = HealBudget { at, spent: 0 };
+            *self = HealBudget { at, spent: 0, limit: self.limit };
         }
-        if self.spent >= BODY_HEAL_ATTEMPTS {
+        if self.spent >= self.limit {
             return false;
         }
         self.spent += 1;
@@ -1704,7 +1752,7 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
             if let Some(watchdog) = &mut s.transport_watchdog {
                 watchdog.reset();
             }
-            s.heal = HealBudget::default();
+            s.heal = HealBudget::limited(s.heal.limit);
             s.body_active_us = s
                 .body_active_us
                 .saturating_add(elapsed_since(read_started).as_micros().max(1) as u64);
@@ -7245,6 +7293,7 @@ pub fn demux(
 
                 session.media().record(&format!("ff: open ms={}", open_began.elapsed().as_millis()));
 
+                let (body_silence, heal) = transport.body_patience();
                 let mut state = Box::new(AvioState {
                     src,
                     range: Arc::clone(&transport.range),
@@ -7265,8 +7314,8 @@ pub fn demux(
                     bounce: Vec::new(),
                     bounce_pos: 0,
                     parked_at_end: false,
-                    body_silence: BODY_SILENCE,
-                    heal: HealBudget::default(),
+                    body_silence,
+                    heal,
                 });
                 let buf = av_malloc(65536) as *mut u8;
                 if buf.is_null() {

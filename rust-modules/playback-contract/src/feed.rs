@@ -188,6 +188,9 @@ pub struct OpenStream {
     pub original_dv: OriginalDvFacts,
     pub hls_abr: Option<Box<dyn AdaptiveSession>>,
     pub auto_original: Option<Box<dyn OriginalSession>>,
+    /// The bytes come from the PC shader relay: the reader gives the source up sooner
+    /// (`plx_play_feed::SourceBudget::RELAYED`), so a failed relay goes to the next player.
+    pub relayed: bool,
 }
 
 /// A local validation sample the feed loops over instead of a stream.

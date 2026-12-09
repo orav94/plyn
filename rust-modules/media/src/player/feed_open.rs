@@ -149,6 +149,7 @@ impl FeedOpenRequest {
                         Box::new(crate::adaptive::PlayerAdaptiveEffects::new(readouts_tx.clone())),
                     )
                 }),
+                relayed: route::is_relayed(ps),
             },
         }
     }

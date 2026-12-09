@@ -24,6 +24,8 @@ mod flight;
 mod plan;
 mod prefs;
 mod relay_env;
+mod relay_fallback;
+pub use relay_fallback::RelayNotice;
 pub use relay_env::{RelayEnv, RelayOn};
 mod relay_open;
 pub use relay_open::{RelayHttp, 

@@ -1461,6 +1461,13 @@ impl PlayerAdapter {
         } else { None }
     }
 
+    /// A failed relayed play was released ([`super::stop_for_replacement`]): hand the app's drain
+    /// the same released-attempt notice a failed Experimental play leaves, so it continues the
+    /// request on the next player ([`Self::take_released_uri_recovery`]).
+    pub(super) fn hand_off_released_relay(&mut self, notice: UriRecoveryNotice) {
+        self.uri_recovery = Some(PendingUriRecovery { notice, released: true });
+    }
+
     pub(super) fn cancel_uri_recovery(&mut self, ps: &mut crate::route::PlaybackSession) {
         if let Some(pending) = self.uri_recovery.take() {
             ps.clear_uri_recovery_pending(pending.notice.attempt);

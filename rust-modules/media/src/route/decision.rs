@@ -355,6 +355,9 @@ pub struct PlaybackSession {
     /// composition at boot. `None` in a session no composition wired: a relay that is on is then
     /// never contacted.
     relay_port: Option<super::RelayPort>,
+    /// The relay's part of this play request ([`super::relay_fallback`]): the fallback setting its
+    /// resolve captured and the one notice it may owe. Reset by [`Self::begin_attempt`].
+    relay_request: super::relay_fallback::RelayRequestState,
     /// **Can this television decode the SOURCE video stream as it stands** — `video_direct_plays`
     /// evaluated by [`build_stream`], carried rather than re-derived.
     ///
@@ -1624,6 +1627,36 @@ impl PlaybackSession {
             }
     }
 
+    /// Prospect only, the relayed twin of [`Self::can_retry_uri_after_release`]: whether a failed
+    /// relayed play of `attempt` could continue on the next player. Asked by the pump before it
+    /// releases the Engine, and again by the retry after.
+    pub fn can_retry_relay_after_release(&self, attempt: RouteStartAttempt, phase: UriFailurePhase,
+        known_position_ns: Option<i64>) -> bool {
+        let Some(policy) = self.backend_policy.as_ref() else { return false; };
+        let skip_experimental = self.relay_request.skip_experimental();
+        self.admitted_feed_offer == Some(super::backend_policy::OfferId::FEED_RELAY)
+            && self.attempt_view.attempt().is_none_or(|current| current == attempt)
+            && self.request.as_ref().is_some_and(|request| !request.preview)
+            && ((self.backends.feed && policy.has_remaining_backend(plx_playback_contract::BackendKind::Feed))
+                || (!skip_experimental && self.backends.uri
+                    && policy.has_remaining_backend(plx_playback_contract::BackendKind::Uri)))
+            && match phase {
+                UriFailurePhase::Startup => self.requested_resume_ns >= 0,
+                UriFailurePhase::Runtime => known_position_ns.is_some_and(|ns| ns >= 0),
+            }
+    }
+
+    /// The relayed play failed: the relay is spent for the rest of the request (and the
+    /// Experimental player too, when the viewer's fallback is "Standard"), and the viewer is owed
+    /// the failure notice, once a request.
+    fn note_relay_failure(&mut self) {
+        let skip_experimental = self.relay_request.skip_experimental();
+        if let Some(policy) = self.backend_policy.as_mut() {
+            policy.relay_failed(skip_experimental);
+        }
+        self.relay_request.owe(super::RelayNotice::Failed);
+    }
+
     /// The player's own readout (D2 v2, 3.1).
     pub fn readout(&self) -> &crate::player::readout::PlayerReadout { &self.readout }
 
@@ -1867,7 +1900,9 @@ impl PlaybackSession {
     /// Classify that installed source by the same stable recipe identities as a cold plan;
     /// keep the request's spent catalog and cross-backend history intact.
     fn installed_feed_recipe(&self) -> super::backend_policy::OfferId {
-        if self.tsession.is_empty() {
+        if self.cur_relay.is_some() {
+            super::backend_policy::OfferId::FEED_RELAY
+        } else if self.tsession.is_empty() {
             if stream_pcm_is_lossy(self) || self.stream_acodec != self.src_acodec {
                 super::backend_policy::OfferId::FEED_APP_AUDIO
             } else {
@@ -2143,6 +2178,7 @@ impl PlaybackSession {
         side_link_port: None,
         cur_relay: None,
         relay_port: None,
+        relay_request: super::relay_fallback::RelayRequestState::NONE,
         cur_source_decodable: true,
         cur_auto_original_watched: false,
         auto_original: None,
@@ -2269,6 +2305,7 @@ impl PlaybackSession {
             side_link_port: _,
             cur_relay,
             relay_port: _,
+            relay_request,
             cur_source_decodable,
             cur_auto_original_watched,
             auto_original,
@@ -2376,6 +2413,7 @@ impl PlaybackSession {
             cur_transport_kbps: *cur_transport_kbps,
             cur_side_link_kbps: *cur_side_link_kbps,
             cur_relay: cur_relay.clone(),
+            relay_request: relay_request.clone(),
             cur_source_decodable: *cur_source_decodable,
             cur_auto_original_watched: *cur_auto_original_watched,
             auto_original: auto_original.clone(),
@@ -2463,6 +2501,7 @@ impl PlaybackSession {
     pub(super) fn begin_attempt(&mut self, caps: std::sync::Arc<plx_os::devcaps::Caps>) {
         self.recovery = Some(crate::player::recovery::OpenRecovery::new(caps));
         self.reset_backend_offers();
+        self.relay_request = Default::default();
     }
 
     /// The request's failed-open ladder, for the pump to step. A session that has not begun an
@@ -12549,6 +12588,8 @@ fn request_play_with_queue(
     let contract_revision = accepted_revision;
     // captured HERE, on the main thread, and moved into the worker — see ResolveEnv
     let mut env = request_env(ps, meta.view(), &request, retry);
+    // The fallback a failure of this request's relayed play follows is the one its press captured.
+    ps.relay_request.capture(env.relay.on().map(|on| on.fallback));
     let candidate_purpose = retry.map_or(CandidatePurpose::NewCandidate,
         |context| context.candidate_purpose);
     if let Some(policy) = ps.backend_policy.as_ref() {
@@ -12560,6 +12601,8 @@ fn request_play_with_queue(
             encode: policy.may_qualify(Uri, OfferId::URI_PMS_ENCODE),
             hls: policy.may_qualify(Uri, OfferId::URI_PMS_HLS),
         };
+        // A relay that failed or refused earlier in this request is not asked again.
+        env.relay_refused = policy.relay_spent();
         env.feed_original_eligible = env.backends.feed
             && (policy.may_qualify(plx_playback_contract::BackendKind::Feed,
                     OfferId::FEED_ORIGINAL)
@@ -12882,6 +12925,10 @@ pub fn retry_failed_uri_after_release(ps: &mut PlaybackSession,
     meta: &mut plx_data::stores::metadata::MetadataStore,
     attempt: RouteStartAttempt, offer_id: super::backend_policy::OfferId,
     phase: UriFailurePhase, known_position_ns: Option<i64>, viewer_paused: bool) -> bool {
+    if offer_id == super::backend_policy::OfferId::FEED_RELAY {
+        return retry_failed_relay_after_release(ps, meta, attempt, phase, known_position_ns,
+            viewer_paused);
+    }
     if !ps.can_retry_uri_after_release(attempt, offer_id, phase, known_position_ns) {
         return false;
     }
@@ -12889,7 +12936,7 @@ pub fn retry_failed_uri_after_release(ps: &mut PlaybackSession,
         UriFailurePhase::Startup => ps.requested_resume_ns.max(0),
         UriFailurePhase::Runtime => known_position_ns.expect("prospect checked runtime position"),
     };
-    let Some(request) = ps.request.clone() else { return false; };
+    if ps.request.is_none() { return false; }
     // The callback's route and this current resource must still be the same owner. A later
     // attempt may reuse the source URL or logical session but cannot borrow its worker ticket.
     let active = worker_ticket();
@@ -12901,6 +12948,35 @@ pub fn retry_failed_uri_after_release(ps: &mut PlaybackSession,
     scrobble_stop(ps, None, None);
     ps.qualify_backend_offer(plx_playback_contract::BackendKind::Uri, offer_id,
         super::backend_policy::Qualification::Refused);
+    request_after_release(ps, meta, resume_ns, viewer_paused)
+}
+
+/// **A relayed play failed** and its Engine was released (`player::stop_for_replacement`, which
+/// also reported the stop): continue the same play request on the next player, at `resume_ns`,
+/// the [`retry_failed_uri_after_release`] way. The relay is spent for the request, and with the
+/// viewer's fallback at "Standard" the Experimental player is skipped too
+/// ([`super::backend_policy::BackendPolicy::relay_failed`]); the viewer is owed the failure notice,
+/// once a request.
+fn retry_failed_relay_after_release(ps: &mut PlaybackSession,
+    meta: &mut plx_data::stores::metadata::MetadataStore,
+    attempt: RouteStartAttempt, phase: UriFailurePhase, known_position_ns: Option<i64>,
+    viewer_paused: bool) -> bool {
+    if !ps.can_retry_relay_after_release(attempt, phase, known_position_ns) {
+        return false;
+    }
+    let resume_ns = match phase {
+        UriFailurePhase::Startup => ps.requested_resume_ns.max(0),
+        UriFailurePhase::Runtime => known_position_ns.expect("prospect checked runtime position"),
+    };
+    ps.note_relay_failure();
+    request_after_release(ps, meta, resume_ns, viewer_paused)
+}
+
+/// The released-attempt retry's common tail: the same request again, as its recovery, at
+/// `resume_ns`, the viewer's pause goal, track picks and speed kept.
+fn request_after_release(ps: &mut PlaybackSession,
+    meta: &mut plx_data::stores::metadata::MetadataStore, resume_ns: i64, viewer_paused: bool) -> bool {
+    let Some(request) = ps.request.clone() else { return false; };
     ps.set_reconfigure_pause_goal(viewer_paused);
     let mut retry = current_retry_context(ps, resume_ns);
     retry.candidate_purpose = CandidatePurpose::NewCandidate;
@@ -12908,6 +12984,28 @@ pub fn retry_failed_uri_after_release(ps: &mut PlaybackSession,
     request_play_with_queue(ps, meta, caps, request, Some(retry),
         Some(playback_trace_generation()), true,
         crate::player::report::AttemptOrigin::Recovery, None, true, None)
+}
+
+/// **A relayed play starved**: held Buffering after its first picture for longer than the relay's
+/// bound ([`super::relay_fallback::RELAY_STARVED_MS`]), on this frame (`now_ms`, the pump's tick).
+/// The Auto supervisor does not watch a relayed play (it is not an Auto Original), so the
+/// progressive hold would otherwise hold it for as long as the relay trickles; this bound, not an
+/// HLS exit, ends it, and the pump hands the play to the next player. Before the first picture the
+/// open's own bounds answer a relay that starves it, and both reach the same handoff: the Load
+/// budget (`LoadRefusal::TimedOut`: Load's return, then `loadCompleted`, 20 s each) and the reader's
+/// silence (`SourceBudget::RELAYED`). A relay that trickles bytes after `loadCompleted` without
+/// ever giving a picture is bounded by neither.
+pub fn relay_starved(ps: &mut PlaybackSession, now_ms: u32) -> bool {
+    let holding = is_relayed(ps) && ps.readout().raw().frames > 0
+        && crate::player::state(ps) == plx_playback_contract::readout::PlaybackState::Buffering;
+    ps.relay_request.starved(now_ms, holding)
+}
+
+/// **The relay notice the viewer is owed**, once: a relay that was unavailable or busy when this
+/// play request started, or a relayed play that failed and went to the next player. The app takes
+/// it each frame and raises it off the frame ([`super::RelayNotice::key`] names the sentence).
+pub fn take_relay_notice(ps: &mut PlaybackSession) -> Option<super::RelayNotice> {
+    ps.relay_request.take()
 }
 
 /// The context a START-FAILURE rescue resolves under: [`current_retry_context`], plus the
@@ -13326,7 +13424,9 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
     // A later recovery plan can qualify another fixed recipe; a seek/reload keeps its spent
     // history. URI remains Unknown until the IO composition qualifies the exact source.
     let planned_feed_offer = if plan.url.is_empty() || !ps.backends.feed { None }
-        else if plan.tsession.is_empty() {
+        else if plan.relay.as_ref().is_some_and(|outcome| outcome.relayed().is_some()) {
+            Some(super::backend_policy::OfferId::FEED_RELAY)
+        } else if plan.tsession.is_empty() {
             Some(if plan.acodec != plan.src_acodec {
                 super::backend_policy::OfferId::FEED_APP_AUDIO
             } else {
@@ -13415,9 +13515,23 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
                     == plan.audio.as_ref().map(|audio| audio.sid)
                 && s.cur_sub_sid == plan.sub_sid,
         };
-        let backend_policy = if same_selection { s.backend_policy.take() } else { None }
+        let relay_spent = s.backend_policy.as_ref().is_some_and(|policy| policy.relay_spent());
+        let mut backend_policy = if same_selection { s.backend_policy.take() } else { None }
             .unwrap_or_else(|| super::backend_policy::BackendPolicy::for_request(
                 plan.direct_play_mode == DirectPlayMode::Forced));
+        // The relay is asked at most once a play request: a relay that refused this resolve, or
+        // failed an earlier attempt of the request (a catalog begun afresh for a new selection
+        // keeps that), is not asked by the request's retries.
+        let relay_refusal = plan.relay.as_ref().and_then(|outcome| outcome.refusal());
+        // A relay that FAILED keeps the viewer's "Standard" skip of Experimental; a start refusal
+        // leaves this resolve's offers to the planner (`plan_relay`).
+        if relay_spent || relay_refusal.is_some() {
+            backend_policy.relay_failed(relay_spent && s.relay_request.skip_experimental());
+        }
+        let mut relay_request = std::mem::take(&mut s.relay_request);
+        if let Some(notice) = relay_refusal.and_then(super::RelayNotice::of_refusal) {
+            relay_request.owe(notice);
+        }
         let admitted_feed_offer = if same_selection
             && candidate_purpose == CandidatePurpose::ReopenCurrent {
             s.admitted_feed_offer
@@ -13518,6 +13632,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             cur_transport_kbps: plan.transport_kbps,
             cur_side_link_kbps: plan.side_link_kbps,
             cur_relay: plan.relay.as_ref().and_then(|outcome| outcome.relayed().cloned()),
+            relay_request,
             cur_source_decodable: plan.source_decodable,
             cur_auto_original_watched: plan.auto_original_watched,
             auto_original: plan.auto_original,
@@ -16482,6 +16597,10 @@ mod refused_pick_tests;
 #[cfg(test)]
 #[path = "decision_refused_start_tests.rs"]
 mod refused_start_tests;
+
+#[cfg(test)]
+#[path = "decision_relay_fallback_tests.rs"]
+mod relay_fallback_tests;
 
 #[cfg(test)]
 #[path = "decision_write_back_tests.rs"]

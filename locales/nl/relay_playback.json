@@ -1,0 +1,5 @@
+{
+  "player.relay.unavailable": "Shaderrelay niet beschikbaar. Afspelen zonder relay.",
+  "player.relay.busy": "Shaderrelay bezet. Afspelen zonder relay.",
+  "player.relay.failed": "Shaderrelay gestopt. Afspelen gaat verder op een andere speler."
+}
