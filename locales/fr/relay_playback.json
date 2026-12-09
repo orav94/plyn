@@ -1,0 +1,5 @@
+{
+  "player.relay.unavailable": "Relais de shaders indisponible. Lecture sans lui.",
+  "player.relay.busy": "Relais de shaders occupé. Lecture sans lui.",
+  "player.relay.failed": "Le relais de shaders s’est arrêté. Lecture poursuivie sur un autre lecteur."
+}

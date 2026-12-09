@@ -1,0 +1,14 @@
+{
+  "player.relay.unavailable": {
+    "value": "Shader relay unavailable. Playing without it.",
+    "description": "System toast over the player, once per play, when the PC shader relay the viewer turned on could not be reached, was unhealthy, or could not get the title from the Plex server, so the title plays on the television's own player instead. No placeholders. A toast of at most 120 characters, about 40 per line, three lines."
+  },
+  "player.relay.busy": {
+    "value": "Shader relay busy. Playing without it.",
+    "description": "System toast over the player, once per play, when the PC shader relay was busy with another play, so the title plays on the television's own player instead. No placeholders. At most 120 characters, about 40 per line, three lines."
+  },
+  "player.relay.failed": {
+    "value": "Shader relay stopped. Continuing on another player.",
+    "description": "System toast over the player, once per play, when a play coming through the PC shader relay failed (before or during playback) and continues by itself on the next player at the same position. No placeholders. At most 120 characters, about 40 per line, three lines."
+  }
+}

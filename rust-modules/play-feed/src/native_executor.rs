@@ -407,7 +407,9 @@ pub fn launch_native_open(
             // `teardown(true) + start_bufferfeed()` (reload_at / reload_transcode /
             // switch_audio_native), which respawns this thread with the new value.
             let acodec = std::mem::take(&mut open.audio_codec);
-            let demux_transport = (hooks.demux_transport)();
+            // A relayed source is given up sooner, so its failure reaches the next player in seconds.
+            let demux_transport = (hooks.demux_transport)()
+                .with_budget(crate::SourceBudget::for_source(open.relayed));
             let session = open.session.take().expect("one demux session per captured feed open");
             let abr = open.hls_abr.take();
             let auto_original = open.auto_original.take();

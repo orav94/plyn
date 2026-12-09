@@ -35,7 +35,7 @@ impl ClockNotice {
     /// One frame's look: an atomic load unless a fact moved.
     pub(crate) fn poll(&mut self) {
         if let Some(message) = self.poll_with(keypin::revision, keypin::engaged) {
-            send(message);
+            send_toast("clock notice", message);
         }
     }
 
@@ -72,11 +72,13 @@ fn message(year: Option<i64>) -> String {
     }
 }
 
-/// Raise `message` off the frame thread and log what became of it, once.
-fn send(message: String) {
-    plx_base::task::spawn_small("clock notice", move || {
+/// Raise `message` as the television's toast, off the frame thread (the call blocks for an LS2
+/// round trip), and log what became of it under `what`. The app's one way to raise a brief notice
+/// over whatever is on screen: the clock notice and the relay notice ([`super::relay_notice`]).
+pub(crate) fn send_toast(what: &'static str, message: String) {
+    plx_base::task::spawn_small(what, move || {
         let outcome = plx_os::tv::toast::toast(&message);
-        plx_base::eventlog::log(&format!("clock notice: toast {outcome:?}"));
+        plx_base::eventlog::log(&format!("{what}: toast {outcome:?}"));
     });
 }
 

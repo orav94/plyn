@@ -2468,6 +2468,11 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
                 recovery.viewer_paused);
             app.player.session.clear_uri_recovery_pending(recovery.attempt);
         }
+        // The relay's one notice of this play request (unavailable or busy at the start, or a
+        // relayed play that failed and went on to the next player), raised off the frame.
+        if let Some(notice) = plx_media::route::take_relay_notice(&mut app.player.session) {
+            super::relay_notice::raise(notice);
+        }
         app.adapters.player.observe_backend_condition(&app.player.session, foreground);
         // **The ONE place the Player machine is asked whether the hardware video plane is bound**
         // (spec §9), immediately after the pump that advances the ACB bind transaction and BEFORE
