@@ -54,6 +54,12 @@ capabilities as `ProductEvidence { display, callable, certified }`. `ProductEvid
 `certified` capabilities: the production evidence certifies nothing and the product's `ProductQualifier`
 (`app/adapters/backends.rs`, which also holds LG's one display rule, a Part with several audio tracks stays
 on Standard on the exported window) answers `Unknown`, which is what keeps the ACB binding from being offered a source.
+A **relayed play** (the PC shader relay, `docs/pc-shader-relay.md`) is not a backend: the resolve offers a
+qualifying title to the relay before the Experimental offer (`route/plan_relay.rs`, one `RelayPort::open`
+per resolve), and an accepted open plans a Feed direct play of the relay's `.mkv` URL declared `hevc`
+(`fill_direct_plan`, no server decision; `route::is_relayed`). It seeks in place with a 4000 ms watchdog
+budget instead of 1200 ms (`pump::seek_stuck_budget_ms`), declares the relay's output raster
+(`sink_max_raster`), and is never watched by Auto's Original supervisor.
 The one exception is a viewer who turned on Settings > Video & playback > Playback engine > Experimental
 (`UriEngine::On`, per profile, off by default): the route snapshots it into `ResolveEnv::uri_engine`,
 `OriginalRequest::uri_opt_in` carries it to the worker, `ProductQualifier` then answers the original

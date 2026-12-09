@@ -935,6 +935,12 @@ fn connection_line(ps: &plx_media::route::PlaybackSession) -> String {
 }
 
 fn route_line(ps: &plx_media::route::PlaybackSession, d: &plx_media::player::Diag) -> String {
+    // A relayed play (`docs/pc-shader-relay.md`) is a direct play of the relay's stream: the row
+    // names the relay, its preset and the picture it outputs instead. English only, like the rest of
+    // the overlay's route vocabulary that has no catalogue entry.
+    if let Some(play) = plx_media::route::relayed_play(ps) {
+        return format!("Relayed · {} · {}p", play.preset, play.height);
+    }
     let transport = if d.abr_mode == plx_playback_contract::readout::ABR_MODE_HLS || plx_media::route::is_segmented_hls(ps)
     {
         "HLS"
@@ -2116,6 +2122,23 @@ mod tests {
                 "applied={applied:?} refused={refused} -> {val:?}",
             );
         }
+    }
+
+    /// A relayed play's route line names the relay, its preset and its output height; every other
+    /// play's is unchanged.
+    #[test]
+    fn route_line_says_a_relayed_play_is_relayed() {
+        let _g = plx_base::testlock::serial();
+        let d = plx_media::player::Diag::default();
+        let mut session = EnhTestSession::new(EnhTestFixture::default());
+        let direct = route_line(&session, &d);
+        assert!(!direct.contains("Relayed"), "{direct}");
+        plx_media::route::set_relayed_for_test(&mut session.ps, Some(plx_media::route::RelayedPlay {
+            session: "5f2c".into(), preset: "A+A".into(), width: 3840, height: 2160,
+        }));
+        assert_eq!(route_line(&session, &d), "Relayed · A+A · 2160p");
+        plx_media::route::set_relayed_for_test(&mut session.ps, None);
+        assert!(!route_line(&session, &d).contains("Relayed"));
     }
 
     /// The route line's `enh=<word>` suffix mirrors the server's own verdict — absent entirely

@@ -25,6 +25,11 @@ mod plan;
 mod prefs;
 mod relay_env;
 pub use relay_env::{RelayEnv, RelayOn};
+mod relay_open;
+pub use relay_open::{RelayHttp, 
+    parse_open_answer, RelayAccepted, RelayAnswer, RelayNotOffered, RelayOpenRequest, RelayOpener, RelayOutcome, RelayPort,
+    RelayReason, RelayRefusal, RelayedPlay,
+};
 mod server_selection;
 pub use server_selection::{settle_start_selection, start_selection_pending};
 #[cfg(any(test, feature = "test-support"))]

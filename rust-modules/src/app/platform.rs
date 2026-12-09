@@ -411,6 +411,9 @@ pub(crate) fn publish_composition(
     session.install_side_link_port(plx_media::route::SideLinkPort::new(std::sync::Arc::new(
         plx_media::route::PartThroughput,
     )));
+    // The PC shader relay's `/v1/open` (`docs/pc-shader-relay.md`): carried into every resolve, sent
+    // only when the profile turned the relay on and the title qualifies.
+    session.install_relay_port(plx_media::route::RelayPort::new(std::sync::Arc::new(plx_media::route::RelayHttp)));
     session.install_backends(set);
 }
 

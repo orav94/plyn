@@ -347,6 +347,14 @@ pub struct PlaybackSession {
     /// composition at boot. `None` in a session no composition wired — the resolve then measures
     /// nothing and the admission falls back, exactly as it did before the measurement existed.
     side_link_port: Option<super::link_probe::SideLinkPort>,
+    /// **This playback is relayed** ([`super::RelayedPlay`]): its bytes come from the PC shader
+    /// relay, with this preset and output size. Installed by `apply_plan` from the plan's
+    /// [`super::RelayOutcome::Relayed`]; read through [`is_relayed`] and [`relayed_play`].
+    cur_relay: Option<super::RelayedPlay>,
+    /// The typed effect that opens a title on the relay ([`super::RelayPort`]), installed by the
+    /// composition at boot. `None` in a session no composition wired: a relay that is on is then
+    /// never contacted.
+    relay_port: Option<super::RelayPort>,
     /// **Can this television decode the SOURCE video stream as it stands** — `video_direct_plays`
     /// evaluated by [`build_stream`], carried rather than re-derived.
     ///
@@ -1739,6 +1747,12 @@ impl PlaybackSession {
         self.side_link_port = port.into();
     }
 
+    /// Install the typed effect that opens a title on the PC shader relay ([`super::RelayPort`]).
+    /// The composition does this once at boot; a session without one never contacts a relay.
+    pub fn install_relay_port(&mut self, port: impl Into<Option<super::RelayPort>>) {
+        self.relay_port = port.into();
+    }
+
     /// The resolver the composition published, `None` when it published none.
     pub fn uri_preflight_port(&self) -> Option<&super::uri_preflight::ResolvePort> {
         self.uri_preflight_port.as_ref()
@@ -2127,6 +2141,8 @@ impl PlaybackSession {
         cur_transport_kbps: 0,
         cur_side_link_kbps: None,
         side_link_port: None,
+        cur_relay: None,
+        relay_port: None,
         cur_source_decodable: true,
         cur_auto_original_watched: false,
         auto_original: None,
@@ -2251,6 +2267,8 @@ impl PlaybackSession {
             cur_transport_kbps,
             cur_side_link_kbps,
             side_link_port: _,
+            cur_relay,
+            relay_port: _,
             cur_source_decodable,
             cur_auto_original_watched,
             auto_original,
@@ -2334,6 +2352,7 @@ impl PlaybackSession {
             backends: *backends,
             uri_preflight_port: None,
             side_link_port: None,
+            relay_port: None,
             direct_play_mode: *direct_play_mode,
             jail_load_blocked: *jail_load_blocked,
             native_start_refused: *native_start_refused,
@@ -2356,6 +2375,7 @@ impl PlaybackSession {
             cur_src: *cur_src,
             cur_transport_kbps: *cur_transport_kbps,
             cur_side_link_kbps: *cur_side_link_kbps,
+            cur_relay: cur_relay.clone(),
             cur_source_decodable: *cur_source_decodable,
             cur_auto_original_watched: *cur_auto_original_watched,
             auto_original: auto_original.clone(),
@@ -7620,6 +7640,28 @@ fn retire_hls_encoder_keep_source(ps: &PlaybackSession, encoder: String) {
         },
     );
 }
+/// **true while this playback is relayed**: its bytes come from the PC shader relay
+/// (`docs/pc-shader-relay.md`). A relayed play has no transcode session, so [`is_transcoding`] reads
+/// it as an Original; this is the one predicate that tells the two apart.
+pub fn is_relayed(ps: &PlaybackSession) -> bool {
+    relayed_play(ps).is_some()
+}
+/// Test-only: make the session's play relayed (or not) without resolving one. A relayed play has no
+/// transcode session, so making one relayed clears it.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_relayed_for_test(ps: &mut PlaybackSession, play: Option<super::RelayedPlay>) {
+    if play.is_some() {
+        ps.tsession.clear();
+    }
+    ps.cur_relay = play;
+}
+/// The relayed play's facts (preset, output size, relay session), `None` unless [`is_relayed`].
+///
+/// A relayed play has no transcode session; one that has gained one (a Quality pick that moved the
+/// play to a server transcode without a fresh plan) is not relayed any more, whatever was installed.
+pub fn relayed_play(ps: &PlaybackSession) -> Option<&super::RelayedPlay> {
+    ps.cur_relay.as_ref().filter(|_| !is_transcoding(ps))
+}
 /// true while this playback is a server transcode (a live transcode session exists). Cheap
 /// in-place check — the pump polls it every tick, so no String clone here.
 pub fn is_transcoding(ps: &PlaybackSession) -> bool {
@@ -9005,8 +9047,9 @@ pub fn set_stream_codecs(ps: &mut PlaybackSession, vc: &str, ac: &str) {
 
 /// **The widest raster this session can put through the decoder**, for the Starfish Load's
 /// `adaptiveStreaming` ceiling — `(0, 0)` when nobody said. The pipeline allocates against the
-/// DECLARED ceiling (issue #665), so it must be what is actually fed. Three routes:
+/// DECLARED ceiling (issue #665), so it must be what is actually fed. Four routes:
 ///
+/// * a relayed play: the relay's output size ([`super::RelayedPlay`]), never the source's;
 /// * direct play / remux and the progressive re-encode (`ProgressiveMkv`): the SOURCE's coded
 ///   size (`cur_src`), capped by the session's quality ceiling when one is set. Original and
 ///   Auto-Original carry no ceiling, so direct play declares the source; a fixed quality's forced
@@ -9026,6 +9069,15 @@ pub fn set_stream_codecs(ps: &mut PlaybackSession, vc: &str, ac: &str) {
 pub fn sink_max_raster(ps: &PlaybackSession) -> (u16, u16) {
     let s = &*ps;
     let clamp = |v: i64| u16::try_from(v).unwrap_or(u16::MAX);
+    // A relayed play is fed the relay's output, not the source it read (`docs/pc-shader-relay.md`):
+    // its size as the open's answer named it, or nothing when it named none.
+    if let Some(play) = relayed_play(ps) {
+        return if play.width > 0 && play.height > 0 {
+            (clamp(i64::from(play.width)), clamp(i64::from(play.height)))
+        } else {
+            (0, 0)
+        };
+    }
     // 0 on either side means "nobody said"; the other side's number wins.
     let axis = |src: u16, cap: i64| match (src, clamp(cap)) {
         (0, c) => c,
@@ -11425,6 +11477,9 @@ impl ResolveEnv {
         self.preview = preview;
         if preview {
             self.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+            // A trailer or hero preview is never relayed (`docs/pc-shader-relay.md`): the relay is
+            // off for it, so nothing about the relay is decided or logged.
+            self.relay = super::RelayEnv::Off;
         }
     }
 
@@ -11478,6 +11533,8 @@ impl ResolveEnv {
             backends: ps.backends,
             uri_preflight_port: ps.uri_preflight_port.clone(),
             side_link_port: ps.side_link_port.clone(),
+            relay_port: ps.relay_port.clone(),
+            relay_refused: false,
             uri_offers: super::uri_preflight::UriOfferEligibility::ALL,
             feed_original_eligible: ps.backends.feed,
             requested_rate_permille: ps.requested_rate_permille,
@@ -13428,6 +13485,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             backends: s.backends,
             uri_preflight_port: s.uri_preflight_port.clone(),
             side_link_port: s.side_link_port.clone(),
+            relay_port: s.relay_port.clone(),
             direct_play_mode: plan.direct_play_mode,
             jail_load_blocked: false,
             native_start_refused: None,
@@ -13459,6 +13517,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             cur_src: plan.src_measure,
             cur_transport_kbps: plan.transport_kbps,
             cur_side_link_kbps: plan.side_link_kbps,
+            cur_relay: plan.relay.as_ref().and_then(|outcome| outcome.relayed().cloned()),
             cur_source_decodable: plan.source_decodable,
             cur_auto_original_watched: plan.auto_original_watched,
             auto_original: plan.auto_original,
@@ -16375,6 +16434,10 @@ mod carried_audio_tests;
 #[cfg(test)]
 #[path = "plan_audio_enhancement_tests.rs"]
 mod plan_audio_enhancement_tests;
+
+#[cfg(test)]
+#[path = "plan_relay_tests.rs"]
+mod plan_relay_tests;
 
 #[cfg(test)]
 #[path = "decision_audio_enhancement_tests.rs"]

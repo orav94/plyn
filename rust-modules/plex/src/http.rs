@@ -182,7 +182,8 @@ enum BodyPolicy {
     Api,
     Bulk,
     Probe { max: usize, timeout_s: i32, learn_pin: bool },
-    Deadline { at: std::time::Instant },
+    /// `connect_ms`: a connect ceiling shorter than the transport's ordinary one, or `None`.
+    Deadline { at: std::time::Instant, connect_ms: Option<i32> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -336,7 +337,7 @@ pub fn request_until_outcome(
         path,
         method,
         headers,
-        BodyPolicy::Deadline { at: deadline },
+        BodyPolicy::Deadline { at: deadline, connect_ms: None },
         None,
         None,
         None,
@@ -344,6 +345,33 @@ pub fn request_until_outcome(
     )
 }
 
+/// [`request_until_outcome`] with a connect ceiling of its own, for a peer whose absence must cost
+/// less than the transport's ordinary connect timeout: the PC shader relay's `/v1/open`, 700 ms to
+/// connect inside a 3000 ms whole (`docs/pc-shader-relay.md`). The credential gate applies as to
+/// every request; a request with no token passes it. Over TLS the ceiling rounds up to whole
+/// seconds (libcurl's unit).
+#[track_caller]
+pub fn request_until_outcome_connect(
+    origin: &Origin,
+    path: &str,
+    method: Method,
+    headers: &[&str],
+    connect: std::time::Duration,
+    deadline: std::time::Instant,
+) -> RequestOutcome {
+    let connect_ms = i32::try_from(connect.as_millis()).unwrap_or(i32::MAX).max(1);
+    request_with(
+        origin,
+        path,
+        method,
+        headers,
+        BodyPolicy::Deadline { at: deadline, connect_ms: Some(connect_ms) },
+        None,
+        None,
+        None,
+        None,
+    )
+}
 /// A bounded discovery probe. The caller chooses 5 s for a local candidate and 10 s for a remote
 /// or relay candidate; this façade carries that policy into either transport without either arm
 /// trying to infer locality from an address.
@@ -824,7 +852,7 @@ fn plaintext(
             method.as_str(),
             timeout_s.saturating_mul(1000),
         ),
-        BodyPolicy::Deadline { at } => {
+        BodyPolicy::Deadline { at, connect_ms } => {
             if std::time::Instant::now() >= at {
                 return InnerOutcome::Deadline;
             }
@@ -832,13 +860,14 @@ fn plaintext(
                 .map_or((at, DeadlineOwner::Caller), |liveness| {
                     effective_deadline(at, liveness)
                 });
-            match plx_net::stream::http_open_until_result(
+            match plx_net::stream::http_open_until_connect_result(
                 &mut *hs,
                 host_c.as_ptr(),
                 origin.port(),
                 path_c.as_ptr(),
                 extra_ptr,
                 method.as_str(),
+                connect_ms.unwrap_or(i32::MAX),
                 effective,
                 &mut plx_base::checkpoint::NoCheckpoint,
             ) {
@@ -944,7 +973,7 @@ fn plaintext(
                 BodyPolicy::Api | BodyPolicy::Bulk | BodyPolicy::Deadline { .. } => chunk.len(),
             };
             let (n, read_deadline_owner) = match body_policy {
-                BodyPolicy::Deadline { at } => {
+                BodyPolicy::Deadline { at, .. } => {
                     let (effective, owner) = deadline_liveness
                         .map_or((at, DeadlineOwner::Caller), |liveness| {
                             effective_deadline(at, liveness)
@@ -1091,7 +1120,7 @@ fn tls(
     let (timeouts, max_body, caller_owns_timeout) = match body_policy {
         BodyPolicy::Api => (plx_net::net::API, None, false),
         BodyPolicy::Bulk => (plx_net::net::BULK, None, false),
-        BodyPolicy::Deadline { at } => {
+        BodyPolicy::Deadline { at, connect_ms } => {
             let now = std::time::Instant::now();
             if now >= at {
                 return InnerOutcome::Deadline;
@@ -1115,9 +1144,14 @@ fn tls(
             let caller_owns_timeout = reserve_ms <= api_ms && reserve_ms <= ordinary_connect_ms;
             (
                 plx_net::net::Timeouts {
+                    // libcurl's connect ceiling is in whole seconds: a caller's shorter connect
+                    // rounds up to one.
                     connect_s: plx_net::net::API
                         .connect_s
-                        .min((effective_ms.saturating_add(999) / 1_000).max(1)),
+                        .min((effective_ms.saturating_add(999) / 1_000).max(1))
+                        .min(connect_ms.map_or(std::os::raw::c_long::MAX, |ms| {
+                            (std::os::raw::c_long::from(ms.max(1)).saturating_add(999) / 1_000).max(1)
+                        })),
                     total_s: 0,
                     total_ms: effective_ms,
                     low_speed_bps: 0,

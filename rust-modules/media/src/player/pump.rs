@@ -1130,6 +1130,21 @@ fn hand_over_side_reader_want(ps: &mut crate::route::PlaybackSession,
     }
 }
 
+/// How long an in-place seek may go without anchoring before the watchdog retries it. 1.2 s must
+/// comfortably exceed a real reopen+av_seek+first-keyframe on 4K HEVC over PMS (~700 ms): the
+/// retry closes the demux socket, so a premature watchdog KILLS an open that was about to succeed
+/// and restarts it (at 500 ms a rapid tap-burst self-DoS'd into the reload fallback every time,
+/// caught by the seek_rapid harness cases).
+const SEEK_STUCK_MS: u32 = 1200;
+/// The same budget for a relayed play (`docs/pc-shader-relay.md`): a cold relay seek encodes the
+/// target's group before its first byte, about 2 s, so 1.2 s would retry every cold seek.
+const RELAYED_SEEK_STUCK_MS: u32 = 4000;
+
+/// The in-place seek watchdog's budget for this play: longer for a relayed one, unchanged otherwise.
+fn seek_stuck_budget_ms(relayed: bool) -> u32 {
+    if relayed { RELAYED_SEEK_STUCK_MS } else { SEEK_STUCK_MS }
+}
+
 fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::PlayerAdapter, now: u32) {
     use plx_playback_contract::readout::PlaybackState;
     // A preroll closed by a path with no adapter in hand (`abandon_seek`) leaves its mute behind;
@@ -1662,19 +1677,16 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // then eat everything → stuck. Hold the latest requested target (it stays the readout's pending target) and
     // process it once this seek anchors. If it hasn't anchored within SEEK_STUCK_MS the reopen was
     // lost — first RETRY the reopen cheaply (re-interrupt the demuxer + re-arm), and only fall back
-    // to a full (slow) reload if the retries also fail.
-    // SEEK_STUCK_MS must comfortably exceed a real reopen+av_seek+first-keyframe on 4K HEVC over
-    // PMS (~700ms): the retry closes the demux socket, so a premature watchdog KILLS an open that
-    // was about to succeed and restarts it — at 500ms a rapid tap-burst self-DoS'd into the
-    // reload fallback every time (caught by the seek_rapid harness cases).
+    // to a full (slow) reload if the retries also fail. The budget is [`seek_stuck_budget_ms`]'s:
+    // SEEK_STUCK_MS, or RELAYED_SEEK_STUCK_MS for a relayed play.
     // A claim's worker owns `ControlPhase::Applying` and has no vocabulary for a seek reload
     // reaching in and replacing the encoder/engine out from under it (see `route::flight_outstanding`'s own
     // doc). Skip both this branch and the plain pending-seek branch below while one is in flight —
     // the pending target stays exactly where it is and the retranscode/native-audio tail re-checks it
     // once the claim lands (`commit_or_carry_seek`).
-    const SEEK_STUCK_MS: u32 = 1200;
     // Route owns the pending target and commits it before the native demux can read a retry.
-    if pa.stuck_seek_due(now, ps.readout().feed_allowed(), crate::route::flight_outstanding(), SEEK_STUCK_MS) {
+    if pa.stuck_seek_due(now, ps.readout().feed_allowed(), crate::route::flight_outstanding(),
+        seek_stuck_budget_ms(crate::route::is_relayed(ps))) {
         let taken = super::take_pending_seek(ps, pa);
         let pending = taken.map_or(-1, |t| t.target_ns);
         // The feed's own in-place target rides the sample (`FeedRaw::seek_target_ns`): the seek it
@@ -5945,6 +5957,28 @@ mod native_seek_pump_tests {
         assert!(crate::player::pause(&mut rig.ps, &mut rig.pa));
         rig.frame();
         assert_eq!(MID_SEEK_CLAIMS.load(Relaxed), 1);
+    }
+
+    /// A relayed play's in-place seek gets the relay's longer budget (a cold relay seek takes about
+    /// 2 s); every other play keeps 1.2 s.
+    #[test]
+    fn a_relayed_play_gives_an_in_place_seek_the_longer_budget() {
+        let _serial = plx_base::testlock::serial();
+        assert_eq!(seek_stuck_budget_ms(false), 1200, "the budget of every other play is unchanged");
+        for relayed in [false, true] {
+            let mut rig = Rig::new(None);
+            crate::route::set_relayed_for_test(&mut rig.ps, relayed.then(|| crate::route::RelayedPlay {
+                session: "5f2c".into(), preset: "A+A".into(), width: 3840, height: 2160,
+            }));
+            rig.arm(TARGET_NS);
+            assert_eq!(rig.eng().seek_retries, 0);
+            rig.now += 2_000;
+            rig.frame();
+            assert_eq!(rig.eng().seek_retries > 0, !relayed, "relayed={relayed}: 2 s into the seek");
+            rig.now += 2_500;
+            rig.frame();
+            assert!(rig.eng().seek_retries > 0, "relayed={relayed}: past 4 s the watchdog retries");
+        }
     }
 
     #[test]

@@ -1,0 +1,91 @@
+# The PC shader relay
+
+The relay is a service on a PC on the same network. It fetches a title from the Plex server,
+upscales its video with Anime4K shaders on the PC's GPU, and serves the result to the television as
+one Matroska file over plain HTTP. To the television a relayed play is a direct play of a file at
+another address: it runs on the Feed pipeline, its bytes come from the relay, and its video is HEVC.
+
+The stored settings are in `docs/playback-settings.md`, "Relay".
+
+## The route
+
+The order of players is **Relay, Experimental, Standard**. The relay's half of the resolve is
+`media/src/route/plan_relay.rs`; the open is a typed effect (`route::RelayPort`, answered by
+`route::RelayHttp`, installed at boot in `app/platform.rs`), so the planner performs no IO of its
+own and a test hands in a fixed answer.
+
+### Qualification
+
+A title is offered to the relay only when all of these hold, read from values the resolve already
+has. The first that fails is the reason, logged once as `relay: not offered (<reason>)`; the relay
+is not contacted and the resolve goes on exactly as if the relay were off, the Experimental offer
+included, whatever the fallback setting says.
+
+- the profile turned the relay on, an address is stored, the composition has a relay port and the
+  Feed pipeline;
+- the play request was not already refused by the relay (a retry after a relayed play failed);
+- not a trailer preview, not Live TV;
+- the title's library is one the profile selected (the server's `machineIdentifier` and the
+  section key, `PlayingItem::library_section_id`);
+- SDR: not HDR and no Dolby Vision record;
+- at most 1920 wide and 1088 high;
+- Standard would play the audio without the server converting it, and would open the container
+  itself (`StandardDirectPlay::audio` and `::container`, the same verdicts the Experimental offer
+  hands its qualifier). Standard's video verdict is deliberately not required: the PC decodes video
+  the television cannot;
+- the viewer's Quality and the link allow the original (`quality_allows_original`,
+  `link_allows_original`, as for the Experimental offer);
+- no subtitle the server would have to burn in.
+
+### The open
+
+One `GET /v1/open` per resolve at most (a second candidate of the same resolve reuses the first
+one's outcome), carrying the server, the Part, the start position, the cache mode, the window, the
+client identifier and the playback session identifier. It goes through the control plane's one
+door (`plx_plex::http::request_until_outcome_connect`), so the credential gate sees it; it carries
+no token, so the gate lets it through. The budget is 700 ms to connect and 3000 ms in all.
+
+The answer is one of:
+
+- **Accepted.** The plan is a direct play of the original file read from the relay's stream URL
+  (`.mkv`, explicit port, no token). Nothing is asked of the server. The declared video codec is
+  `hevc`, with the source's frame rate and no Dolby Vision; audio and subtitle picks, their
+  write-back and track memory are exactly a direct play's, because the relayed file keeps every
+  track in the source's order. The transcode session stays empty, so the play reports to Plex as a
+  direct play. The plan and the session carry the fact (`RelayOutcome::Relayed`,
+  `route::is_relayed`, `route::relayed_play`). If no audio track plays directly after all, the
+  outcome reads `not offered (audio)` and the resolve goes on to Standard; the Experimental offer,
+  already passed by then, is not made, and the relay's session ends on its own.
+- **Declined by design** (`hdr`, `too_large`, `unsupported`, `unknown_server`, `bad_request`, or a
+  reason the app does not know). The relay was never going to play this title: the resolve goes on
+  exactly as today, the Experimental offer included. The fallback setting does not apply.
+- **Unavailable** (`busy`, `source_unreachable`, `unhealthy`, or no usable answer). The fallback
+  setting applies: `next` goes on as today (the Experimental offer if it is on, then Standard);
+  `standard` skips the Experimental offer for this resolve and plans Standard.
+
+The outcome is recorded on the plan (`Plan::relay`), with whether the contract says a notice is due
+(`RelayRefusal::notice`).
+
+### A relayed play
+
+- **Seeks** are in place, like any direct play. The in-place seek watchdog gives a relayed play
+  4000 ms before it retries (`RELAYED_SEEK_STUCK_MS`), since a cold relay seek takes about 2 s;
+  every other play keeps 1200 ms.
+- **The Load's raster ceiling** is the relay's output size as the open named it, not the source's
+  (`sink_max_raster`); an answer with no size declares none.
+- **Quality "Auto"** does not watch a relayed play (`auto_original_watched` is false): a starved
+  relayed stream is held as an Original is under Quality "Original", never handed to HLS.
+- **The stats overlay's Route row** reads `Relayed · <preset> · <height>p`.
+
+Where the rest of the player reads "is this an Original" (`is_transcoding` is false for a relayed
+play), it reads the relayed play as the direct play it is: track menus and in-place track switches,
+the resume's first-open seek, the playback report and the timeline. The side subtitle reader never
+runs (it serves a remux only). A Quality pick mid-play follows a direct play's rules
+(`apply_quality_choice`), judged against the source the relay reads (the plan records its measure
+as a direct play does): a fixed ceiling the source satisfies keeps the relayed bytes; any other
+pick, Auto included (a relayed play has no Auto Original candidate), moves the play to a server
+route and leaves the relay. A play that has gained a transcode session is not relayed any more
+(`relayed_play` reads none), so the raster and the Route row follow the new route.
+
+A relayed stream that fails after it was planned is handled by the relay fallback
+(`relay-fallback`), not here.

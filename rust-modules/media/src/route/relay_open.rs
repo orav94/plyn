@@ -1,0 +1,501 @@
+//! **The PC shader relay's open, as a typed effect** (`docs/pc-shader-relay.md`, "The route";
+//! the app-relay contract's `GET /v1/open`): the resolve asks the relay to open a title and the app
+//! answers, the way the side reader's link probe is answered (`route::link_probe`). The resolve
+//! worker builds a [`RelayOpenRequest`] from values captured at the press, the port carries it out,
+//! and the answer comes back as one [`RelayAnswer`]. A test hands in a fixed answer without a socket.
+//!
+//! What a resolve made of the relay is one [`RelayOutcome`] on the plan: not offered (and why), a
+//! relayed play ([`RelayedPlay`]), or a refusal ([`RelayRefusal`]) whose reason says whether the
+//! viewer is owed a notice. Everything here is pure data and pure functions; the only IO is the
+//! production [`RelayOpener`], which the application installs.
+
+use std::sync::Arc;
+
+use plx_plex::plex::session::RelayCache;
+
+/// One `GET /v1/open`, everything the relay needs and nothing private in the path: the values ride
+/// the query, which the app does not log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayOpenRequest {
+    /// The relay's base URL, `http://<address>:<port>`, port always explicit
+    /// ([`plx_plex::plex::relay_address::RelayAddress::url`]).
+    pub base_url: String,
+    /// The Plex server's `machineIdentifier`.
+    pub server: String,
+    /// The Part's key path, `/library/parts/...`.
+    pub part: String,
+    /// Where playback will start, in milliseconds.
+    pub start_ms: u64,
+    pub cache: RelayCache,
+    /// The window ahead of the playhead, in seconds (sent for both cache modes; the relay ignores
+    /// it for `file`).
+    pub ahead_s: u32,
+    /// The television's Plex client identifier; empty sends none.
+    pub client: String,
+    /// The playback session identifier; empty sends none.
+    pub psid: String,
+}
+
+impl RelayOpenRequest {
+    /// The request's URL. Every value is percent-encoded; empty optional values are left out.
+    pub fn url(&self) -> String {
+        let enc = plx_plex::plex::urlenc_str;
+        let mut url = format!(
+            "{}/v1/open?server={}&part={}&start_ms={}&cache={}&ahead_s={}",
+            self.base_url.trim_end_matches('/'),
+            enc(&self.server),
+            enc(&self.part),
+            self.start_ms,
+            self.cache.wire(),
+            self.ahead_s,
+        );
+        if !self.client.is_empty() {
+            url.push_str("&client=");
+            url.push_str(&enc(&self.client));
+        }
+        if !self.psid.is_empty() {
+            url.push_str("&psid=");
+            url.push_str(&enc(&self.psid));
+        }
+        url
+    }
+}
+
+/// The stream an accepted open serves, with the facts the plan needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayAccepted {
+    /// The stream's absolute URL: the relay's base URL and the answer's `stream` path. Ends in
+    /// `.mkv`, has an explicit port and carries no token.
+    pub url: String,
+    /// The relay's session identifier (for `GET /v1/close`).
+    pub session: String,
+    /// The output picture, as the relay will encode it.
+    pub width: u32,
+    pub height: u32,
+    /// The Anime4K preset the relay chose (`A+A`, `B+B`, `C+A`).
+    pub preset: String,
+}
+
+/// Why the relay did not take a title it was asked to open. The contract's reasons, plus
+/// [`RelayReason::Unreachable`] for "no usable answer".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelayReason {
+    Busy,
+    SourceUnreachable,
+    Unhealthy,
+    Hdr,
+    TooLarge,
+    Unsupported,
+    UnknownServer,
+    BadRequest,
+    /// A reason this build does not know. Treated as "no notice", as the contract says.
+    Other(String),
+    /// No answer, a refused connection, a non-200 status or malformed JSON.
+    Unreachable,
+}
+
+impl RelayReason {
+    /// The contract's wire word. An unknown one reads back as itself, bounded and sanitised by
+    /// [`parse_open_answer`].
+    pub fn wire(&self) -> &str {
+        match self {
+            RelayReason::Busy => "busy",
+            RelayReason::SourceUnreachable => "source_unreachable",
+            RelayReason::Unhealthy => "unhealthy",
+            RelayReason::Hdr => "hdr",
+            RelayReason::TooLarge => "too_large",
+            RelayReason::Unsupported => "unsupported",
+            RelayReason::UnknownServer => "unknown_server",
+            RelayReason::BadRequest => "bad_request",
+            RelayReason::Other(word) => word,
+            RelayReason::Unreachable => "unreachable",
+        }
+    }
+
+    fn of_wire(word: &str) -> RelayReason {
+        match word {
+            "busy" => RelayReason::Busy,
+            "source_unreachable" => RelayReason::SourceUnreachable,
+            "unhealthy" => RelayReason::Unhealthy,
+            "hdr" => RelayReason::Hdr,
+            "too_large" => RelayReason::TooLarge,
+            "unsupported" => RelayReason::Unsupported,
+            "unknown_server" => RelayReason::UnknownServer,
+            "bad_request" => RelayReason::BadRequest,
+            other => RelayReason::Other(
+                other.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(32).collect(),
+            ),
+        }
+    }
+
+    /// **The relay should have played this and could not** (the contract's "notice: yes" rows, and
+    /// no usable answer). The fallback setting applies and the viewer is owed a notice. Every other
+    /// reason is a decline by design: the relay was never going to play this title.
+    pub fn unavailable(&self) -> bool {
+        matches!(
+            self,
+            RelayReason::Busy | RelayReason::SourceUnreachable | RelayReason::Unhealthy | RelayReason::Unreachable
+        )
+    }
+}
+
+/// What one open came back with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelayAnswer {
+    Accepted(RelayAccepted),
+    /// The relay answered and declined, or there was no usable answer
+    /// ([`RelayReason::Unreachable`]).
+    Refused(RelayReason),
+}
+
+/// Read one `/v1/open` response. `status` is the HTTP status, `None` when no response arrived;
+/// `base_url` is the request's, so the stream's URL is absolute. Anything but a well-formed `200`
+/// is [`RelayReason::Unreachable`]; an accepted answer must name a `stream` path under `/v1/s/` that
+/// ends in `.mkv`.
+pub fn parse_open_answer(base_url: &str, status: Option<u16>, body: &[u8]) -> RelayAnswer {
+    let unreachable = RelayAnswer::Refused(RelayReason::Unreachable);
+    if status != Some(200) {
+        return unreachable;
+    }
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(body) else { return unreachable };
+    match json.get("ok").and_then(serde_json::Value::as_bool) {
+        Some(false) => {
+            let reason = json.get("reason").and_then(serde_json::Value::as_str).unwrap_or("");
+            RelayAnswer::Refused(RelayReason::of_wire(reason))
+        }
+        Some(true) => {
+            let text = |key: &str| json.get(key).and_then(serde_json::Value::as_str).unwrap_or("");
+            let (session, stream, preset) = (text("session"), text("stream"), text("preset"));
+            let video = json.get("video");
+            let dim = |key: &str| {
+                video
+                    .and_then(|v| v.get(key))
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .unwrap_or(0)
+            };
+            let path_ok = stream.starts_with("/v1/s/")
+                && stream.ends_with(".mkv")
+                && stream.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_'));
+            if session.is_empty() || !path_ok {
+                return unreachable;
+            }
+            RelayAnswer::Accepted(RelayAccepted {
+                url: format!("{}{}", base_url.trim_end_matches('/'), stream),
+                session: session.chars().take(64).collect(),
+                width: dim("width"),
+                height: dim("height"),
+                preset: preset.chars().filter(|c| c.is_ascii_graphic()).take(16).collect(),
+            })
+        }
+        None => unreachable,
+    }
+}
+
+/// The open, carried out. `RefUnwindSafe` for the reason [`super::PartProbe`] is: the resolve
+/// environment that holds the port crosses the resolve worker's `catch_unwind`.
+pub trait RelayOpener: Send + Sync + std::panic::RefUnwindSafe {
+    fn open(&self, request: &RelayOpenRequest) -> RelayAnswer;
+}
+
+/// **The production open**: one plain-HTTP `GET /v1/open` through the control plane's one door
+/// ([`plx_plex::http`]), so the credential gate sees it like every other request; it carries no
+/// token, so the gate lets it through. 700 ms to connect and 3000 ms in all (the contract's budget),
+/// a small body, and [`parse_open_answer`] for the rest. Runs on the resolve worker.
+pub struct RelayHttp;
+
+/// The contract's budget for one open.
+const RELAY_OPEN_CONNECT: std::time::Duration = std::time::Duration::from_millis(700);
+const RELAY_OPEN_TOTAL: std::time::Duration = std::time::Duration::from_millis(3000);
+
+impl RelayOpener for RelayHttp {
+    fn open(&self, request: &RelayOpenRequest) -> RelayAnswer {
+        let url = request.url();
+        let (origin, path) = plx_net::net::origin::split(&url);
+        let deadline = std::time::Instant::now() + RELAY_OPEN_TOTAL;
+        match plx_plex::http::request_until_outcome_connect(
+            &origin,
+            path,
+            plx_plex::http::Method::Get,
+            &[plx_plex::http::ACCEPT_JSON],
+            RELAY_OPEN_CONNECT,
+            deadline,
+        ) {
+            plx_plex::http::RequestOutcome::Response(reply) => parse_open_answer(
+                &request.base_url,
+                u16::try_from(reply.status).ok(),
+                &reply.body,
+            ),
+            plx_plex::http::RequestOutcome::Deadline | plx_plex::http::RequestOutcome::Transport(_) => {
+                parse_open_answer(&request.base_url, None, &[])
+            }
+        }
+    }
+}
+
+/// The port the route holds, installed on the session by the composition and copied into each
+/// resolve's environment.
+#[derive(Clone)]
+pub struct RelayPort {
+    opener: Arc<dyn RelayOpener>,
+}
+
+impl RelayPort {
+    pub fn new(opener: Arc<dyn RelayOpener>) -> Self {
+        Self { opener }
+    }
+
+    pub fn open(&self, request: &RelayOpenRequest) -> RelayAnswer {
+        self.opener.open(request)
+    }
+}
+
+/// Why a title was not offered to the relay: the first qualification gate that said no. The relay
+/// is not contacted and the resolve goes on as today.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelayNotOffered {
+    /// The relay is on but no usable address is stored.
+    NoAddress,
+    /// No relay port is installed in this composition.
+    NoPort,
+    /// This composition has no Feed pipeline to play a relayed stream on.
+    NoFeed,
+    Preview,
+    /// The title has no Part, or no server identifier to name.
+    NoSource,
+    /// The title's library is not one of the profile's selected libraries.
+    LibraryNotSelected,
+    Hdr,
+    DolbyVision,
+    TooLarge,
+    /// The audio is not one Standard would play without the server converting it.
+    Audio,
+    /// The container is one Standard would have the server remux.
+    Container,
+    /// The viewer's Quality does not allow the original.
+    Quality,
+    /// The link to the Plex server does not allow the original.
+    Link,
+    /// A subtitle the server would have to burn in.
+    SubtitleBurn,
+    /// The relay was already refused for this play request (`ResolveEnv::relay_refused`).
+    RefusedForThisPlay,
+}
+
+impl RelayNotOffered {
+    pub fn log_name(self) -> &'static str {
+        match self {
+            RelayNotOffered::NoAddress => "no address",
+            RelayNotOffered::NoPort => "no port",
+            RelayNotOffered::NoFeed => "no feed pipeline",
+            RelayNotOffered::Preview => "preview",
+            RelayNotOffered::NoSource => "no source",
+            RelayNotOffered::LibraryNotSelected => "library not selected",
+            RelayNotOffered::Hdr => "hdr",
+            RelayNotOffered::DolbyVision => "dolby vision",
+            RelayNotOffered::TooLarge => "too large",
+            RelayNotOffered::Audio => "audio",
+            RelayNotOffered::Container => "container",
+            RelayNotOffered::Quality => "quality",
+            RelayNotOffered::Link => "link",
+            RelayNotOffered::SubtitleBurn => "subtitle burn",
+            RelayNotOffered::RefusedForThisPlay => "refused for this play",
+        }
+    }
+}
+
+/// A relayed play: the facts the session, the read-out and the fallback need.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayedPlay {
+    /// The relay's session identifier.
+    pub session: String,
+    pub preset: String,
+    /// The output picture's size.
+    pub width: u32,
+    pub height: u32,
+}
+
+/// An open that was sent and did not end in a relayed play.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayRefusal {
+    pub reason: RelayReason,
+}
+
+impl RelayRefusal {
+    /// Whether the viewer is owed a notice: the relay should have played this and could not.
+    /// The same answer as [`RelayReason::unavailable`], which is also when the fallback setting
+    /// applies.
+    pub fn notice(&self) -> bool {
+        self.reason.unavailable()
+    }
+}
+
+/// What one resolve made of the relay. `None` on the plan when the relay is off.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelayOutcome {
+    NotOffered(RelayNotOffered),
+    Relayed(RelayedPlay),
+    Refused(RelayRefusal),
+}
+
+impl RelayOutcome {
+    pub fn relayed(&self) -> Option<&RelayedPlay> {
+        match self {
+            RelayOutcome::Relayed(play) => Some(play),
+            _ => None,
+        }
+    }
+
+    pub fn refusal(&self) -> Option<&RelayRefusal> {
+        match self {
+            RelayOutcome::Refused(refusal) => Some(refusal),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: &str = "http://192.168.1.20:8787";
+
+    fn request() -> RelayOpenRequest {
+        RelayOpenRequest {
+            base_url: BASE.into(),
+            server: "abc123".into(),
+            part: "/library/parts/123/1700000000/file name.mkv".into(),
+            start_ms: 61_000,
+            cache: RelayCache::Window,
+            ahead_s: 600,
+            client: "client-1".into(),
+            psid: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_request_url_carries_every_value_in_the_query() {
+        assert_eq!(
+            request().url(),
+            "http://192.168.1.20:8787/v1/open?server=abc123&part=%2Flibrary%2Fparts%2F123%2F1700000000%2Ffile%20name.mkv\
+             &start_ms=61000&cache=window&ahead_s=600&client=client-1"
+        );
+    }
+
+    #[test]
+    fn an_accepted_answer_reads_as_an_absolute_stream_url() {
+        let body = br#"{"v":1,"ok":true,"session":"5f2c9a7e41d03b68","stream":"/v1/s/5f2c9a7e41d03b68/stream.mkv",
+            "size":7215004799,"duration_ms":1430013,
+            "video":{"codec":"hevc","profile":"main10","width":3840,"height":2160,"fps":[24000,1001]},
+            "preset":"A+A","group_ms":2000,"slot_bytes":10000000,"header_bytes":26214400}"#;
+        assert_eq!(
+            parse_open_answer(BASE, Some(200), body),
+            RelayAnswer::Accepted(RelayAccepted {
+                url: "http://192.168.1.20:8787/v1/s/5f2c9a7e41d03b68/stream.mkv".into(),
+                session: "5f2c9a7e41d03b68".into(),
+                width: 3840,
+                height: 2160,
+                preset: "A+A".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn declines_keep_their_reason_and_say_whether_a_notice_is_due() {
+        let declined = |reason: &str| {
+            let body = format!(r#"{{"v":1,"ok":false,"reason":"{reason}","detail":"x"}}"#);
+            match parse_open_answer(BASE, Some(200), body.as_bytes()) {
+                RelayAnswer::Refused(reason) => reason,
+                other => panic!("{other:?}"),
+            }
+        };
+        for (word, notice) in [
+            ("busy", true), ("source_unreachable", true), ("unhealthy", true), ("hdr", false),
+            ("too_large", false), ("unsupported", false), ("unknown_server", false), ("bad_request", false),
+            ("something_new", false),
+        ] {
+            let reason = declined(word);
+            assert_eq!(reason.wire(), word);
+            assert_eq!(RelayRefusal { reason }.notice(), notice, "{word}");
+        }
+    }
+
+    #[test]
+    fn no_usable_answer_is_unreachable() {
+        let unreachable = RelayAnswer::Refused(RelayReason::Unreachable);
+        assert_eq!(parse_open_answer(BASE, None, b""), unreachable);
+        assert_eq!(parse_open_answer(BASE, Some(403), b"{}"), unreachable);
+        assert_eq!(parse_open_answer(BASE, Some(200), b"not json"), unreachable);
+        assert_eq!(parse_open_answer(BASE, Some(200), br#"{"v":1}"#), unreachable);
+        // An accepted answer whose stream path is not the contract's is no usable answer.
+        assert_eq!(
+            parse_open_answer(BASE, Some(200), br#"{"ok":true,"session":"s","stream":"/elsewhere/x.mp4"}"#),
+            unreachable
+        );
+        assert!(RelayRefusal { reason: RelayReason::Unreachable }.notice());
+    }
+
+    /// A one-shot loopback relay: answers the first request with `status` and `body`, and hands back
+    /// the request line it read.
+    fn one_shot(status: &'static str, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let handle = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && socket.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).unwrap();
+            String::from_utf8_lossy(&head).lines().next().unwrap_or("").to_owned()
+        });
+        (base, handle)
+    }
+
+    /// The production open sends the contract's request through the plaintext door, with no
+    /// token, and reads an accepted answer into an absolute stream URL.
+    #[test]
+    fn the_http_open_reads_an_accepted_answer() {
+        let (base, server) = one_shot(
+            "200 OK",
+            r#"{"v":1,"ok":true,"session":"5f2c","stream":"/v1/s/5f2c/stream.mkv","video":{"codec":"hevc","width":3840,"height":2160},"preset":"A+A"}"#,
+        );
+        let answer = RelayHttp.open(&RelayOpenRequest { base_url: base.clone(), ..request() });
+        let line = server.join().unwrap();
+        assert!(line.starts_with("GET /v1/open?server=abc123&part=%2Flibrary%2Fparts%2F"), "{line}");
+        assert!(!line.to_ascii_lowercase().contains("token"), "{line}");
+        match answer {
+            RelayAnswer::Accepted(accepted) => {
+                assert_eq!(accepted.url, format!("{base}/v1/s/5f2c/stream.mkv"));
+                assert_eq!((accepted.width, accepted.height, accepted.preset.as_str()), (3840, 2160, "A+A"));
+            }
+            other => panic!("expected an accepted open, got {other:?}"),
+        }
+    }
+
+    /// A decline is read with its reason; a non-200 status and a refused connection are unreachable.
+    #[test]
+    fn the_http_open_reads_a_decline_a_bad_status_and_no_answer() {
+        let (base, server) = one_shot("200 OK", r#"{"v":1,"ok":false,"reason":"busy","detail":"x"}"#);
+        let answer = RelayHttp.open(&RelayOpenRequest { base_url: base, ..request() });
+        server.join().unwrap();
+        assert_eq!(answer, RelayAnswer::Refused(RelayReason::of_wire("busy")));
+
+        let (base, server) = one_shot("403 Forbidden", "{}");
+        let answer = RelayHttp.open(&RelayOpenRequest { base_url: base, ..request() });
+        server.join().unwrap();
+        assert_eq!(answer, RelayAnswer::Refused(RelayReason::Unreachable));
+
+        let started = std::time::Instant::now();
+        let answer = RelayHttp.open(&RelayOpenRequest { base_url: "http://127.0.0.1:1".into(), ..request() });
+        assert_eq!(answer, RelayAnswer::Refused(RelayReason::Unreachable));
+        assert!(started.elapsed() < RELAY_OPEN_TOTAL, "a refused connection answers at once");
+    }
+
+}
