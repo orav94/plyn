@@ -62,6 +62,7 @@ fn the_record_has_one_field_for_each_setting_with_a_legacy_fallback() {
         relay_engine: Some(crate::plex::session::RelayEngine::On),
         relay_fallback: Some(crate::plex::session::RelayFallback::Standard),
         relay_cache: Some(crate::plex::session::RelayCache::File),
+        relay_preset: Some(crate::plex::session::RelayPreset::CA),
         relay_window_min: crate::plex::session::RelayWindow::of_minutes(15),
         dolby_vision_mode: Some(DolbyVisionMode::Off),
         intro_skip: Some(crate::plex::session::MarkerSkipMode::Automatic),

@@ -103,6 +103,75 @@ impl RelayCache {
     }
 }
 
+/// How the relay processes the picture, sent with each play (`preset` of `/v1/open`): `Auto` (the
+/// default) lets the relay choose among A+A, B+B and C+A by the source's height; the others force
+/// one of Anime4K's six modes whatever the height. The app never chooses a mode from the source:
+/// that rule lives in the relay.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelayPreset {
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "a")]
+    A,
+    #[serde(rename = "b")]
+    B,
+    #[serde(rename = "c")]
+    C,
+    #[serde(rename = "aa")]
+    AA,
+    #[serde(rename = "bb")]
+    BB,
+    #[serde(rename = "ca")]
+    CA,
+}
+
+impl RelayPreset {
+    /// Automatic, then Anime4K's modes in its own template's order.
+    pub const LADDER: [RelayPreset; 7] = [RelayPreset::Auto, RelayPreset::A, RelayPreset::B, RelayPreset::C,
+        RelayPreset::AA, RelayPreset::BB, RelayPreset::CA];
+
+    pub fn from_index(i: u8) -> RelayPreset {
+        Self::LADDER.get(i as usize).copied().unwrap_or_default()
+    }
+
+    pub fn index(self) -> u8 {
+        Self::LADDER.iter().position(|&m| m == self).unwrap_or(0) as u8
+    }
+
+    /// The `preset` parameter of `/v1/open`. The words carry no `+`, which a query decodes to a
+    /// space. `Auto` is never sent (the request leaves the parameter out), but it has a word.
+    pub fn wire(self) -> &'static str {
+        match self {
+            RelayPreset::Auto => "auto",
+            RelayPreset::A => "a",
+            RelayPreset::B => "b",
+            RelayPreset::C => "c",
+            RelayPreset::AA => "aa",
+            RelayPreset::BB => "bb",
+            RelayPreset::CA => "ca",
+        }
+    }
+
+    /// Anime4K's own name for a fixed mode, the same word the relay answers in `preset`; `None`
+    /// for `Auto`, whose name is a translated message. Not a message: no language changes these.
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            RelayPreset::Auto => None,
+            RelayPreset::A => Some("A"),
+            RelayPreset::B => Some("B"),
+            RelayPreset::C => Some("C"),
+            RelayPreset::AA => Some("A+A"),
+            RelayPreset::BB => Some("B+B"),
+            RelayPreset::CA => Some("C+A"),
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// The relay's cache window ahead of the playhead, in whole minutes, [`RelayWindow::SHORTEST`] to
 /// [`RelayWindow::LONGEST`]; 10 by default. Stored as a bare number (`"relay_window_min": 12`).
 /// Anything else on disk (a fraction, a number out of range, a string) is not a `RelayWindow`: it
@@ -272,6 +341,28 @@ mod tests {
         }
     }
 
+    /// Seven presets in the template's order; index, wire word, stored word and label agree, and
+    /// the stored word is the wire word (lower case, no `+`).
+    #[test]
+    fn the_preset_ladder_round_trips_its_index_wire_and_label() {
+        assert_eq!(RelayPreset::LADDER.map(RelayPreset::index), [0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(RelayPreset::LADDER.map(RelayPreset::wire), ["auto", "a", "b", "c", "aa", "bb", "ca"]);
+        assert_eq!(RelayPreset::LADDER.map(RelayPreset::label),
+            [None, Some("A"), Some("B"), Some("C"), Some("A+A"), Some("B+B"), Some("C+A")]);
+        for p in RelayPreset::LADDER {
+            assert_eq!(RelayPreset::from_index(p.index()), p);
+            assert_eq!(json!(p), json!(p.wire()));
+            assert_eq!(serde_json::from_value::<RelayPreset>(json!(p.wire())).unwrap(), p);
+            assert!(!p.wire().contains('+'));
+        }
+        assert_eq!(RelayPreset::from_index(7), RelayPreset::Auto);
+        assert_eq!(RelayPreset::from_index(u8::MAX), RelayPreset::Auto);
+        assert!(RelayPreset::Auto.is_default() && !RelayPreset::AA.is_default());
+        for bad in [json!("AA"), json!("A+A"), json!("x"), json!(3), json!(null)] {
+            assert!(serde_json::from_value::<RelayPreset>(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn a_selection_keeps_each_named_library_once_in_order() {
         let lib = |m: &str, k| RelayLibrary { machine_id: m.into(), key: k };
@@ -319,25 +410,28 @@ mod tests {
     #[test]
     fn each_relay_scalar_is_defaulted_and_scoped_per_profile() {
         use crate::plex::session::{effective, own_prefs, put_own, Preferences, ProfilePrefs,
-            RelayCachePref, RelayEnginePref, RelayFallbackPref, RelayWindowPref};
-        for json in ["{}", r#"{"relay_engine":"future","relay_fallback":3,"relay_cache":null,"relay_window_min":21}"#,
-            r#"{"relay_engine":null,"relay_fallback":"x","relay_cache":"disk","relay_window_min":"10"}"#,
+            RelayCachePref, RelayEnginePref, RelayFallbackPref, RelayPresetPref, RelayWindowPref};
+        for json in ["{}", r#"{"relay_engine":"future","relay_fallback":3,"relay_cache":null,"relay_preset":null,"relay_window_min":21}"#,
+            r#"{"relay_engine":null,"relay_fallback":"x","relay_cache":"disk","relay_preset":"A+A","relay_window_min":"10"}"#,
+            r#"{"relay_preset":4}"#, r#"{"relay_preset":"auto"}"#, r#"{"relay_preset":"zz"}"#,
             r#"{"relay_window_min":1}"#, r#"{"relay_window_min":2.5}"#] {
             let prefs: Preferences = serde_json::from_str(json).unwrap();
             assert_eq!((prefs.relay_engine, prefs.relay_fallback, prefs.relay_cache, prefs.relay_window_min),
                 (RelayEngine::Off, RelayFallback::Next, RelayCache::Window, RelayWindow::DEFAULT), "{json}");
+            assert_eq!(prefs.relay_preset, RelayPreset::Auto, "{json}");
             let encoded = serde_json::to_value(&prefs).unwrap();
-            for key in ["relay_engine", "relay_fallback", "relay_cache", "relay_window_min", "relay_address"] {
+            for key in ["relay_engine", "relay_fallback", "relay_cache", "relay_preset", "relay_window_min", "relay_address"] {
                 assert!(encoded.get(key).is_none(), "{key}: the default is never written ({json})");
             }
         }
         let chosen: Preferences = serde_json::from_str(
-            r#"{"relay_engine":"on","relay_fallback":"standard","relay_cache":"file","relay_window_min":17}"#).unwrap();
+            r#"{"relay_engine":"on","relay_fallback":"standard","relay_cache":"file","relay_preset":"ca","relay_window_min":17}"#).unwrap();
         assert_eq!((chosen.relay_engine, chosen.relay_fallback, chosen.relay_cache, chosen.relay_window_min.minutes()),
             (RelayEngine::On, RelayFallback::Standard, RelayCache::File, 17));
         let back: Preferences = serde_json::from_value(serde_json::to_value(&chosen).unwrap()).unwrap();
         assert_eq!(back.relay_window_min.minutes(), 17);
         assert_eq!(back.relay_cache, RelayCache::File);
+        assert_eq!(back.relay_preset, RelayPreset::CA);
 
         let prefs = Preferences::default();
         let mut records = Vec::new();
@@ -345,23 +439,26 @@ mod tests {
         assert!(put_own::<RelayEnginePref>(&mut records, "alice", "account", RelayEngine::On));
         assert!(put_own::<RelayFallbackPref>(&mut records, "alice", "account", RelayFallback::Standard));
         assert!(put_own::<RelayCachePref>(&mut records, "alice", "account", RelayCache::File));
+        assert!(put_own::<RelayPresetPref>(&mut records, "alice", "account", RelayPreset::BB));
         assert!(put_own::<RelayWindowPref>(&mut records, "alice", "account", w17));
         let own = own_prefs(&records, "alice", "account");
         assert_eq!(effective::<RelayEnginePref>(&prefs, own), RelayEngine::On);
         assert_eq!(effective::<RelayFallbackPref>(&prefs, own), RelayFallback::Standard);
         assert_eq!(effective::<RelayCachePref>(&prefs, own), RelayCache::File);
+        assert_eq!(effective::<RelayPresetPref>(&prefs, own), RelayPreset::BB);
         assert_eq!(effective::<RelayWindowPref>(&prefs, own), w17);
         for (user, account) in [("bob", "account"), ("alice", "other")] {
             let other = own_prefs(&records, user, account);
             assert_eq!(effective::<RelayEnginePref>(&prefs, other), RelayEngine::Off, "another profile is never opted in");
             assert_eq!(effective::<RelayWindowPref>(&prefs, other), RelayWindow::DEFAULT);
+            assert_eq!(effective::<RelayPresetPref>(&prefs, other), RelayPreset::Auto, "a profile's preset is its own");
         }
         let encoded = serde_json::to_string(&records[0].prefs).unwrap();
         assert_eq!(serde_json::from_str::<ProfilePrefs>(&encoded).unwrap(), records[0].prefs);
 
         // Garbage inside a profile's record is "not chosen", never a failed record.
         let garbled: ProfilePrefs = serde_json::from_str(
-            r#"{"relay_engine":"maybe","relay_fallback":7,"relay_cache":[],"relay_window_min":99,"relay_libraries":"all"}"#).unwrap();
+            r#"{"relay_engine":"maybe","relay_fallback":7,"relay_cache":[],"relay_preset":"B+B","relay_window_min":99,"relay_libraries":"all"}"#).unwrap();
         assert_eq!(garbled, ProfilePrefs::default());
         assert_eq!(serde_json::to_string(&garbled).unwrap(), serde_json::to_string(&ProfilePrefs::default()).unwrap());
     }

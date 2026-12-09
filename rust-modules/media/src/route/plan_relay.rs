@@ -67,6 +67,7 @@ pub(in crate::route) fn relay_gate(env: &ResolveEnv, facts: &RelayFacts<'_>) -> 
         ahead_s: on.window.ahead_seconds(),
         client: facts.client_id.to_owned(),
         psid: facts.session.to_owned(),
+        preset: on.preset,
     }))
 }
 

@@ -12,7 +12,7 @@ use crate::route::{
     RelayAccepted, RelayAnswer, RelayEnv, RelayNotOffered, RelayOn, RelayOpenRequest, RelayOpener, RelayOutcome,
     RelayPort, RelayReason, RelayedPlay,
 };
-use plx_plex::plex::session::{RelayCache, RelayFallback, RelayLibrary, RelayWindow};
+use plx_plex::plex::session::{RelayCache, RelayFallback, RelayLibrary, RelayPreset, RelayWindow};
 use std::sync::{Arc, Mutex};
 
 fn trk(id: i64, codec: &str, lang: &str, default: bool) -> plx_data::metadata::Stream {
@@ -71,6 +71,7 @@ fn relay_on(fallback: RelayFallback, key: i64) -> RelayEnv {
         fallback,
         cache: RelayCache::Window,
         window: RelayWindow::DEFAULT,
+        preset: RelayPreset::Auto,
         libraries: vec![RelayLibrary { machine_id: MACHINE.into(), key }],
         choices: Vec::new(),
     })
@@ -220,6 +221,7 @@ fn an_accepted_open_plans_a_direct_play_of_the_relays_stream() {
     assert_eq!(open.base_url, "http://192.168.1.20:8787");
     assert_eq!((open.server.as_str(), open.part.as_str()), (MACHINE, MKV));
     assert_eq!((open.start_ms, open.cache, open.ahead_s), (61_000, RelayCache::Window, 600));
+    assert_eq!(open.preset, RelayPreset::Auto, "the gate passes the snapshot's preset through");
     assert_eq!(open.psid, plan.sess);
     assert_eq!(open.client, "relay-client");
 }
@@ -488,7 +490,7 @@ mod gates {
 #[cfg(feature = "devtriggers")]
 fn each_relay_setting_written_through_its_door_reaches_the_open() {
     use crate::route::{confirm, confirm_relay_libraries, seed_profile_prefs_for_test};
-    use plx_plex::plex::session::prefs::{RelayCachePref, RelayEnginePref, RelayFallbackPref, RelayWindowPref};
+    use plx_plex::plex::session::prefs::{RelayCachePref, RelayEnginePref, RelayFallbackPref, RelayPresetPref, RelayWindowPref};
     use plx_plex::plex::session::{self, RelayEngine};
     const TOKEN: &str = "acct-relay-open";
 
@@ -501,6 +503,7 @@ fn each_relay_setting_written_through_its_door_reaches_the_open() {
             confirm::<RelayFallbackPref>(RelayFallback::Next);
             confirm::<RelayCachePref>(RelayCache::Window);
             confirm::<RelayWindowPref>(RelayWindow::DEFAULT);
+            confirm::<RelayPresetPref>(RelayPreset::Auto);
         }
     }
 
@@ -539,7 +542,17 @@ fn each_relay_setting_written_through_its_door_reaches_the_open() {
     assert_eq!(urls.len(), 1, "{urls:?}");
     assert!(urls[0].starts_with("http://192.168.1.20:8787/v1/open?server=m-relay&part="), "{}", urls[0]);
     assert!(urls[0].contains("&cache=window&ahead_s=600"), "{}", urls[0]);
+    assert!(!urls[0].contains("preset"), "Automatic sends no preset: {}", urls[0]);
     assert_eq!(plan.url, STREAM, "and the accepted open is the play");
+
+    // Preset: a forced one is sent as its word, at the end; Automatic again sends none.
+    assert!(confirm::<RelayPresetPref>(RelayPreset::BB));
+    let urls = opened(&mut ps).1;
+    assert!(urls[0].ends_with("&preset=bb"), "{}", urls[0]);
+    assert!(confirm::<RelayPresetPref>(RelayPreset::A));
+    assert!(opened(&mut ps).1[0].ends_with("&preset=a"));
+    assert!(confirm::<RelayPresetPref>(RelayPreset::Auto));
+    assert!(!opened(&mut ps).1[0].contains("preset"));
 
     // Window length.
     assert!(confirm::<RelayWindowPref>(RelayWindow::of_minutes(4).unwrap()));

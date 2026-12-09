@@ -4054,7 +4054,8 @@ fn cancelled_abr_candidate_preserves_active_route_but_queue_failures_stay_termin
 /// (here: the defaults, no address stored, nobody seated so no libraries).
 #[test]
 fn the_resolve_snapshots_the_relay_settings_and_off_carries_nothing() {
-    use plx_plex::plex::session::{RelayCache, RelayEngine, RelayFallback, RelayWindow};
+    use plx_plex::plex::session::{RelayCache, RelayEngine, RelayFallback, RelayPreset, RelayWindow};
+    use plx_plex::plex::session::prefs::RelayPresetPref;
     let mut ps = PlaybackSession::IDLE;
     let _g = fresh_registry(&mut ps);
     let sid = plx_plex::plex::ServerId::from_raw(1);
@@ -4069,5 +4070,13 @@ fn the_resolve_snapshots_the_relay_settings_and_off_carries_nothing() {
     crate::route::restore_relay_engine(RelayEngine::Off);
     let on = on.on().expect("the switch is on");
     assert_eq!((on.fallback, on.cache, on.window), (RelayFallback::Next, RelayCache::Window, RelayWindow::DEFAULT));
+    assert_eq!(on.preset, RelayPreset::Auto);
     assert!(on.address.is_none() && on.libraries.is_empty());
+    // The preset is read from its live cell at the press, like every relay setting.
+    <RelayPresetPref as crate::route::LiveSetting>::publish(RelayPreset::CA);
+    crate::route::restore_relay_engine(RelayEngine::On);
+    let forced = snap(&ps);
+    crate::route::restore_relay_engine(RelayEngine::Off);
+    <RelayPresetPref as crate::route::LiveSetting>::publish(RelayPreset::Auto);
+    assert_eq!(forced.on().expect("on").preset, RelayPreset::CA);
 }

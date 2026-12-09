@@ -850,14 +850,14 @@ fn animation_speed_is_omitted_at_default_and_round_trips_every_rung() {
 /// `extensions`"), so nothing fails to load either way.
 #[test]
 fn the_relay_keys_round_trip_through_both_stored_forms() {
-    let picks = json!({"relay_engine":"on","relay_fallback":"standard","relay_cache":"file",
+    let picks = json!({"relay_engine":"on","relay_fallback":"standard","relay_cache":"file","relay_preset":"a",
         "relay_window_min":4,"relay_libraries":[{"machine_id":"m1","key":2},{"machine_id":"m2","key":7}]});
-    let top = json!({"relay_engine":"on","relay_fallback":"standard","relay_cache":"file","relay_window_min":20,
+    let top = json!({"relay_engine":"on","relay_fallback":"standard","relay_cache":"file","relay_preset":"bb","relay_window_min":20,
         "relay_address":"http://192.168.1.20:8787"});
     let mut prefs = top.clone();
     prefs["profile_prefs"] = json!([{"user":"u1","account":"stamp","prefs":picks}]);
     for session in [canonical_from(prefs.clone()), legacy_from(prefs.clone())] {
-        for key in ["relay_engine", "relay_fallback", "relay_cache", "relay_window_min", "relay_address"] {
+        for key in ["relay_engine", "relay_fallback", "relay_cache", "relay_preset", "relay_window_min", "relay_address"] {
             assert_eq!(canonical_key(&session, key).as_ref(), top.get(key), "canonical `{key}`");
             assert_eq!(legacy_key(&session, key).as_ref(), top.get(key), "legacy `{key}`");
         }
@@ -866,7 +866,7 @@ fn the_relay_keys_round_trip_through_both_stored_forms() {
     }
     // A session without any of them writes none of them (the default-session fixtures above pin the
     // whole document; this names the keys).
-    for key in ["relay_engine", "relay_fallback", "relay_cache", "relay_window_min", "relay_address"] {
+    for key in ["relay_engine", "relay_fallback", "relay_cache", "relay_preset", "relay_window_min", "relay_address"] {
         assert!(canonical_key(&Session::default(), key).is_none());
         assert!(legacy_key(&Session::default(), key).is_none());
     }

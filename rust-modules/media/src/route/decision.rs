@@ -11583,6 +11583,7 @@ impl ResolveEnv {
                 fallback: relay_fallback(),
                 cache: relay_cache(),
                 window: relay_window(),
+                preset: relay_preset(),
                 libraries: relay_libraries(),
                 choices: recalled_relay_choices(sid),
             }),

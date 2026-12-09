@@ -36,7 +36,7 @@
 //! frozen top-level keys: no pick in this module ever writes one.
 use super::plan::{supported_quality, Quality, QUALITY_LADDER};
 use plx_plex::plex::session::{
-    DetailAutoplay, DetailAutoplayPref, MarkerSkipMode, IntroSkipPref, CreditsSkipPref, DolbyVisionMode, DolbyVisionModePref, InstantDpadSeeking, InstantDpadSeekingPref, RemoteControl, RemoteControlPref, SubtitleTimingScope, SubtitleTimingScopePref, UriEngine, UriEnginePref, RelayCache, RelayCachePref, RelayEngine, RelayEnginePref, RelayFallback, RelayFallbackPref, RelayLibrary, RelayWindow, RelayWindowPref, persist_profile_relay_libraries, effective, own_prefs, persist_profile_pref, AudioEnhancementsPref, DeckPress, DeckPressPref, DirectPlayMode,
+    DetailAutoplay, DetailAutoplayPref, MarkerSkipMode, IntroSkipPref, CreditsSkipPref, DolbyVisionMode, DolbyVisionModePref, InstantDpadSeeking, InstantDpadSeekingPref, RemoteControl, RemoteControlPref, SubtitleTimingScope, SubtitleTimingScopePref, UriEngine, UriEnginePref, RelayCache, RelayCachePref, RelayEngine, RelayEnginePref, RelayFallback, RelayFallbackPref, RelayLibrary, RelayPreset, RelayPresetPref, RelayWindow, RelayWindowPref, persist_profile_relay_libraries, effective, own_prefs, persist_profile_pref, AudioEnhancementsPref, DeckPress, DeckPressPref, DirectPlayMode,
     DirectPlayModePref, HdrOverlayBrightness, HdrOverlayBrightnessPref, NextEpisodeMode, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsRecord,
     ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipInterval, SkipIntervalPref, SubtitlePosition,
     SubtitleBackground, SubtitleBackgroundPref, SubtitlePositionPref, SubtitleSize, SubtitleSizePref, SubtitleTone, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPosters,
@@ -144,7 +144,7 @@ macro_rules! packed_by_index {
         }
     )*};
 }
-packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, SubtitleTimingScope = 0, UriEngine = 0, RelayEngine = 0, RelayFallback = 0, RelayCache = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, HideSpoilers = 0, SubtitleSize = 1, SubtitlePosition = 0, SubtitleBackground = 0, SubtitleTone = 0, HdrOverlayBrightness = 1);
+packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, SubtitleTimingScope = 0, UriEngine = 0, RelayEngine = 0, RelayFallback = 0, RelayCache = 0, RelayPreset = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, HideSpoilers = 0, SubtitleSize = 1, SubtitlePosition = 0, SubtitleBackground = 0, SubtitleTone = 0, HdrOverlayBrightness = 1);
 
 /// The relay window packs as its minutes; anything outside 2 to 20 reads as the default, and the
 /// seed is the default's own minutes, so a read before any restore is 10.
@@ -253,6 +253,7 @@ live_cell!(pub(super) URI_ENGINE: UriEngine, "playback engine");
 live_cell!(pub(super) RELAY_ENGINE: RelayEngine, "relay player");
 live_cell!(pub(super) RELAY_FALLBACK: RelayFallback, "relay fallback");
 live_cell!(pub(super) RELAY_CACHE: RelayCache, "relay cache");
+live_cell!(pub(super) RELAY_PRESET: RelayPreset, "relay preset");
 live_cell!(pub(super) RELAY_WINDOW: RelayWindow, "relay cache window");
 live_cell!(pub(super) INTRO_SKIP: MarkerSkipMode, "intro skip");
 live_cell!(pub(super) CREDITS_SKIP: MarkerSkipMode, "credits skip");
@@ -390,6 +391,7 @@ live_setting!(UriEnginePref, URI_ENGINE, "playback engine");
 live_setting!(RelayEnginePref, RELAY_ENGINE, "relay player");
 live_setting!(RelayFallbackPref, RELAY_FALLBACK, "relay fallback");
 live_setting!(RelayCachePref, RELAY_CACHE, "relay cache");
+live_setting!(RelayPresetPref, RELAY_PRESET, "relay preset");
 live_setting!(RelayWindowPref, RELAY_WINDOW, "relay cache window");
 live_setting!(IntroSkipPref, INTRO_SKIP, "intro skip");
 live_setting!(CreditsSkipPref, CREDITS_SKIP, "credits skip");
@@ -476,6 +478,7 @@ pub const LIVE_ROWS: &[LiveRow] = &[
     LiveRow::of::<RelayEnginePref>(),
     LiveRow::of::<RelayFallbackPref>(),
     LiveRow::of::<RelayCachePref>(),
+    LiveRow::of::<RelayPresetPref>(),
     LiveRow::of::<RelayWindowPref>(),
     LiveRow::of::<DolbyVisionModePref>(),
     LiveRow::of::<IntroSkipPref>(),
@@ -960,6 +963,7 @@ choices! {
     RelayEngine => RelayEnginePref,
     RelayFallback => RelayFallbackPref,
     RelayCache => RelayCachePref,
+    RelayPreset => RelayPresetPref,
     RelayWindow => RelayWindowPref,
     DolbyVision => DolbyVisionModePref,
     IntroSkip => IntroSkipPref,
@@ -1111,6 +1115,8 @@ pub fn restore_relay_engine(engine: RelayEngine) { restore_live::<RelayEnginePre
 pub fn relay_fallback() -> RelayFallback { RelayFallbackPref::live() }
 /// The seated profile's relay cache mode.
 pub fn relay_cache() -> RelayCache { RelayCachePref::live() }
+/// The seated profile's relay preset (Automatic, or a forced Anime4K mode).
+pub fn relay_preset() -> RelayPreset { RelayPresetPref::live() }
 /// The seated profile's relay cache window.
 pub fn relay_window() -> RelayWindow { RelayWindowPref::live() }
 

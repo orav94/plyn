@@ -987,29 +987,33 @@ fn the_relay_picks_land_in_the_seated_profiles_record_only() {
     assert!(confirm::<RelayFallbackPref>(RelayFallback::Standard));
     assert!(confirm::<RelayCachePref>(RelayCache::File));
     assert!(confirm::<RelayWindowPref>(w4));
+    assert!(confirm::<RelayPresetPref>(RelayPreset::BB));
     let (tx, rx) = std::sync::mpsc::channel();
     choose_relay_libraries(vec![lib("m1", 1), lib("m2", 5), lib("m1", 1)], tx);
     assert!(rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap());
     assert_eq!((relay_engine(), relay_fallback(), relay_cache(), relay_window()),
         (RelayEngine::On, RelayFallback::Standard, RelayCache::File, w4));
+    assert_eq!(relay_preset(), RelayPreset::BB);
     assert_eq!(relay_libraries(), vec![lib("m1", 1), lib("m2", 5)], "stored normalized");
 
     let after = session::load();
     let top = serde_json::to_value(&after.prefs).unwrap();
-    for key in ["relay_engine", "relay_fallback", "relay_cache", "relay_window_min", "relay_libraries"] {
+    for key in ["relay_engine", "relay_fallback", "relay_cache", "relay_preset", "relay_window_min", "relay_libraries"] {
         assert!(top.get(key).is_none(), "`{key}` is never written to the TV's keys");
     }
     let own = after.prefs.profile_prefs.iter().find(|r| r.user == "u1").expect("u1's record");
     assert_eq!(own.prefs.relay_libraries, vec![lib("m1", 1), lib("m2", 5)]);
     assert_eq!(own.prefs.relay_window_min, Some(w4));
+    assert_eq!(own.prefs.relay_preset, Some(RelayPreset::BB));
     assert_eq!(profile_prefs_mirror_for_test(), after.prefs.profile_prefs, "the mirror holds exactly what landed");
 
     restore_profile_rows(&after, &seat("u2"), Overrides::default());
-    assert_eq!((relay_engine(), relay_window()), (RelayEngine::Off, RelayWindow::DEFAULT), "u2 picked nothing");
+    assert_eq!((relay_engine(), relay_window(), relay_preset()), (RelayEngine::Off, RelayWindow::DEFAULT, RelayPreset::Auto), "u2 picked nothing");
     session.seated("u2", TOKEN);
     assert!(relay_libraries().is_empty(), "and has no selection");
     restore_relay_engine(RelayEngine::Off);
     restore_live::<RelayFallbackPref>(RelayFallback::Next);
     restore_live::<RelayCachePref>(RelayCache::Window);
     restore_live::<RelayWindowPref>(RelayWindow::DEFAULT);
+    restore_live::<RelayPresetPref>(RelayPreset::Auto);
 }
