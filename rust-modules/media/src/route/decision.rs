@@ -7646,6 +7646,11 @@ fn retire_hls_encoder_keep_source(ps: &PlaybackSession, encoder: String) {
 pub fn is_relayed(ps: &PlaybackSession) -> bool {
     ps.cur_relay.is_some()
 }
+/// Test-only: make the session's play relayed (or not) without resolving one.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_relayed_for_test(ps: &mut PlaybackSession, play: Option<super::RelayedPlay>) {
+    ps.cur_relay = play;
+}
 /// The relayed play's facts (preset, output size, relay session), `None` unless [`is_relayed`].
 pub fn relayed_play(ps: &PlaybackSession) -> Option<&super::RelayedPlay> {
     ps.cur_relay.as_ref()
