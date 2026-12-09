@@ -1,7 +1,7 @@
 # Playback settings
 
 Settings has **Video & playback** and **Audio & subtitles** pages. **Video & playback** holds
-Video (quality, Direct Play, Dolby Vision, Playback engine), Player (skip interval, D-pad seeking, HDR overlay,
+Video (quality, Direct Play, Dolby Vision, Playback engine, Relay player), Player (skip interval, D-pad seeking, HDR overlay,
 intro and credits skip, Player HUD) and Up next (next episode, Continue Watching). Subtitle size,
 position, color and background live in the Look group of **Audio & subtitles**: this app's own settings, kept per profile
 and never sent to the account. So does **Subtitle timing**, the last row of that page's Subtitles group

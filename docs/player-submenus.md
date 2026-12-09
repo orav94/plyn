@@ -38,7 +38,8 @@ because the overlay's state shape changed on purpose.
   the capsule and the player's clamp share): a separate subtitle file is read whole, so 60 s; an embedded
   track the app reads beside a remux (the side reader) about 9 s; an embedded track on a direct play
   what the demuxer reads ahead of the picture, which depends on the file's bitrate (about 5.8 s for a
-  typical 2 to 8 Mbit/s episode, 3.1 s at 20 Mbit/s, 2.1 s at 40 Mbit/s); and not at all on the
+  typical 2 to 8 Mbit/s episode, 3.1 s at 20 Mbit/s, 2.1 s at 40 Mbit/s; a play through the PC shader
+  relay is priced at the relay's 20 Mbit/s, so 3.1 s whatever the file's own bitrate); and not at all on the
   Experimental (URI) engine, whose player hands each line over only when it is due. At the limit the
   capsule shakes. The correction is remembered for the item (and, under Settings > Audio & subtitles >
   Subtitle timing > Whole show, offered to the show's other episodes); a carried or remembered value is

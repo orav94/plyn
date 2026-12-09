@@ -57,6 +57,26 @@ fn a_relayed_plan_stages_the_relay_offer() {
     assert_eq!(take_relay_notice(&mut ps), None, "a relay that plays owes no notice");
 }
 
+/// **A relayed play that moved to a server transcode in place is classified as the server's
+/// recipe** (wave-1 review, relay-fallback x relay-route). A Quality pick the source does not
+/// satisfy refreshes the route without a fresh plan: the session gains a transcode session and
+/// keeps the relay's facts installed. `relayed_play` already reads that as not relayed; the
+/// installed recipe read the raw field, so the transcode was recorded as the relay's offer,
+/// which the request had already tried, and could not be admitted.
+#[test]
+fn an_in_place_retranscode_of_a_relayed_play_is_the_servers_recipe() {
+    let (mut ps, _g) = relayed_session(Some(RelayFallback::Next));
+    assert_eq!(ps.installed_feed_recipe(), OfferId::FEED_RELAY);
+    ps.tsession = "encode-1".into();
+    assert!(!is_relayed(&ps), "a play with a transcode session is not relayed");
+    assert_eq!(ps.installed_feed_recipe(), OfferId::FEED_PMS_ENCODE);
+    ps.cur_contract.remux = true;
+    assert_eq!(ps.installed_feed_recipe(), OfferId::FEED_PMS_REMUX);
+    ps.cur_contract.remux = false;
+    ps.tsession.clear();
+    assert_eq!(ps.installed_feed_recipe(), OfferId::FEED_RELAY, "back on the relay's bytes");
+}
+
 /// The failure with the "next" fallback: the relay is spent, Experimental (URI Original) may
 /// still be offered, one Failed notice is owed, and a second failure in the request owes none.
 #[test]

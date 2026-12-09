@@ -1900,7 +1900,9 @@ impl PlaybackSession {
     /// Classify that installed source by the same stable recipe identities as a cold plan;
     /// keep the request's spent catalog and cross-backend history intact.
     fn installed_feed_recipe(&self) -> super::backend_policy::OfferId {
-        if self.cur_relay.is_some() {
+        // `relayed_play`, not the raw field: a relayed play that gained a transcode session in
+        // place (a Quality pick) keeps the relay's facts installed and is the server's recipe.
+        if relayed_play(self).is_some() {
             super::backend_policy::OfferId::FEED_RELAY
         } else if self.tsession.is_empty() {
             if stream_pcm_is_lossy(self) || self.stream_acodec != self.src_acodec {

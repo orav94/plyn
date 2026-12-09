@@ -228,7 +228,8 @@ The Timing control moves a subtitle earlier only as far as its lines have been r
 picture. A separate subtitle file (`.srt` beside the video, or one downloaded through Plex's subtitle
 search) is read whole and goes 60 s either way. A subtitle inside the video file is read together with
 the picture, so how far it goes depends on the file's bitrate: about 5.8 s for a typical episode, about
-2 s for a 40 Mbit/s remux, 9 s when the server remuxes the film and the app reads the subtitle beside it,
+2 s for a 40 Mbit/s remux, about 3 s for anything played through the PC shader relay (whatever the
+file's own bitrate), 9 s when the server remuxes the film and the app reads the subtitle beside it,
 and not at all on the Experimental playback engine. These limits come from a model of how far the player
 reads ahead (`player::demuxer_lead_ms`); on a busy scene the player may read less, and then a line moved
 earlier appears as soon as it is read, a moment late, instead of disappearing.

@@ -30,7 +30,8 @@ every title as before. The stored keys and their scopes are in
 
 Only titles from the selected libraries go to the relay, and only while Relay player is On and an
 address is set. For such a title the app sends the relay the server's identifier, the file's path on
-that server and the player's client and session identifiers; it sends no account credential
+that server, the start position, the cache mode and window length, and the player's client and
+session identifiers; it sends no account credential
 ([`PRIVACY.md`](../PRIVACY.md), "Relay player"). Everything else plays exactly as it does with the
 relay off.
 
@@ -118,5 +119,8 @@ pick, Auto included (a relayed play has no Auto Original candidate), moves the p
 route and leaves the relay. A play that has gained a transcode session is not relayed any more
 (`relayed_play` reads none), so the raster and the Route row follow the new route.
 
-A relayed stream that fails after it was planned is handled by the relay fallback
-(`relay-fallback`), not here.
+A relayed stream that fails after it was planned is not handled here: the relay's fallback
+(`rust-modules/media/src/route/relay_fallback.rs`, and "A relayed play is ruled on before the
+ladder" in `rust-modules/media/src/player/CLAUDE.md`) hands the play to the next player
+(`RecoveryEffect::NextPlayer`; a relayed source silent for `RELAY_STARVED_MS`, 8 s, counts as
+failed) with one notice per request.
