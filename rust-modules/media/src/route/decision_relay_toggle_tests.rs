@@ -97,6 +97,37 @@ fn turning_the_relay_off_reloads_where_the_viewer_was_and_remembers_never() {
     tidy();
 }
 
+/// **Turning the relay on after it failed earlier in this play asks it afresh** (review R1-1). The
+/// failure spent the relay for the play request (`BackendPolicy::relay_failed`), and that request's
+/// own retries do not ask it again; the viewer's flip is a NEW request (`begin_attempt` drops the
+/// spent catalog and the owed notice), so the re-plan's snapshot is captured with
+/// `env.relay_refused` false (it is read from `ps.backend_policy`, which is empty here).
+#[test]
+fn turning_the_relay_on_after_it_failed_in_this_play_asks_it_afresh() {
+    let (_g, _session, sid) = seated();
+    let mut ps = playing(sid, true);
+    // The relayed play failed; its retry landed on Standard with the same selection, so the
+    // request's catalog, with the relay spent, is the one the session holds.
+    ps.note_relay_failure();
+    assert!(ps.backend_policy.as_ref().is_some_and(|p| p.relay_spent()), "premise: the relay is spent");
+    let _ = super::apply_plan(&mut ps, &mut plx_data::stores::metadata::MetadataStore::default(),
+        Plan { url: "http://fixture.invalid/ep.mkv".into(), sub_sid: 7, ..Default::default() }, "rk-ep",
+        CandidatePurpose::ReopenCurrent);
+    let _ = settle_pending_native_start(&mut ps, RouteStartResult::Started);
+    set_relay_toggle_for_test(&mut ps, Some(SHOW));
+    assert!(!is_relayed(&ps), "premise: the play went on without the relay");
+    assert!(ps.backend_policy.as_ref().is_some_and(|p| p.relay_spent()), "premise: still spent after the landing");
+    assert_eq!(relay_toggle(&ps), Some(false), "the row is offered and reads Off");
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    assert!(request_viewer_reconfigure(&mut ps, &mut meta, ViewerReconfigure::Relay(true), Some(9_000_000_000), Some(false)));
+    assert!(!ps.backend_policy.as_ref().is_some_and(|p| p.relay_spent()),
+        "the flip's resolve was captured with the relay unspent: env.relay_refused is false, the relay is asked");
+    assert_eq!(take_relay_notice(&mut ps), None, "the failed play's notice is not owed again by the flip");
+    assert_eq!(choice_of(sid, SHOW), Some(RelayChoice::Relay));
+    finish(&mut ps);
+    tidy();
+}
+
 /// **Turning the relay on for a play that is not relayed** re-plans the same way and remembers
 /// "relay" for the show.
 #[test]

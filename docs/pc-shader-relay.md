@@ -41,7 +41,7 @@ profile's `relay_choices` memory ([`playback-settings.md`](playback-settings.md#
 and reloads the title where the viewer was, paused if they were, at their speed and with their
 track picks, through the menu's one reload door (`route::request_viewer_reconfigure`,
 `ViewerReconfigure::Relay`, the one Quality and Speed use). Off plays it without the relay; On asks
-the relay afresh, and if the relay is unavailable or declines, the play goes on without it and the
+the relay afresh (a new play request, so even a relay that failed earlier in the play is asked again), and if the relay is unavailable or declines, the play goes on without it and the
 relay's notice says why. The remembered choice outranks the library selection in both directions: a
 show marked "never" is not relayed from a selected library, and a show marked "relay" is relayed
 from a library that is not selected. Every other qualification rule still applies.
