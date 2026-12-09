@@ -28,16 +28,16 @@
     "description": "Value of the Address row when no relay address is stored."
   },
   "settings.relay.address.copy": {
-    "value": "The relay's address on your network, such as 192.168.1.20:8787.",
-    "description": "Explanation of the Address row. Keep the example address 192.168.1.20:8787 exactly as written."
+    "value": "The relay's address on your network, such as 192.168.1.20. Add :port only if it does not use 8787.",
+    "description": "Explanation of the Address row. The first sentence ends with the example address and its full stop, exactly as written: 192.168.1.20. Nothing else may follow the address, neither a port nor a space (a release check refuses a private address followed by a colon or a space). The second sentence says in words that a port is typed after a colon only when the relay does not use 8787."
   },
   "settings.relay.address.lan": {
     "value": "Use a private address on your home network.",
     "description": "One-line reason a typed relay address was refused: it is not a private (home network) IPv4 address."
   },
   "settings.relay.address.form": {
-    "value": "Type an address such as 192.168.1.20:8787.",
-    "description": "One-line reason a typed relay address was refused: it is not written as an IPv4 address with an optional port. Keep 192.168.1.20:8787 exactly as written."
+    "value": "Type an address such as 192.168.1.20.",
+    "description": "One-line reason a typed relay address was refused: it is not written as an IPv4 address with an optional port. The sentence ends with the example address and its full stop, exactly as written: 192.168.1.20. Nothing else may follow the address."
   },
   "settings.relay.not_saved": {
     "value": "Not saved. Try again.",
