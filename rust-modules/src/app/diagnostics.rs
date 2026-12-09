@@ -2138,7 +2138,7 @@ mod tests {
         }));
         assert_eq!(route_line(&session, &d), "Relayed · A+A · 2160p");
         plx_media::route::set_relayed_for_test(&mut session.ps, None);
-        assert_eq!(route_line(&session, &d), direct);
+        assert!(!route_line(&session, &d).contains("Relayed"));
     }
 
     /// The route line's `enh=<word>` suffix mirrors the server's own verdict — absent entirely
