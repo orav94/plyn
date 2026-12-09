@@ -2059,6 +2059,10 @@ pub mod word {
     pub const PICKER: &str = "picker";
     /// The Player HUD page (`screens::hud_settings`), a page of the Settings family's inner stack.
     pub const PLAYER_HUD: &str = "player-hud";
+    /// The relay player's page and its Libraries page (`screens::preferences::relay`), pages of the
+    /// Settings family's inner stack.
+    pub const RELAY: &str = "relay";
+    pub const RELAY_LIBRARIES: &str = "relay-libraries";
     /// The Language page, the Diagnostics page, the Library order page and the Under posters pages (`screens::settings`,
     /// `settings_diagnostics`, `settings_library_order`, `settings_under_posters`): pages of the Settings family's inner stack, each its own
     /// `overlay=` word. The two details pickers answer one word PER KIND (`DetailsPage::name`) so a scene
@@ -3954,6 +3958,8 @@ mod a11y_coverage_tests {
                 SettingsPage::HudDetail(_) => Covered("Settings::HudDetail", crate::hud_settings::tests::hud_detail_conforms),
                 SettingsPage::HudAbout(_) => Covered("Settings::HudAbout", crate::hud_settings::tests::hud_about_conforms),
                 SettingsPage::HudPreview(_) => Covered("Settings::HudPreview", crate::hud_settings::tests::hud_preview_conforms),
+                SettingsPage::Relay => Covered("Settings::Relay", || surface(SettingsPage::Relay)),
+                SettingsPage::RelayLibraries => Covered("Settings::RelayLibraries", || surface(SettingsPage::RelayLibraries)),
             },
             AppArg::FirstRunConsent(_) => Covered("FirstRunConsent", crate::settings::root_navigation_tests::first_run_consent_conforms),
         }

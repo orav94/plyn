@@ -629,3 +629,42 @@ fn a_form_id_names_its_row_and_the_name_survives_a_retype() {
     }
     assert_eq!(Bare.a11y_name(0), None);
 }
+
+/// **A stepped value moves by its step inside its bounds, and only while it is live**: LEFT and RIGHT
+/// ask [`FormTable::step`] for the row's action and the new value, a limit answers `None`, OK does
+/// nothing on it, and a disabled stepped row neither steps nor claims the keys.
+#[test]
+fn a_stepped_row_steps_inside_its_bounds_and_not_while_disabled() {
+    let steps = Steps { value: 10, min: 2, max: 20, step: 1 };
+    assert_eq!(steps.next(1), Some(11));
+    assert_eq!(steps.next(-1), Some(9));
+    assert_eq!(Steps { value: 20, ..steps }.next(1), None, "the top is a limit");
+    assert_eq!(Steps { value: 2, ..steps }.next(-1), None, "the bottom is a limit");
+    assert_eq!(Steps { value: 19, step: 5, ..steps }.next(1), Some(20), "a long step stops at the bound");
+    let t = table(F::new().section(
+        S::new("")
+            .stepped(Id::A, Act::A, Row::new("Alpha"), steps, "10 min")
+            .stepped(Id::B, Act::B, Row::new("Beta"), steps, "10 min")
+            .disabled(true)
+            .item(Id::C, RowKind::Button, Act::C, Row::new("Gamma")),
+    ));
+    let row = &t.table.sections[0].rows[0];
+    assert!(row.stepper && row.value.as_deref() == Some("10 min"));
+    assert_eq!(row.ticon, Some(crate::icons::Icon::Stepper));
+    assert_eq!(t.step(RowKey(10), 1), Some((Act::A, 11)));
+    assert_eq!(t.step(RowKey(10), -1), Some((Act::A, 9)));
+    assert_eq!(t.activate(0), None, "OK does not act on a stepped value");
+    assert_eq!(t.steps_at(RowKey(20)), None, "a disabled stepped row takes no LEFT or RIGHT");
+    assert_eq!(t.step(RowKey(20), 1), None);
+    assert_eq!(t.steps_at(RowKey(30)), None, "a plain row is no stepped value");
+}
+
+/// **A stepped row is announced with its value**: the value is what LEFT and RIGHT changed.
+#[test]
+fn a_stepped_row_is_announced_with_its_value() {
+    let t = table(F::new().section(
+        S::new("").stepped(Id::A, Act::A, Row::new("Alpha"), Steps { value: 3, min: 2, max: 20, step: 1 }, "3 min"),
+    ));
+    let a = crate::geom::table_a11y(&t.table, Some(&t), 0).expect("the stepped row is an element");
+    assert_eq!(a.label.as_deref(), Some("Alpha, 3 min"));
+}

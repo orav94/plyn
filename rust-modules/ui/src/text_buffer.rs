@@ -2,6 +2,53 @@
 //! Keep one buffer for a sequence of edits: several commits can arrive before a retained
 //! store view acknowledges them. Reconstructing from that old view loses preceding edits.
 
+/// **What one input means to a settings text field** (the Player HUD page's *Install from address*,
+/// the relay page's *Address*): the one reading of the television keyboard and the remote while a
+/// field holds the keyboard, so every page that raises it for a [`TextBuffer`] answers the same keys
+/// the same way. The page owns the field's state (whether it is editing, the draft) and acts on the
+/// answer; [`field_input`] only reads the event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FieldInput {
+    /// Apply this edit to the draft (the OS's text, or the remote's Left/Right/Backspace/Clear).
+    Edit(plx_machine::machine::TextEdit),
+    /// OK on the field: submit what was typed.
+    Submit,
+    /// BACK on the field: put the keyboard down, keeping the draft.
+    Leave,
+    /// The television took its keyboard down by itself: close the field, keeping the draft.
+    Closed,
+    /// The field's, and it does nothing (a key release, another key, the keyboard coming up).
+    Swallow,
+    /// Not the field's: the page handles it as it would with no field open.
+    Pass,
+}
+
+/// Read `kind` for a text field. `editing` is whether the field holds the keyboard now; `system` is
+/// whether the OS owns input (its keyboard is up, so its text edits are the field's even before the
+/// page has marked itself editing).
+pub fn field_input(kind: &plx_machine::machine::InputKind<u32>, editing: bool, system: bool) -> FieldInput {
+    use plx_machine::machine::{Edge, InputKind, Key, TextEdit};
+    match kind {
+        InputKind::SystemKeyboard(up) => if !*up && editing { FieldInput::Closed } else { FieldInput::Swallow },
+        InputKind::Text(edit) if editing || system => FieldInput::Edit(edit.clone()),
+        InputKind::Key { key, sym, edge, .. } if editing => {
+            if *edge == Edge::Up {
+                return FieldInput::Swallow;
+            }
+            match (*key, *sym) {
+                (Key::Left, _) => FieldInput::Edit(TextEdit::Left),
+                (Key::Right, _) => FieldInput::Edit(TextEdit::Right),
+                (_, crate::consts::SDLK_BACKSPACE) => FieldInput::Edit(TextEdit::Backspace),
+                (_, crate::consts::SDLK_CLEAR) => FieldInput::Edit(TextEdit::Clear),
+                (Key::Back, _) => FieldInput::Leave,
+                (Key::Ok, _) => FieldInput::Submit,
+                _ => FieldInput::Swallow,
+            }
+        }
+        _ => FieldInput::Pass,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextBuffer {
     text: String,

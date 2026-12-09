@@ -49,7 +49,7 @@ use plx_machine::machine::{
 use plx_ui::a11y::{A11y, A11yPath, Role, Seg};
 use plx_ui::decision_prompt::{DecisionPrompt, PromptStep};
 use plx_ui::follow_copy::{FollowCopy, LandscapePicture};
-use plx_ui::text_buffer::TextBuffer;
+use plx_ui::text_buffer::{field_input, FieldInput, TextBuffer};
 use plx_ui::form::{Form, FormSection, FormTable, RowKey, RowKind};
 use plx_ui::frame::Budget;
 use plx_ui::route_screen::RouteLayout;
@@ -887,41 +887,20 @@ impl HudPage {
     /// Input while the address field has the keyboard (or the OS reports it): the OS's text edits, the remote's
     /// Left/Right/Backspace, OK to submit and Back to put the keyboard down. Every other key is the field's, not focus travel.
     fn typing(&mut self, kind: &InputKind<u32>, cx: &Cx<'_, InnerHost>, fx: &mut Effects<'_, InnerHost>) -> Handled {
-        match kind {
+        match field_input(kind, self.state.editing, matches!(cx.owner, InputOwner::System(_))) {
             // The television took its keyboard down by itself: the field closes with what was typed kept.
-            InputKind::SystemKeyboard(up) => {
-                if !*up && self.state.editing {
-                    self.state.editing = false;
-                    self.rebuild(Some(HudId::Address));
-                    fx.invalidate(plx_machine::present::Provenance::Input);
-                }
-                Handled::Yes
+            FieldInput::Closed => {
+                self.state.editing = false;
+                self.rebuild(Some(HudId::Address));
+                fx.invalidate(plx_machine::present::Provenance::Input);
             }
-            InputKind::Text(edit) if self.state.editing || matches!(cx.owner, InputOwner::System(_)) => {
-                self.edit(edit, fx);
-                Handled::Yes
-            }
-            InputKind::Key { key, sym, edge, .. } if self.state.editing => {
-                if *edge == Edge::Up {
-                    return Handled::Yes;
-                }
-                let edit = match (*key, *sym) {
-                    (Key::Left, _) => Some(TextEdit::Left),
-                    (Key::Right, _) => Some(TextEdit::Right),
-                    (_, plx_ui::consts::SDLK_BACKSPACE) => Some(TextEdit::Backspace),
-                    (_, plx_ui::consts::SDLK_CLEAR) => Some(TextEdit::Clear),
-                    _ => None,
-                };
-                match (edit, *key) {
-                    (Some(edit), _) => self.edit(&edit, fx),
-                    (None, Key::Back) => self.leave_field(fx),
-                    (None, Key::Ok) => self.submit(fx),
-                    _ => {}
-                }
-                Handled::Yes
-            }
-            _ => Handled::No,
+            FieldInput::Edit(edit) => self.edit(&edit, fx),
+            FieldInput::Leave => self.leave_field(fx),
+            FieldInput::Submit => self.submit(fx),
+            FieldInput::Swallow => {}
+            FieldInput::Pass => return Handled::No,
         }
+        Handled::Yes
     }
 
     /// Play on the row of a package from a development source: its recorded address leaves as the fetch the address row

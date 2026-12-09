@@ -48,6 +48,9 @@ pub enum Icon {
     /// one [`ink_x`] entry and a row's drill-in chevron and a crumb's return chevron are visibly
     /// the same object pointing two ways.
     ChevronLeft,
+    /// A left and a right chevron side by side: the trailing mark of a stepped settings row
+    /// ([`crate::table::Row::stepper`]) whose value LEFT and RIGHT change. Same stroke as the chevrons.
+    Stepper,
     /// The watch-state ACTIONS, as **filled** discs: a check knocked out of one for "Mark as
     /// Watched", a minus knocked out of one for "Mark as Unwatched" (`screens::item_menu::state_rows`).
     /// Filled is the rule, not a preference: it is what stops an ACTION being read as a STATE. The
@@ -283,6 +286,8 @@ pub const fn ink_x(id: Icon) -> (f32, f32) {
         // The fold pair: path x 6..18 plus the 3-unit stroke's 1.5 each side. One entry, the pair
         // reflected about y=12 (`the_fold_chevrons_ink_matches_their_assets`).
         Icon::ChevronDown | Icon::ChevronUp => (4.5 / 24.0, 19.5 / 24.0),
+        // The stepper pair: path x 3..21 plus the 3-unit stroke's 1.5 each side.
+        Icon::Stepper => (1.5 / 24.0, 22.5 / 24.0),
         // The bookmark pair share one silhouette, so one entry (the fill is the outline's own shape).
         Icon::Bookmark | Icon::BookmarkFill => (4.4 / 24.0, 19.6 / 24.0),
         Icon::Clock | Icon::ServerSlash | Icon::CircleSlash => (1.9 / 24.0, 22.1 / 24.0),
@@ -336,6 +341,7 @@ fn src(id: Icon) -> &'static str {
         Icon::Check => include_str!("../../../assets/icons/check.svg"),
         Icon::Chevron => include_str!("../../../assets/icons/chevron.svg"),
         Icon::ChevronLeft => include_str!("../../../assets/icons/chevron-left.svg"),
+        Icon::Stepper => include_str!("../../../assets/icons/stepper.svg"),
         Icon::ChevronDown => include_str!("../../../assets/icons/chevron-down.svg"),
         Icon::ChevronUp => include_str!("../../../assets/icons/chevron-up.svg"),
         Icon::CheckCircleFill => include_str!("../../../assets/icons/check-circle-fill.svg"),
@@ -627,6 +633,7 @@ mod ink_tests {
             Icon::ChevronLeft,
             Icon::ChevronDown,
             Icon::ChevronUp,
+            Icon::Stepper,
             Icon::Check,
             Icon::Sort,
         ] {

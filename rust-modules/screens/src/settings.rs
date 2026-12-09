@@ -508,6 +508,8 @@ fn mount_page(
         SettingsPage::LibraryFavourites => Box::new(super::onboard::OnboardScreen::library(entry, cx.views.directory)),
         SettingsPage::Picker(kind) => Box::new(super::preferences::PickerPage::new(entry, kind, &cx.views.inputs)),
         SettingsPage::PlayerHud => Box::new(super::hud_settings::HudPage::new(entry)),
+        SettingsPage::Relay => Box::new(super::preferences::RelayPage::new(entry, &cx.views.inputs, cx.views.directory)),
+        SettingsPage::RelayLibraries => Box::new(super::preferences::RelayLibrariesPage::new(entry, cx.views.directory, &cx.views.inputs)),
         SettingsPage::Diagnostics => Box::new(diagnostics::DiagnosticsPage::new(entry)),
         page @ (SettingsPage::HudGallery | SettingsPage::HudDetail(..) | SettingsPage::HudAbout(..) | SettingsPage::HudPreview(..)) =>
             Box::new(super::hud_settings::HudPage::at(entry, page)),
