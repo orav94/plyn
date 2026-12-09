@@ -99,7 +99,7 @@ impl Drop for AssFixture {
     }
 }
 
-struct AssReset;
+pub(super) struct AssReset;
 impl Drop for AssReset {
     fn drop(&mut self) {
         ass::clear();

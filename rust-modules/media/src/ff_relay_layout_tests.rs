@@ -23,7 +23,7 @@
 //! hands it over; the queued pre-seek access units are told from post-seek ones by the break in
 //! the video's 40 ms series ([`Lanes::seek`]).
 //!
-//! Needs the host build of the bundled FFmpeg and the `ffmpeg` / `ffprobe` CLI (with libx265), so
+//! Needs the host build of the bundled FFmpeg and the `ffmpeg` CLI (with libx265), so
 //! every test is `#[ignore]`d in the plain suite; each skips, loudly, when the CLI is absent. Run:
 //! `cd rust-modules && PLX_FFMPEG_DIR=<dir holding libav*-plx.*> CARGO_INCREMENTAL=0
 //! cargo test --lib -p plx_media ff::relay_layout_tests -- --ignored --test-threads=1`.
@@ -77,6 +77,7 @@ const ID_TIMESTAMP: u64 = 0xE7;
 const ID_SIMPLE_BLOCK: u64 = 0xA3;
 const ID_BLOCK_GROUP: u64 = 0xA0;
 const ID_BLOCK: u64 = 0xA1;
+const ID_REFERENCE_BLOCK: u64 = 0xFB;
 const ID_VOID: u64 = 0xEC;
 
 fn vint_len(first: u8) -> usize {
@@ -247,12 +248,17 @@ struct Block {
     payload: Vec<u8>,
     /// Where the Block's 16-bit relative timestamp sits in `payload`.
     ts_at: usize,
+    /// The video track's block (track 1), and whether it is a keyframe.
+    video: bool,
+    key: bool,
 }
 
 /// Rewrite an `ffmpeg`-muxed Matroska file into the contract's layout: EBML header, one sized
 /// Segment holding Info, Attachments, Tracks and Cues, Void up to `header_bytes`, then one slot of
 /// [`SLOT_BYTES`] per [`GROUP_MS`] group. `video_shift_ms` delays every video block, so each
-/// group's keyframe sits that far after the nominal start its Cue names.
+/// group's keyframe sits that far after the nominal start its Cue names; it must stay under a
+/// frame, as a real grid offset does, so the frame before each keyframe stays in the group before
+/// (asserted: every group's first video block is a keyframe, CONTRACT's rule).
 fn fixed_layout(src: &[u8], padding: Padding, video_shift_ms: i64) -> Layout {
     let (id, _, ebml_end) = read_elem(src, 0);
     assert_eq!(id, ID_EBML);
@@ -274,24 +280,35 @@ fn fixed_layout(src: &[u8], padding: Padding, video_shift_ms: i64) -> Layout {
                 while c < end {
                     let (cid, cq, cend) = read_elem(src, c);
                     let body = &src[cq..cend];
-                    let ts_at = match cid {
+                    // (where the timestamp sits, whether the block is a keyframe)
+                    let found = match cid {
                         ID_TIMESTAMP => {
                             cluster_ms = body.iter().fold(0, |v, &x| (v << 8) | i64::from(x));
                             None
                         }
-                        ID_SIMPLE_BLOCK => Some(vint_len(body[0])),
+                        ID_SIMPLE_BLOCK => {
+                            let ts_at = vint_len(body[0]);
+                            Some((ts_at, body[ts_at + 2] & 0x80 != 0))
+                        }
                         ID_BLOCK_GROUP => {
-                            let (bid, bq, _) = read_elem(body, 0);
+                            let (bid, bq, mut g) = read_elem(body, 0);
                             assert_eq!(bid, ID_BLOCK, "a BlockGroup leads with its Block");
-                            Some(bq + vint_len(body[bq]))
+                            let mut key = true; // a BlockGroup without a ReferenceBlock is a keyframe
+                            while g < body.len() {
+                                let (gid, _, gend) = read_elem(body, g);
+                                key &= gid != ID_REFERENCE_BLOCK;
+                                g = gend;
+                            }
+                            Some((bq + vint_len(body[bq]), key))
                         }
                         _ => None,
                     };
-                    if let Some(ts_at) = ts_at {
+                    if let Some((ts_at, key)) = found {
                         let track = body[ts_at - 1] & 0x7f; // one-byte track numbers only
                         let rel = i16::from_be_bytes([body[ts_at], body[ts_at + 1]]);
-                        let shift = if track == 1 { video_shift_ms } else { 0 };
-                        blocks.push(Block { abs_ms: cluster_ms + i64::from(rel) + shift, id: cid, payload: body.to_vec(), ts_at });
+                        let video = track == 1;
+                        let shift = if video { video_shift_ms } else { 0 };
+                        blocks.push(Block { abs_ms: cluster_ms + i64::from(rel) + shift, id: cid, payload: body.to_vec(), ts_at, video, key });
                     }
                     c = cend;
                 }
@@ -334,6 +351,8 @@ fn fixed_layout(src: &[u8], padding: Padding, video_shift_ms: i64) -> Layout {
     assert_eq!(out.len(), header_bytes);
     for n in 0..groups as i64 {
         let mut cluster = uint8(ID_TIMESTAMP, (n * GROUP_MS) as u64);
+        let first_video = blocks.iter().find(|b| b.video && (b.abs_ms.max(0) / GROUP_MS) == n);
+        assert!(first_video.is_some_and(|b| b.key), "CONTRACT: group {n}'s first video frame is a keyframe");
         for b in blocks.iter().filter(|b| (b.abs_ms.max(0) / GROUP_MS) == n) {
             let rel = i16::try_from(b.abs_ms - n * GROUP_MS).expect("a block's offset in its group fits 16 bits");
             let mut payload = b.payload.clone();
@@ -702,6 +721,9 @@ impl Lanes {
                         }
                         continue;
                     }
+                    // A post-seek keyframe exactly one frame after the last queued pre-seek pts
+                    // would read as part of the run; no caller's target lands there (each lands on a keyframe
+                    // a group or more past the queued run, or behind it).
                     if prev.is_some_and(|p| au.pts_ms == p + FRAME_MS) {
                         prev = Some(au.pts_ms); // still the queued pre-seek run
                         continue;
@@ -745,9 +767,9 @@ struct Fixture {
 }
 
 fn fixture(tag: &str) -> Option<Fixture> {
-    if !tool_present("ffmpeg") || !tool_present("ffprobe") {
-        assert!(std::env::var_os("CI").is_none(), "{tag}: ffmpeg / ffprobe are missing under CI");
-        eprintln!("SKIP {tag}: the ffmpeg / ffprobe command line tools are not installed");
+    if !tool_present("ffmpeg") {
+        assert!(std::env::var_os("CI").is_none(), "{tag}: the ffmpeg CLI is missing under CI");
+        eprintln!("SKIP {tag}: the ffmpeg command line tool is not installed");
         return None;
     }
     let ffmpeg = bind_host_ffmpeg();
@@ -833,16 +855,17 @@ fn a_seek_is_one_range_request_at_the_slot_and_lands_on_its_keyframe() {
     seeks_land(&layout, 0, Misbehave::default());
 }
 
-/// Brief item 5: the Cues name the NOMINAL group starts while each keyframe sits a frame later.
-/// A seek still lands on the right group's keyframe, including a target between the nominal
-/// start and the keyframe and one just before the next boundary.
+/// Brief item 5: the Cues name the NOMINAL group starts while each keyframe sits up to a frame
+/// later (here 39 ms, the most a 40 ms frame allows while the frame before the keyframe stays in
+/// the previous group). A seek still lands on the right group's keyframe, including a target
+/// between the nominal start and the keyframe and one just before the next boundary.
 #[test]
 #[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
-fn nominal_cue_times_a_frame_before_the_keyframes_still_land_in_the_group() {
+fn nominal_cue_times_up_to_a_frame_before_the_keyframes_still_land_in_the_group() {
     let _g = plx_base::testlock::serial();
     let Some(fx) = fixture("nominal") else { return };
-    let layout = fixed_layout(&fx.source, Padding::Small, FRAME_MS);
-    seeks_land(&layout, FRAME_MS, Misbehave::default());
+    let layout = fixed_layout(&fx.source, Padding::Small, FRAME_MS - 1);
+    seeks_land(&layout, FRAME_MS - 1, Misbehave::default());
 }
 
 /// Brief item 6: a relay that takes 3 s to answer a Range request is waited for by the reader
@@ -952,6 +975,7 @@ fn a_range_answer_from_the_wrong_byte_is_refused() {
 #[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
 fn attachments_before_tracks_reach_the_same_places() {
     let _g = plx_base::testlock::serial();
+    let _reset = super::image_subtitle_tests::AssReset; // the ASS store and the subtitle request start clean after
     let Some(fx) = fixture("attach") else { return };
     let layout = fixed_layout(&fx.source, Padding::Small, 0);
     let read = |bytes: Vec<u8>| {
