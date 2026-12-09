@@ -6766,6 +6766,23 @@ mod screen_input_publication_tests {
         });
     }
 
+    /// The relay's address is stored like Animation speed (the session's own write, no live cell): a
+    /// save moves the screens' revision and the page reads the stored, normalized address from it.
+    #[test]
+    fn a_saved_relay_address_moves_the_screen_inputs() {
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("relay-address-publication");
+        let mut owner = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut bridge = owner.bridge();
+        bridge.capture_screen_inputs();
+        let before = bridge.retained.screen_inputs.revision;
+        assert!(plx_plex::plex::session::set_relay_address("192.168.1.20"));
+        assert!(bridge.capture_screen_inputs(), "the save is a new publication for the screens");
+        assert_ne!(bridge.retained.screen_inputs.revision, before);
+        assert_eq!(bridge.retained.screen_inputs.session.prefs.relay_address, "http://192.168.1.20:8787");
+        assert_eq!(bridge.retained.screen_inputs.relay_address().map(|a| a.port()), Some(8787));
+    }
+
     /// W6c: the set the session was told reaches the screens as `ScreenInputs.backends`, moves the
     /// frame's revision when it changes, and a controlled host keeps the default (today's) set.
     #[test]
