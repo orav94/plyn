@@ -100,6 +100,7 @@ impl ScreenInputs {
             && self.settled == other.settled
             && self.session.ui_resolution() == other.session.ui_resolution()
             && self.session.animation_speed() == other.session.animation_speed()
+            && self.session.prefs.relay_address == other.session.prefs.relay_address
             && self.current_server == other.current_server
             && self.servers == other.servers
             && self.deletable == other.deletable
