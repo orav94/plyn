@@ -221,6 +221,13 @@ fn a_library_switch_writes_exactly_the_toggled_selection() {
     let none = step(&mut page, ScreenEvent::Activate(series), series, &stored, dir);
     assert_eq!(relay_cmds(&none), [format!("libraries {:?}", Vec::<(&str, i64)>::new())], "the relay may take none");
 
+    // With nobody seated a switch writes nothing, and the page says why.
+    let mut unseated = stored.clone();
+    unseated.profile = Arc::new(CurrentProfile { user: None, generation: 2, stamp: String::new() });
+    let mut page_unseated = RelayLibrariesPage::new(EntryId(0), dir, &unseated);
+    assert!(relay_cmds(&step(&mut page_unseated, ScreenEvent::Activate(series), series, &unseated, dir)).is_empty());
+    assert_eq!(page_unseated.copy(), plx_os::i18n::msg::settings_playback_unseated());
+
     // The Relay page names what is stored: one library by name, more by count.
     let page = RelayPage::new(EntryId(0), &stored, dir);
     assert_eq!(rows(&page.form)[2].1, "Films");

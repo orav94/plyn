@@ -547,6 +547,7 @@ impl RelayLibrariesPage {
         s
     }
     fn copy(&self) -> &'static str {
+        if Whose::now(&self.inputs).1.read_only() { return plx_os::i18n::msg::settings_playback_unseated(); }
         if self.state.failed { plx_os::i18n::msg::settings_relay_not_saved() } else { plx_os::i18n::msg::settings_relay_libraries_copy() }
     }
     fn view(&self) -> TableScreen<'_> {
@@ -569,6 +570,9 @@ impl RelayLibrariesPage {
     }
     /// A switch: the library joins or leaves the selection, and the whole selection is written.
     fn toggle(&mut self, key: u32, directory: DirectoryView<'_>, fx: &mut Effects<'_, InnerHost>) {
+        // The selection is the seated profile's: with nobody seated there is nobody to write it for
+        // (the Relay page dims its Libraries row then; a boot straight onto this page still lands here).
+        if Whose::now(&self.inputs).1.read_only() { return; }
         let Some(Activation::Action(SrcTarget::Library(section))) = self.form.index_of_key(RowKey(key)).and_then(|i| self.form.activate(i)) else { return };
         let Some(library) = library_of(directory, &self.inputs.servers, section) else { return };
         match self.state.selection.iter().position(|l| *l == library) {
