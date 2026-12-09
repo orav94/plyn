@@ -11465,6 +11465,13 @@ impl ResolveEnv {
             direct_play_mode: direct_play_mode(),
             dolby_vision_mode: dolby_vision_mode(),
             uri_engine: uri_engine(),
+            relay: super::RelayEnv::capture(relay_engine(), || super::RelayOn {
+                address: relay_address(),
+                fallback: relay_fallback(),
+                cache: relay_cache(),
+                window: relay_window(),
+                libraries: relay_libraries(),
+            }),
             dv_capability: plx_os::devcaps::dv::capability(),
             edid_dts: plx_os::devcaps::edid::capability(),
             caps: ps.attempt_caps(),

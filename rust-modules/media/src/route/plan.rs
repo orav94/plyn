@@ -1443,6 +1443,11 @@ pub struct ResolveEnv {
     /// [`OriginalRequest::uri_opt_in`](super::uri_preflight::OriginalRequest::uri_opt_in), so a
     /// viewer who has not turned it on is never routed to URI.
     pub uri_engine: plx_plex::plex::session::UriEngine,
+    /// **The PC shader relay as this resolve sees it** ([`super::RelayEnv`]): the seated profile's
+    /// relay switch, fallback, cache mode, window and library selection, and the install's parsed
+    /// address, captured with the engine above for the same reason. [`super::RelayEnv::Off`] (the
+    /// default) carries nothing else, and nothing may contact the relay or read its settings then.
+    pub relay: super::RelayEnv,
     /// The set's Dolby Vision answer (`devcaps::dv::capability`), read once at the request beside
     /// the mode so the worker never reads the process cache. A regression sets it directly: no
     /// test mutates the production `OnceLock` or makes the whole host a DV set.

@@ -59,8 +59,10 @@ use super::origin::Origin;
 use super::probe::Location;
 mod playback_options;
 pub use playback_options::{DetailAutoplay, DolbyVisionMode, InstantDpadSeeking, MarkerSkipMode, RemoteControl, SubtitleTimingScope, UriEngine};
+mod relay_options;
+pub use relay_options::{normalize_relay_libraries, RelayCache, RelayEngine, RelayFallback, RelayLibrary, RelayWindow, RELAY_LIBRARIES_BUDGET_BYTES};
 
-pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, put_own, stored_marker_grants, stored_server_catalog, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
+pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, RelayAddressPref, RelayCachePref, RelayEnginePref, RelayFallbackPref, RelayWindowPref, persist_profile_relay_libraries, stored_relay_libraries, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, put_own, stored_marker_grants, stored_server_catalog, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
     DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, HideSpoilersPref, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsPref,
     ProfilePrefsRecord, ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipIntervalPref,
     SubtitleBackgroundPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, AnimationSpeedPref, UnderPostersPref};
@@ -4098,6 +4100,26 @@ mod cache_timing_tests {
         assert!(peek().auto_sign_in());
     }
 
+    /// **The relay address's one writer**: a typed address is stored normalized, empty clears it,
+    /// and anything the parser refuses is refused unwritten (the stored address stays).
+    #[test]
+    fn the_relay_address_is_stored_normalized_cleared_by_empty_and_never_garbage() {
+        let _serial = plx_base::testlock::serial();
+        let _session = test_support::TempSession::new("relay-address");
+        assert_eq!(load().prefs.relay_address, "");
+        assert!(set_relay_address(" 192.168.1.20 "));
+        assert_eq!(load().prefs.relay_address, "http://192.168.1.20:8787", "the port is spelled out");
+        assert!(set_relay_address("HTTP://192.168.1.20:8787/"), "the same address again is no change");
+        for refused in ["https://192.168.1.20", "8.8.8.8", "relay.local", "http://u@192.168.1.20", "192.168.1.20/x"] {
+            assert!(!set_relay_address(refused), "{refused}");
+            assert_eq!(load().prefs.relay_address, "http://192.168.1.20:8787", "{refused} wrote nothing");
+        }
+        assert!(set_relay_address("10.0.0.5:9000"));
+        assert_eq!(load().prefs.relay_address, "http://10.0.0.5:9000");
+        assert!(set_relay_address("   "));
+        assert_eq!(load().prefs.relay_address, "", "empty clears");
+    }
+
     #[test]
     fn a_queued_refresh_cannot_overwrite_a_newer_write() {
         let _serial = plx_base::testlock::serial();
@@ -4619,12 +4641,12 @@ fn read_identity(read: &ReadState) -> Vec<u8> {
         ReadState::Missing => vec![0],
         ReadState::Blocked => vec![1],
         ReadState::Locked { kept } => [vec![1], kept.language.tag().as_bytes().to_vec(), kept.ui_resolution.tag().as_bytes().to_vec(),
-            kept.animation_speed.tag().as_bytes().to_vec()].concat(),
+            kept.animation_speed.tag().as_bytes().to_vec(), vec![0], kept.relay_address.as_bytes().to_vec()].concat(),
         // Its own bucket, distinct from both Missing and Locked/Blocked: a concurrent transition
         // into or out of Cleared must be detectable by `DeferredLoad::apply`'s identity check, not
         // silently matched against whichever of those two buckets it happens to share a vec! with.
         ReadState::Cleared { kept } => [vec![2], kept.language.tag().as_bytes().to_vec(), kept.ui_resolution.tag().as_bytes().to_vec(),
-            kept.animation_speed.tag().as_bytes().to_vec()].concat(),
+            kept.animation_speed.tag().as_bytes().to_vec(), vec![0], kept.relay_address.as_bytes().to_vec()].concat(),
         ReadState::Ready { session, .. } => serde_json::to_vec(&**session).expect("Session serialization"),
     }
 }
@@ -4793,6 +4815,39 @@ fn kept_for_next_launch(write: &async_persistence::LiveWrite) -> bool {
         | async_persistence::CompletionOutcome::ProtectionUncertain(_)
         | async_persistence::CompletionOutcome::Superseded => false,
     }
+}
+
+/// **The one writer of the install-wide relay address** (`Preferences::relay_address`), a blocking
+/// persistence seam dispatched on the storage worker like [`set_animation_speed`]. `text` is what
+/// the viewer typed: empty (after trimming) clears the address, an address
+/// [`crate::plex::relay_address::parse`] accepts is stored in its normalized form
+/// (`http://a.b.c.d:port`), and anything else is refused with nothing written. `true` once the
+/// record durably holds the result (or already held it); an `Ephemeral` write (a platform that keeps
+/// nothing across launches) took the edit for this run and is `true` too. No profile and no seat is
+/// asked: the address belongs to the television.
+pub fn set_relay_address(text: &str) -> bool {
+    let stored = if text.trim().is_empty() {
+        String::new()
+    } else {
+        match crate::plex::relay_address::parse(text) {
+            Ok(address) => address.url(),
+            Err(_) => return false,
+        }
+    };
+    let mut already = false;
+    let write = update_with_outcome(|current| {
+        already = current.prefs.relay_address == stored;
+        (!already).then(|| {
+            let mut next = current.clone();
+            next.prefs.relay_address = stored.clone();
+            next
+        })
+    });
+    already
+        || write.is_some_and(|write| {
+            matches!(write.classify(),
+                async_persistence::CompletionOutcome::Durable(_) | async_persistence::CompletionOutcome::Ephemeral)
+        })
 }
 
 /// Blocking persistence seam for the Animation speed picker, dispatched on the storage worker. The
@@ -5689,7 +5744,7 @@ pub fn clear_for_erase(all_local: bool, retry: Option<Retained>) -> Erasure {
     let native = storage_authority() == Authority::Helper;
     // File backends need a credential-free resource before the credential file disappears.
     let mut preference_failures = Vec::new();
-    if !all_local && !native && !install_preferences::save(kept) {
+    if !all_local && !native && !install_preferences::save(&kept) {
         preference_failures.push("install preferences could not be retained".into());
     }
     // Signing out changes what `peek` answers exactly as durably as a save does — and it must drop
@@ -5809,7 +5864,7 @@ pub fn clear_for_erase(all_local: bool, retry: Option<Retained>) -> Erasure {
     if let ClearOutcome::Durable { legacy_swept: complete } = &mut outcome {
         *complete &= legacy_swept;
     }
-    let mut retained = kept;
+    let mut retained = kept.clone();
     if all_local {
         // Native ClearTenure deliberately retains preferences. Remove only language with a
         // public-only, same-generation CAS after confirmed clearing, never ReplaceAuth.
@@ -5824,10 +5879,11 @@ pub fn clear_for_erase(all_local: bool, retry: Option<Retained>) -> Erasure {
             if !native {
                 retained.ui_resolution = UiResolution::Auto;
                 retained.animation_speed = AnimationSpeed::Normal;
+                retained.relay_address.clear();
             }
         }
     } else if native && !matches!(outcome, ClearOutcome::Durable { .. })
-        && !install_preferences::save(kept) {
+        && !install_preferences::save(&kept) {
         // A failed helper clear can still leave only an explicitly supported file fallback.
         preference_failures.push("fallback install preferences could not be retained".into());
     }
@@ -6505,8 +6561,8 @@ mod ui_resolution_tests {
     /// language, in the cached session `peek` serves and in the owned one a writer starts from.
     #[test]
     fn a_signed_out_read_carries_the_resolution_like_the_language() {
-        let kept = Retained { language: plx_os::i18n::Preference::Be, ui_resolution: UiResolution::Sd540, animation_speed: AnimationSpeed::Fastest };
-        for read in [ReadState::Cleared { kept }, ReadState::Locked { kept }] {
+        let kept = Retained { language: plx_os::i18n::Preference::Be, ui_resolution: UiResolution::Sd540, animation_speed: AnimationSpeed::Fastest, ..Default::default() };
+        for read in [ReadState::Cleared { kept: kept.clone() }, ReadState::Locked { kept: kept.clone() }] {
             for session in [session_from_read(&read), (*session_of(&read)).clone()] {
                 assert_eq!(session.language, plx_os::i18n::Preference::Be);
                 assert_eq!(session.ui_resolution(), UiResolution::Sd540);
@@ -6514,12 +6570,15 @@ mod ui_resolution_tests {
                 assert!(session.account_token.is_empty());
             }
         }
-        let other = Retained { ui_resolution: UiResolution::Hd720, ..kept };
-        assert_ne!(read_identity(&ReadState::Cleared { kept }), read_identity(&ReadState::Cleared { kept: other }),
+        let other = Retained { ui_resolution: UiResolution::Hd720, ..kept.clone() };
+        assert_ne!(read_identity(&ReadState::Cleared { kept: kept.clone() }), read_identity(&ReadState::Cleared { kept: other }),
             "a change of resolution is a change of identity for a deferred load");
-        let slower = Retained { animation_speed: AnimationSpeed::Normal, ..kept };
-        assert_ne!(read_identity(&ReadState::Locked { kept }), read_identity(&ReadState::Locked { kept: slower }),
+        let slower = Retained { animation_speed: AnimationSpeed::Normal, ..kept.clone() };
+        assert_ne!(read_identity(&ReadState::Locked { kept: kept.clone() }), read_identity(&ReadState::Locked { kept: slower }),
             "and so is a change of Animation speed");
+        let relayed = Retained { relay_address: "http://192.168.1.20:8787".into(), ..kept.clone() };
+        assert_ne!(read_identity(&ReadState::Cleared { kept: kept.clone() }), read_identity(&ReadState::Cleared { kept: relayed }),
+            "and so is a change of the relay's address");
     }
 
     /// The retained file holds the Animation speed beside the resolution, soft like it: a spelling
@@ -6542,12 +6601,47 @@ mod ui_resolution_tests {
             std::fs::write(&path, body).unwrap();
             assert_eq!(install_preferences::load().map(|kept| (kept.language, kept.animation_speed)), Some((be, speed)), "{body}");
         }
-        let kept = Retained { language: be, ui_resolution: UiResolution::Auto, animation_speed: AnimationSpeed::Fastest };
-        assert!(install_preferences::save(kept));
+        let kept = Retained { language: be, ui_resolution: UiResolution::Auto, animation_speed: AnimationSpeed::Fastest, ..Default::default() };
+        assert!(install_preferences::save(&kept));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"version":1,"language":"be","animation_speed":"fastest"}"#);
-        assert_eq!(install_preferences::load(), Some(kept));
-        assert!(install_preferences::save(Retained { animation_speed: AnimationSpeed::Normal, ..kept }));
+        assert_eq!(install_preferences::load(), Some(kept.clone()));
+        assert!(install_preferences::save(&Retained { animation_speed: AnimationSpeed::Normal, ..kept.clone() }));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"version":1,"language":"be"}"#, "Normal is not written");
+        redirect_candidates_for_test(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The retained file keeps the relay's address beside the language (a sign-out keeps it,
+    /// review relay-prefs-R1-1): written normalized, read back through the relay parser, so an
+    /// address it refuses (or a non-string) costs the address and never the language, and an install
+    /// with none writes nothing for it.
+    #[test]
+    fn the_retained_file_is_soft_about_the_relay_address() {
+        let _serial = plx_base::testlock::serial();
+        let dir = std::env::temp_dir().join(format!("plx-retained-relay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        redirect_candidates_for_test(Some(vec![dir.join("auth.json")]));
+        let path = dir.join("auth.language.json");
+        let be = plx_os::i18n::Preference::Be;
+        for (body, address) in [
+            (r#"{"version":1,"language":"be","relay_address":"http://8.8.8.8:8787"}"#, ""),
+            (r#"{"version":1,"language":"be","relay_address":17}"#, ""),
+            (r#"{"version":1,"language":"be","relay_address":"192.168.1.20"}"#, "http://192.168.1.20:8787"),
+            (r#"{"version":1,"language":"be","relay_address":"http://10.0.0.5:9000"}"#, "http://10.0.0.5:9000"),
+        ] {
+            std::fs::write(&path, body).unwrap();
+            assert_eq!(install_preferences::load().map(|kept| (kept.language, kept.relay_address)),
+                Some((be, address.to_owned())), "{body}");
+        }
+        let kept = Retained { language: be, relay_address: "http://192.168.1.20:8787".into(), ..Default::default() };
+        assert!(install_preferences::save(&kept));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(),
+            r#"{"version":1,"language":"be","relay_address":"http://192.168.1.20:8787"}"#);
+        assert_eq!(install_preferences::load(), Some(kept.clone()));
+        assert_eq!(kept.into_session().prefs.relay_address, "http://192.168.1.20:8787", "the signed-out session carries it");
+        assert!(install_preferences::save(&Retained { relay_address: String::new(), ..kept }));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"version":1,"language":"be"}"#, "empty is not written");
         redirect_candidates_for_test(None);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -6570,9 +6664,9 @@ mod ui_resolution_tests {
         ] {
             std::fs::write(&path, body).unwrap();
             let loaded = install_preferences::load();
-            assert_eq!(loaded, Some(Retained { language, ui_resolution: resolution, animation_speed: Default::default() }), "{body}");
+            assert_eq!(loaded, Some(Retained { language, ui_resolution: resolution, animation_speed: Default::default(), ..Default::default() }), "{body}");
         }
-        assert!(install_preferences::save(Retained { language: plx_os::i18n::Preference::Be, ui_resolution: UiResolution::Auto, animation_speed: Default::default() }));
+        assert!(install_preferences::save(&Retained { language: plx_os::i18n::Preference::Be, ui_resolution: UiResolution::Auto, animation_speed: Default::default(), ..Default::default() }));
         assert!(!std::fs::read_to_string(&path).unwrap().contains("ui_resolution"), "Automatic is not written");
         redirect_candidates_for_test(None);
         let _ = std::fs::remove_dir_all(&dir);

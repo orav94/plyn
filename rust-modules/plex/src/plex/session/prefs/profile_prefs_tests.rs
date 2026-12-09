@@ -59,6 +59,10 @@ fn the_record_has_one_field_for_each_setting_with_a_legacy_fallback() {
         skip_interval: Some(SkipInterval::Seconds30),
         instant_dpad_seeking: Some(InstantDpadSeeking::On),
         uri_engine: Some(UriEngine::On),
+        relay_engine: Some(crate::plex::session::RelayEngine::On),
+        relay_fallback: Some(crate::plex::session::RelayFallback::Standard),
+        relay_cache: Some(crate::plex::session::RelayCache::File),
+        relay_window_min: crate::plex::session::RelayWindow::of_minutes(15),
         dolby_vision_mode: Some(DolbyVisionMode::Off),
         intro_skip: Some(crate::plex::session::MarkerSkipMode::Automatic),
         credits_skip: Some(crate::plex::session::MarkerSkipMode::Disabled),
@@ -76,6 +80,8 @@ fn the_record_has_one_field_for_each_setting_with_a_legacy_fallback() {
         marker_grants: None,
         // Per-profile server catalog hint: capability/structure seed, not a setting with a legacy fallback.
         server_catalog: Vec::new(),
+        // The relay's library selection: a list with no legacy fallback, read and written on its own.
+        relay_libraries: Vec::new(),
     };
     let fields: BTreeSet<String> = serde_json::to_value(&full).unwrap().as_object().unwrap().keys().cloned().collect();
     let rows: BTreeSet<String> = DESCRIPTORS
@@ -83,7 +89,7 @@ fn the_record_has_one_field_for_each_setting_with_a_legacy_fallback() {
         .filter(|d| d.fallback == Fallback::LegacyInstallKey)
         .map(|d| d.key.to_string())
         .collect();
-    assert_eq!(rows.len(), 24, "every per-profile setting has a legacy fallback");
+    assert_eq!(rows.len(), 28, "every per-profile setting has a legacy fallback");
     assert_eq!(fields, rows, "ProfilePrefs and the rows with a legacy fallback drifted");
     assert!(effective::<HudEndTimePref>(&Preferences::default(), None), "a profile with no pick defaults the end-time label on");
     assert!(!effective::<HudEndTimePref>(&Preferences::default(), Some(&full)), "a profile's explicit OFF overrides the default");

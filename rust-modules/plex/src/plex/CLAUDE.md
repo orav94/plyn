@@ -542,6 +542,15 @@ a dead source is **absent** from Home and states itself in its own library secti
   list at that re-sign-in. An unnamed roster leaves it. `profile_prefs` is account-bound (`ACCOUNT_BOUND_PREFERENCES`, so
   sign-out drops it and the legacy keys stay). Who is seated is `session::Seat`
   (`Seat::of(profile, stamp)`, `current_seat()`); the live cells follow it in `plx_media::route`.
+  **The PC shader relay's settings** (`session/relay_options.rs`) follow the same split: its four
+  scalars (`relay_engine`, `relay_fallback`, `relay_cache`, `relay_window_min`) are per-profile rows
+  with frozen top-level fallbacks like `uri_engine`; the profile's library selection
+  (`relay_libraries`, `(machine_id, key)` pairs) is a field of its `profile_prefs` record, bounded by
+  `RELAY_LIBRARIES_BUDGET_BYTES` and written only through `persist_profile_relay_libraries`; and the
+  relay's address (`relay_address`, a `String`) is Install, never account-bound, kept by sign-out
+  (it is in `install_preferences::Retained`, so a cleared tenure's next read and the file backend's
+  retained file carry it; a memory-only install's file does not), written only through `session::set_relay_address`, which stores what `plex::relay_address::parse`
+  accepts in its normalized `http://a.b.c.d:port` form.
   `hold_hint_taught` is Install and never account-bound, so sign-out keeps it: which hold hints
   (`card`, `pill`) this television has been taught; the application seeds `plx_ui::hold_hint` from
   it at boot and writes it on the frame tick (`app/hint_taught.rs`, `session::learn_hold_hint_taught`).

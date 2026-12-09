@@ -193,6 +193,58 @@ fn sign_out_then_in_reads_the_legacy_values() {
     assert_eq!(stored_effective::<SkipIntervalPref>(&next, &seat), SkipInterval::Seconds30);
 }
 
+/// **The relay's address describes the network, so a sign-out keeps it; a profile's relay picks are
+/// that profile's, so a sign-out drops them.** `relay_address` is an install row (not in
+/// `ACCOUNT_BOUND_PREFERENCES`): `ClearTenure` keeps it value for value. The four relay scalars and the
+/// library selection a profile chose live in its `profile_prefs` record, which goes with the account.
+#[test]
+fn db8_signout_keeps_the_relay_address_and_drops_the_profiles_relay_picks() {
+    let mut backend = helper();
+    let mut transport = |request: Request| Ok(backend.dispatch(request));
+    let mut session = rich();
+    session.prefs.relay_address = "http://192.168.1.20:8787".into();
+    let stamp = crate::plex::grant::account_key(&session.account_token);
+    assert!(put_own::<RelayEnginePref>(&mut session.prefs.profile_prefs, "u-7", &stamp, RelayEngine::On));
+    assert!(put_own::<RelayWindowPref>(&mut session.prefs.profile_prefs, "u-7", &stamp,
+        RelayWindow::of_minutes(4).unwrap()));
+    assert!(prefs::put_own_relay_libraries(&mut session.prefs.profile_prefs, "u-7", &stamp,
+        vec![RelayLibrary { machine_id: "m1".into(), key: 2 }]));
+    assert!(matches!(
+        persistence::commit_session_with(&session, false, SaveAuthority::FreshReauthentication, 4, &mut transport),
+        persistence::CanonicalCommit::Durable { .. }));
+    let before = stored_public(&mut transport);
+    assert_eq!(before.preferences.get("relay_address"), Some(&serde_json::json!("http://192.168.1.20:8787")));
+    let picks = before.preferences["profile_prefs"].to_string();
+    for key in ["relay_engine", "relay_window_min", "relay_libraries"] {
+        assert!(picks.contains(key), "control: the profile's `{key}` is stored: {picks}");
+    }
+
+    assert!(matches!(persistence::commit_clear_with(&mut transport), persistence::CanonicalCommit::Durable { .. }));
+    let after = stored_public(&mut transport);
+    assert_eq!(after.preferences.get("relay_address"), before.preferences.get("relay_address"),
+        "the relay's address survives sign-out");
+    assert!(after.preferences.get("profile_prefs").is_none(), "the profile's relay picks do not");
+
+    let kept = serde_json::from_value::<CanonicalSessionPreferences>(after.preferences.clone()).unwrap();
+    let next = Session { account_token: "tier1-account-2".into(), prefs: kept.prefs, ..Default::default() };
+    assert_eq!(next.prefs.relay_address, "http://192.168.1.20:8787");
+    let seat = Seat::Seated { user: "u-7".into(), stamp: crate::plex::grant::account_key("tier1-account-2") };
+    assert_eq!(stored_effective::<RelayEnginePref>(&next, &seat), RelayEngine::Off);
+    assert_eq!(stored_effective::<RelayWindowPref>(&next, &seat), RelayWindow::DEFAULT);
+    assert!(stored_relay_libraries(&next, &seat).is_empty());
+
+    // The next launch reads the cleared tenure and builds its session from what that read keeps
+    // (`prepare_load`), and the next save writes that session over `public.preferences`: the address
+    // must be in what the read keeps, or that save erases it (review relay-prefs-R1-1).
+    let persistence::CanonicalRead::Cleared { kept, .. } = persistence::load_helper_with(&mut transport) else {
+        panic!("a signed-out helper reads as a cleared tenure")
+    };
+    assert_eq!(kept.relay_address, "http://192.168.1.20:8787", "the cleared read keeps the address");
+    let (launched, _) = prepare_load(&ReadState::Cleared { kept }, || "tier1-new-id".into());
+    assert_eq!(launched.prefs.relay_address, "http://192.168.1.20:8787",
+        "and so does the session the launch builds, which is what any later save writes");
+}
+
 // ---- item 10: queued edits across a tenure / identity change; revoked writes ----------------
 
 /// Hold the persistence worker on a job so that an edit queued behind it runs only after the

@@ -96,6 +96,9 @@ pub mod grant;
 // never-empty floor are graded on the host rather than observed on a television.
 pub mod pins;
 pub mod library_order;
+// The PC shader relay's address as the viewer types it: one pure parser, read by the install-wide
+// `relay_address` writer and by the route's resolve snapshot (`docs/playback-settings.md`).
+pub mod relay_address;
 
 // The plex.tv METADATA PROVIDER (`discover.provider.plex.tv`) — a third service, but one that
 // shares the account API's transport + identity headers exactly, so it only adds an

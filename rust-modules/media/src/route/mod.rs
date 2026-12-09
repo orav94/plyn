@@ -23,6 +23,8 @@ pub use link_probe::{PartProbe, PartThroughput, SideLinkPort};
 mod flight;
 mod plan;
 mod prefs;
+mod relay_env;
+pub use relay_env::{RelayEnv, RelayOn};
 mod server_selection;
 pub use server_selection::{settle_start_selection, start_selection_pending};
 #[cfg(any(test, feature = "test-support"))]

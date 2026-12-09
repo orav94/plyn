@@ -3,9 +3,9 @@
 //! here, never in a screen constructor or step.
 mod marker_access;
 pub(crate) use marker_access::MarkerAccessRunner;
-use plx_media::route::{choose, Choice, How};
+use plx_media::route::{choose, choose_relay_libraries, Choice, How};
 use plx_plex::plex::account::{PreferenceError, PreferenceRequest};
-use plx_plex::plex::session::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref,
+use plx_plex::plex::session::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, RelayCachePref, RelayEnginePref, RelayFallbackPref, RelayWindowPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref,
     SkipIntervalPref, SubtitleBackgroundPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, HudEndTimePref, UnderPostersPref, HideSpoilersPref};
 use plx_screens::registry::{AccountPreferenceReply, PreferenceCmd};
 use std::sync::mpsc::Sender;
@@ -40,6 +40,10 @@ fn choose_setting(choice: Choice, reply: Sender<bool>) {
         Choice::RemoteControl(v) => choose::<RemoteControlPref>(v, How::settings::<RemoteControlPref>(reply)),
         Choice::SubtitleTimingScope(v) => choose::<SubtitleTimingScopePref>(v, How::settings::<SubtitleTimingScopePref>(reply)),
         Choice::UriEngine(v) => choose::<UriEnginePref>(v, How::settings::<UriEnginePref>(reply)),
+        Choice::RelayEngine(v) => choose::<RelayEnginePref>(v, How::settings::<RelayEnginePref>(reply)),
+        Choice::RelayFallback(v) => choose::<RelayFallbackPref>(v, How::settings::<RelayFallbackPref>(reply)),
+        Choice::RelayCache(v) => choose::<RelayCachePref>(v, How::settings::<RelayCachePref>(reply)),
+        Choice::RelayWindow(v) => choose::<RelayWindowPref>(v, How::settings::<RelayWindowPref>(reply)),
         Choice::DolbyVision(v) => choose::<DolbyVisionModePref>(v, How::settings::<DolbyVisionModePref>(reply)),
         Choice::SkipInterval(v) => choose::<SkipIntervalPref>(v, How::settings::<SkipIntervalPref>(reply)),
         Choice::DeckPress(v) => choose::<DeckPressPref>(v, How::settings::<DeckPressPref>(reply)),
@@ -122,6 +126,14 @@ pub(super) fn execute(command: PreferenceCmd) {
                 plx_machine::present::wake_from_worker();
             });
         }
+        PreferenceCmd::RelayAddress { text, reply } => {
+            let _ = plx_base::storage_worker::submit_retained(move || {
+                let _ = reply.send(plx_plex::plex::session::set_relay_address(&text));
+                plx_machine::present::wake_from_worker();
+            });
+        }
+        // The seat is captured in the door, here on the main thread.
+        PreferenceCmd::RelayLibraries { libraries, reply } => choose_relay_libraries(libraries, reply),
         PreferenceCmd::Language { language, reply } => {
             let _ = plx_base::storage_worker::submit_retained(move || {
                 let _ = reply.send(plx_plex::plex::session::set_language(language));

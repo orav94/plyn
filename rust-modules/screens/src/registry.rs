@@ -259,6 +259,14 @@ pub enum PreferenceCmd {
     /// Settings > System > Animation speed: install-wide, written like the resolution; it applies on
     /// the frame after the write lands (the runner reads it from the captured session).
     AnimationSpeed { speed: plx_plex::plex::session::AnimationSpeed, reply: std::sync::mpsc::Sender<bool> },
+    /// Settings > Playback > Relay > Address: install-wide, the text the viewer typed. The app writes
+    /// it through `session::set_relay_address` (empty clears; an address the relay parser refuses is
+    /// not written and `reply` learns `false`); `reply` learns whether the write was durable.
+    RelayAddress { text: String, reply: std::sync::mpsc::Sender<bool> },
+    /// Settings > Playback > Relay > Libraries: the seated profile's whole selection. The app writes
+    /// it through the media door (`plx_media::route::choose_relay_libraries`); `reply` learns whether
+    /// the write was durable.
+    RelayLibraries { libraries: Vec<plx_plex::plex::session::RelayLibrary>, reply: std::sync::mpsc::Sender<bool> },
 }
 
 /// Whether an item has a context menu to open (`item_menu::has_actions`): the one predicate the

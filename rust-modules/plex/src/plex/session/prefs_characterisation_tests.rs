@@ -668,7 +668,7 @@ impl Drop for Root {
     }
 }
 
-/// **The file backend keeps only `language`, `ui_resolution` and `animation_speed` at sign-out** (session.rs
+/// **The file backend keeps only `language`, `ui_resolution`, `animation_speed` and `relay_address` at sign-out** (session.rs
 /// `clear_for_erase`: the credential-free `install_preferences::save` before the credential file
 /// goes; both are install-wide choices the next launch reads before anyone is signed in). Every
 /// other preference, the per-profile lists and the install-wide scalars alike, is gone on the next
@@ -683,7 +683,9 @@ fn the_file_backend_keeps_only_the_install_choices_at_sign_out() {
     redirect_for_test(None);
     redirect_candidates_for_test(Some(vec![root.dir.join("legacy-auth.json")]));
 
-    save(&all_non_default().with_ui_resolution(UiResolution::Hd720).with_animation_speed(super::AnimationSpeed::Faster));
+    let mut signed_in = all_non_default().with_ui_resolution(UiResolution::Hd720).with_animation_speed(super::AnimationSpeed::Faster);
+    signed_in.prefs.relay_address = "http://192.168.1.20:8787".into();
+    save(&signed_in);
     assert_eq!(peek().prefs.subtitle_size, SubtitleSize::Large, "setup: the non-default preferences are stored");
     assert_eq!(peek().language, Preference::Be);
     assert_eq!(peek().ui_resolution(), UiResolution::Hd720);
@@ -698,6 +700,7 @@ fn the_file_backend_keeps_only_the_install_choices_at_sign_out() {
     assert_eq!(fresh.language, Preference::Be, "language is kept");
     assert_eq!(fresh.ui_resolution(), UiResolution::Hd720, "and so is the Interface resolution");
     assert_eq!(fresh.animation_speed(), super::AnimationSpeed::Faster, "and the Animation speed");
+    assert_eq!(fresh.prefs.relay_address, "http://192.168.1.20:8787", "and the relay's address (it names the network)");
     // A session minted after sign-out is a FRESH one, not `Session::default()`: it writes the
     // explicit fresh quality (`auto`) and has trailer autoplay on. Neither is a kept preference.
     let mut expected = legacy(&Session::default());
@@ -705,6 +708,7 @@ fn the_file_backend_keeps_only_the_install_choices_at_sign_out() {
     expected["language"] = json!("be");
     expected["ui_resolution"] = json!("720p");
     expected["animation_speed"] = json!("faster");
+    expected["relay_address"] = json!("http://192.168.1.20:8787");
     expected["playback_quality"] = json!("auto");
     expected["trailer_autoplay"] = json!(true);
     assert_eq!(legacy(&fresh), expected, "everything else is the fresh-install session");
@@ -835,4 +839,35 @@ fn animation_speed_is_omitted_at_default_and_round_trips_every_rung() {
         assert!(legacy_key(&parsed, "animation_speed").is_none());
     }
     assert_eq!(AnimationSpeed::LADDER.map(AnimationSpeed::factor), [1.0, 1.5, 2.0, 3.0]);
+}
+
+/// **The relay's keys in the shape this build writes them, through both stored forms.** The install
+/// address at the top level and one profile's four scalars plus its library selection inside its
+/// `profile_prefs` record; each written value reads back as written and is written back unchanged.
+/// A build from before the relay reads the same document: `relay_address` and the four top-level
+/// fallbacks land in the canonical form's `extensions` (and back out unchanged), and the record's
+/// unknown fields are skipped by its `#[serde(default)]` struct (`profile_prefs.rs`, "No
+/// `extensions`"), so nothing fails to load either way.
+#[test]
+fn the_relay_keys_round_trip_through_both_stored_forms() {
+    let picks = json!({"relay_engine":"on","relay_fallback":"standard","relay_cache":"file",
+        "relay_window_min":4,"relay_libraries":[{"machine_id":"m1","key":2},{"machine_id":"m2","key":7}]});
+    let top = json!({"relay_engine":"on","relay_fallback":"standard","relay_cache":"file","relay_window_min":20,
+        "relay_address":"http://192.168.1.20:8787"});
+    let mut prefs = top.clone();
+    prefs["profile_prefs"] = json!([{"user":"u1","account":"stamp","prefs":picks}]);
+    for session in [canonical_from(prefs.clone()), legacy_from(prefs.clone())] {
+        for key in ["relay_engine", "relay_fallback", "relay_cache", "relay_window_min", "relay_address"] {
+            assert_eq!(canonical_key(&session, key).as_ref(), top.get(key), "canonical `{key}`");
+            assert_eq!(legacy_key(&session, key).as_ref(), top.get(key), "legacy `{key}`");
+        }
+        assert_eq!(canonical_key(&session, "profile_prefs").unwrap()[0]["prefs"], picks);
+        assert_eq!(legacy_key(&session, "profile_prefs").unwrap()[0]["prefs"], picks);
+    }
+    // A session without any of them writes none of them (the default-session fixtures above pin the
+    // whole document; this names the keys).
+    for key in ["relay_engine", "relay_fallback", "relay_cache", "relay_window_min", "relay_address"] {
+        assert!(canonical_key(&Session::default(), key).is_none());
+        assert!(legacy_key(&Session::default(), key).is_none());
+    }
 }
