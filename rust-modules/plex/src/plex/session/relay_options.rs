@@ -310,4 +310,83 @@ mod tests {
         ] })).unwrap();
         assert_eq!(host.libs, vec![RelayLibrary { machine_id: "m".into(), key: 5 }]);
     }
+
+    /// Each of the four scalars: absent, garbage or out of range reads as the default and is never
+    /// written; a profile's own choice round-trips through its record and reaches no other profile
+    /// or account; garbage inside a record reads as "not chosen".
+    #[test]
+    fn each_relay_scalar_is_defaulted_and_scoped_per_profile() {
+        use crate::plex::session::{effective, own_prefs, put_own, Preferences, ProfilePrefs,
+            RelayCachePref, RelayEnginePref, RelayFallbackPref, RelayWindowPref};
+        for json in ["{}", r#"{"relay_engine":"future","relay_fallback":3,"relay_cache":null,"relay_window_min":21}"#,
+            r#"{"relay_engine":null,"relay_fallback":"x","relay_cache":"disk","relay_window_min":"10"}"#,
+            r#"{"relay_window_min":1}"#, r#"{"relay_window_min":2.5}"#] {
+            let prefs: Preferences = serde_json::from_str(json).unwrap();
+            assert_eq!((prefs.relay_engine, prefs.relay_fallback, prefs.relay_cache, prefs.relay_window_min),
+                (RelayEngine::Off, RelayFallback::Next, RelayCache::Window, RelayWindow::DEFAULT), "{json}");
+            let encoded = serde_json::to_value(&prefs).unwrap();
+            for key in ["relay_engine", "relay_fallback", "relay_cache", "relay_window_min", "relay_address"] {
+                assert!(encoded.get(key).is_none(), "{key}: the default is never written ({json})");
+            }
+        }
+        let chosen: Preferences = serde_json::from_str(
+            r#"{"relay_engine":"on","relay_fallback":"standard","relay_cache":"file","relay_window_min":17}"#).unwrap();
+        assert_eq!((chosen.relay_engine, chosen.relay_fallback, chosen.relay_cache, chosen.relay_window_min.minutes()),
+            (RelayEngine::On, RelayFallback::Standard, RelayCache::File, 17));
+        let back: Preferences = serde_json::from_value(serde_json::to_value(&chosen).unwrap()).unwrap();
+        assert_eq!(back.relay_window_min.minutes(), 17);
+        assert_eq!(back.relay_cache, RelayCache::File);
+
+        let prefs = Preferences::default();
+        let mut records = Vec::new();
+        let w17 = RelayWindow::of_minutes(17).unwrap();
+        assert!(put_own::<RelayEnginePref>(&mut records, "alice", "account", RelayEngine::On));
+        assert!(put_own::<RelayFallbackPref>(&mut records, "alice", "account", RelayFallback::Standard));
+        assert!(put_own::<RelayCachePref>(&mut records, "alice", "account", RelayCache::File));
+        assert!(put_own::<RelayWindowPref>(&mut records, "alice", "account", w17));
+        let own = own_prefs(&records, "alice", "account");
+        assert_eq!(effective::<RelayEnginePref>(&prefs, own), RelayEngine::On);
+        assert_eq!(effective::<RelayFallbackPref>(&prefs, own), RelayFallback::Standard);
+        assert_eq!(effective::<RelayCachePref>(&prefs, own), RelayCache::File);
+        assert_eq!(effective::<RelayWindowPref>(&prefs, own), w17);
+        for (user, account) in [("bob", "account"), ("alice", "other")] {
+            let other = own_prefs(&records, user, account);
+            assert_eq!(effective::<RelayEnginePref>(&prefs, other), RelayEngine::Off, "another profile is never opted in");
+            assert_eq!(effective::<RelayWindowPref>(&prefs, other), RelayWindow::DEFAULT);
+        }
+        let encoded = serde_json::to_string(&records[0].prefs).unwrap();
+        assert_eq!(serde_json::from_str::<ProfilePrefs>(&encoded).unwrap(), records[0].prefs);
+
+        // Garbage inside a profile's record is "not chosen", never a failed record.
+        let garbled: ProfilePrefs = serde_json::from_str(
+            r#"{"relay_engine":"maybe","relay_fallback":7,"relay_cache":[],"relay_window_min":99,"relay_libraries":"all"}"#).unwrap();
+        assert_eq!(garbled, ProfilePrefs::default());
+        assert_eq!(serde_json::to_string(&garbled).unwrap(), serde_json::to_string(&ProfilePrefs::default()).unwrap());
+    }
+
+    /// The library selection's writer: refused without an account stamp, a no-op when unchanged,
+    /// normalized on the way in, cleared by an empty selection, and never seen by another profile.
+    #[test]
+    fn a_profiles_relay_libraries_round_trip_through_its_record() {
+        use crate::plex::session::{own_prefs, ProfilePrefs};
+        use crate::plex::session::prefs::put_own_relay_libraries;
+        let lib = |m: &str, k| RelayLibrary { machine_id: m.into(), key: k };
+        let mut records = Vec::new();
+        assert!(!put_own_relay_libraries(&mut records, "alice", "", vec![lib("m1", 1)]), "no stamp, no write");
+        assert!(!put_own_relay_libraries(&mut records, "alice", "account", Vec::new()), "nothing to clear");
+        assert!(put_own_relay_libraries(&mut records, "alice", "account", vec![lib("m1", 1), lib("m1", 1), lib("", 4), lib("m2", 3)]));
+        assert_eq!(own_prefs(&records, "alice", "account").unwrap().relay_libraries, vec![lib("m1", 1), lib("m2", 3)]);
+        assert!(!put_own_relay_libraries(&mut records, "alice", "account", vec![lib("m1", 1), lib("m2", 3)]), "unchanged is a no-op");
+        assert!(own_prefs(&records, "bob", "account").is_none_or(|p| p.relay_libraries.is_empty()));
+        assert!(own_prefs(&records, "alice", "other").is_none_or(|p| p.relay_libraries.is_empty()));
+        let encoded = serde_json::to_value(&records[0].prefs).unwrap();
+        assert_eq!(encoded["relay_libraries"], json!([{"machine_id": "m1", "key": 1}, {"machine_id": "m2", "key": 3}]));
+        assert_eq!(serde_json::from_value::<ProfilePrefs>(encoded).unwrap(), records[0].prefs);
+        assert!(put_own_relay_libraries(&mut records, "alice", "account", Vec::new()), "empty clears");
+        let cleared = own_prefs(&records, "alice", "account").map_or(Vec::new(), |p| p.relay_libraries.clone());
+        assert!(cleared.is_empty());
+        if let Some(p) = own_prefs(&records, "alice", "account") {
+            assert!(serde_json::to_value(p).unwrap().get("relay_libraries").is_none(), "an empty selection is not written");
+        }
+    }
 }

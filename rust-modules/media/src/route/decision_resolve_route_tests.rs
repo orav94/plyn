@@ -4048,3 +4048,26 @@ fn cancelled_abr_candidate_preserves_active_route_but_queue_failures_stay_termin
         }
     }
 }
+
+/// **The resolve's relay value is captured with the rest of the settings.** With the switch off it
+/// says Off and carries nothing; with it on it carries each relay setting as the live cells hold it
+/// (here: the defaults, no address stored, nobody seated so no libraries).
+#[test]
+fn the_resolve_snapshots_the_relay_settings_and_off_carries_nothing() {
+    use plx_plex::plex::session::{RelayCache, RelayEngine, RelayFallback, RelayWindow};
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let sid = plx_plex::plex::ServerId::from_raw(1);
+    let snap = |ps: &PlaybackSession| {
+        ResolveEnv::snapshot(ps, plx_data::stores::metadata::MetadataStore::default().view(), sid, "rk").relay
+    };
+    crate::route::restore_relay_engine(RelayEngine::Off);
+    let off = snap(&ps);
+    assert!(!off.is_on() && off.on().is_none());
+    crate::route::restore_relay_engine(RelayEngine::On);
+    let on = snap(&ps);
+    crate::route::restore_relay_engine(RelayEngine::Off);
+    let on = on.on().expect("the switch is on");
+    assert_eq!((on.fallback, on.cache, on.window), (RelayFallback::Next, RelayCache::Window, RelayWindow::DEFAULT));
+    assert!(on.address.is_none() && on.libraries.is_empty());
+}

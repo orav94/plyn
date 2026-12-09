@@ -4100,6 +4100,26 @@ mod cache_timing_tests {
         assert!(peek().auto_sign_in());
     }
 
+    /// **The relay address's one writer**: a typed address is stored normalized, empty clears it,
+    /// and anything the parser refuses is refused unwritten (the stored address stays).
+    #[test]
+    fn the_relay_address_is_stored_normalized_cleared_by_empty_and_never_garbage() {
+        let _serial = plx_base::testlock::serial();
+        let _session = test_support::TempSession::new("relay-address");
+        assert_eq!(load().prefs.relay_address, "");
+        assert!(set_relay_address(" 192.168.1.20 "));
+        assert_eq!(load().prefs.relay_address, "http://192.168.1.20:8787", "the port is spelled out");
+        assert!(set_relay_address("HTTP://192.168.1.20:8787/"), "the same address again is no change");
+        for refused in ["https://192.168.1.20", "8.8.8.8", "relay.local", "http://u@192.168.1.20", "192.168.1.20/x"] {
+            assert!(!set_relay_address(refused), "{refused}");
+            assert_eq!(load().prefs.relay_address, "http://192.168.1.20:8787", "{refused} wrote nothing");
+        }
+        assert!(set_relay_address("10.0.0.5:9000"));
+        assert_eq!(load().prefs.relay_address, "http://10.0.0.5:9000");
+        assert!(set_relay_address("   "));
+        assert_eq!(load().prefs.relay_address, "", "empty clears");
+    }
+
     #[test]
     fn a_queued_refresh_cannot_overwrite_a_newer_write() {
         let _serial = plx_base::testlock::serial();
