@@ -50,6 +50,9 @@ enum Shape {
     /// [`Shape::Direct`] that the Auto watchdog watches, under an applied Auto contract: a cold Auto
     /// Original which is a direct play.
     DirectAutoOriginal,
+    /// A relayed play (`Plan::relay` names the relay's session): the relay's stream URL, no transcode
+    /// session, the relay's own Feed offer staged.
+    Relayed,
 }
 
 pub(crate) struct FlightRig {
@@ -120,6 +123,21 @@ impl FlightRig {
     /// ([`Shape::DirectAutoOriginal`]). The drop restores Original.
     pub(crate) fn start_direct_auto_original(ps: &mut PlaybackSession, delay: std::time::Duration) -> FlightRig {
         Self::start_shaped(ps, delay, Shape::DirectAutoOriginal)
+    }
+
+    /// A relayed play of the Part on the loopback server ([`Shape::Relayed`]) whose failure follows
+    /// `fallback`, with the play request a retry repeats: what the pump's handoff to the next player
+    /// is driven from.
+    pub(crate) fn start_relayed(ps: &mut PlaybackSession, delay: std::time::Duration,
+        fallback: plx_plex::plex::session::RelayFallback) -> FlightRig {
+        let rig = Self::start_shaped(ps, delay, Shape::Relayed);
+        ps.relay_request.capture(Some(fallback));
+        ps.request = Some(PlaybackRequest {
+            sid: rig.sid, rk: "960001".into(), part: "/library/parts/960001/1/file.mkv".into(),
+            vcodec: "hevc".into(), acodec: "ac3".into(), title: "Film".into(), ctx: String::new(),
+            preview: false, live: None, version: None, show_rk: String::new(), adopted_play_queue: None,
+        });
+        rig
     }
 
     fn start_shaped(ps: &mut PlaybackSession, delay: std::time::Duration, shape: Shape) -> FlightRig {
@@ -222,6 +240,7 @@ fn install_plan(ps: &mut PlaybackSession, shape: Shape, port: i32, sid: plx_plex
                 enhanced_remux_contract(plx_plex::plex::AudioEnhancements::NONE, false),
             )
         }
+        Shape::Relayed => (format!("http://127.0.0.1:{port}/v1/stream/rig-relay"), Default::default()),
         Shape::Direct | Shape::DirectAutoOriginal => {
             if matches!(shape, Shape::DirectAutoOriginal) {
                 restore_quality(Quality::Auto);
@@ -251,7 +270,7 @@ fn install_plan(ps: &mut PlaybackSession, shape: Shape, port: i32, sid: plx_plex
         Plan {
             sid,
             url,
-            tsession: if matches!(shape, Shape::Direct | Shape::DirectAutoOriginal) { String::new() } else { "rig-1".to_owned() },
+            tsession: if matches!(shape, Shape::Direct | Shape::DirectAutoOriginal | Shape::Relayed) { String::new() } else { "rig-1".to_owned() },
             sess: "rig-logical".into(),
             part_id: 960001,
             vcodec: "hevc".into(),
@@ -265,6 +284,9 @@ fn install_plan(ps: &mut PlaybackSession, shape: Shape, port: i32, sid: plx_plex
                 EnhancementOutcome::Off
             },
             transport_kbps: 28_000,
+            relay: matches!(shape, Shape::Relayed).then(|| super::super::RelayOutcome::Relayed(super::super::RelayedPlay {
+                session: "rig-relay".into(), preset: "a".into(), width: 3840, height: 2160,
+            })),
             ..Default::default()
         },
         "960001",

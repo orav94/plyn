@@ -2382,6 +2382,17 @@ mod flight_tests {
             Rig::on(ps, flight)
         }
 
+        /// A relayed play of the Part (`FlightRig::start_relayed`) whose failure follows `fallback`,
+        /// its Engine bound to the attempt the session's view names, as the start that installed it
+        /// binds it.
+        pub(super) fn relayed(fallback: plx_plex::plex::session::RelayFallback) -> Rig {
+            let mut ps = crate::route::PlaybackSession::IDLE;
+            let flight = FlightRig::start_relayed(&mut ps, Duration::from_millis(0), fallback);
+            let mut rig = Rig::on(ps, flight);
+            rig.pa.bind_feed_attempt(crate::route::RouteStartAttempt::fixture(), 0);
+            rig
+        }
+
         /// [`Rig::direct`] a cold Auto Original: the watched source that never opened.
         fn direct_auto_original(delay_ms: u64) -> Rig {
             let mut ps = crate::route::PlaybackSession::IDLE;
@@ -6841,6 +6852,10 @@ mod held_prime_play_tests;
 #[cfg(test)]
 #[path = "progressive_rebuffer_pump_tests.rs"]
 mod progressive_rebuffer_pump_tests;
+
+#[cfg(test)]
+#[path = "relay_handoff_pump_tests.rs"]
+mod relay_handoff_pump_tests;
 
 /// **A film whose audio outlasts its video ends on the host sink too (#865).** The pipeline stops
 /// its clock at the last video frame, so the playhead never comes within [`EOS_TAIL_NS`](crate::player::readout::EOS_TAIL_NS) of the

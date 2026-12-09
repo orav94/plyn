@@ -197,6 +197,14 @@ fn admitted_relayed_play(fallback: RelayFallback) -> (PlaybackSession, RouteStar
     (ps, attempt, g)
 }
 
+/// The retry's resolve worker (it finds no server) is joined and its play withdrawn, so the next
+/// test starts with no play pending.
+fn finish_the_retry(ps: &mut PlaybackSession) {
+    assert!(wait_resolve_workers_for_test(std::time::Duration::from_secs(15)));
+    cancel_play(ps);
+    reset_player_control_for_test(idle_session_for_test());
+}
+
 /// **A relayed play that fails mid-play goes on to the next player where it was** (the brief's
 /// item 1): the retry re-resolves the same request as its recovery at the playhead the pump knew,
 /// with the viewer's pause goal, subtitle pick and speed kept; the relay is spent for that resolve
@@ -217,8 +225,7 @@ fn a_relayed_play_failing_mid_play_retries_at_the_playhead_with_the_viewers_stat
     assert!(policy.relay_spent(), "the retry's resolve does not ask the relay (env.relay_refused)");
     assert!(policy.may_qualify(BackendKind::Uri, OfferId::URI_ORIGINAL), "Experimental is next");
     assert_eq!(take_relay_notice(&mut ps), Some(RelayNotice::Failed));
-    assert!(wait_resolve_workers_for_test(std::time::Duration::from_secs(15)));
-    reset_player_control_for_test(idle_session_for_test());
+    finish_the_retry(&mut ps);
 }
 
 /// The same failure with the "Standard" fallback, before the first picture: the retry resumes at
@@ -237,8 +244,7 @@ fn a_relayed_start_failing_under_standard_retries_without_experimental() {
     assert!(!policy.has_remaining_backend(BackendKind::Uri), "no Experimental under Standard");
     assert!(policy.may_qualify(BackendKind::Feed, OfferId::FEED_ORIGINAL), "Standard plays");
     assert_eq!(take_relay_notice(&mut ps), Some(RelayNotice::Failed));
-    assert!(wait_resolve_workers_for_test(std::time::Duration::from_secs(15)));
-    reset_player_control_for_test(idle_session_for_test());
+    finish_the_retry(&mut ps);
 }
 
 /// A failure the retry cannot carry (an unknown runtime playhead) retries nothing and spends
@@ -251,4 +257,40 @@ fn a_relayed_failure_at_an_unknown_playhead_retries_nothing() {
         UriFailurePhase::Runtime, None, false));
     assert!(!ps.backend_policy.as_ref().expect("catalog").relay_spent());
     assert_eq!(take_relay_notice(&mut ps), None);
+}
+
+/// The readout of a play that has shown `frames` and reads `state`.
+fn observe(ps: &mut PlaybackSession, frames: u64, state: crate::player::PlaybackState) {
+    use crate::player::readout::ReadoutEvent;
+    ps.step_readout(ReadoutEvent::FactsIngested(plx_playback_contract::feed::FeedRaw {
+        frames: frames as _, ..Default::default()
+    }));
+    ps.step_readout(ReadoutEvent::StateDerived(state));
+}
+
+/// **A relayed play held Buffering after its picture is starved after the bound**
+/// ([`super::super::relay_fallback::RELAY_STARVED_MS`]), once per hold; a hold before the first
+/// picture (the open's own bounds answer it), a play that is not relayed and a relayed play that
+/// plays are never starved.
+#[test]
+fn a_relayed_play_held_buffering_after_its_picture_is_starved_after_the_bound() {
+    use super::super::relay_fallback::RELAY_STARVED_MS;
+    use crate::player::PlaybackState::{Buffering, Playing};
+    let (mut ps, _attempt, _g) = admitted_relayed_play(RelayFallback::Next);
+    // The Engine started: the queued start is spent.
+    ps.step_readout(crate::player::readout::ReadoutEvent::ReleaseQueue { queued: false });
+    observe(&mut ps, 0, Buffering);
+    assert_eq!(crate::player::state(&ps), Buffering, "premise: the readout reads Buffering");
+    assert!(!relay_starved(&mut ps, 1_000));
+    assert!(!relay_starved(&mut ps, 1_000 + RELAY_STARVED_MS), "no picture yet: not the relay's starvation");
+    observe(&mut ps, 10, Playing);
+    assert!(!relay_starved(&mut ps, 20_000));
+    observe(&mut ps, 10, Buffering);
+    assert!(!relay_starved(&mut ps, 30_000));
+    assert!(!relay_starved(&mut ps, 30_000 + RELAY_STARVED_MS - 1));
+    assert!(relay_starved(&mut ps, 30_000 + RELAY_STARVED_MS), "held past the bound");
+    assert!(!relay_starved(&mut ps, 30_001 + RELAY_STARVED_MS), "once per hold");
+    set_relayed_for_test(&mut ps, None);
+    assert!(!relay_starved(&mut ps, 60_000));
+    assert!(!relay_starved(&mut ps, 60_000 + RELAY_STARVED_MS), "a play that is not relayed");
 }
