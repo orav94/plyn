@@ -332,7 +332,8 @@ impl PlayerOverlayScreen {
             // Quality section so there is no rung to land on, and so is a Speed entry when the
             // playback takes one speed only: `MoreMenuState::new_on` falls back to the root.
             OverlayKind::More { page } => {
-                Panel::More(plx_appkit::more_menu::MoreMenuState::new_folded_with_quality(ps, page, folded, inputs.preference::<plx_plex::plex::session::QualityPref>(), anchor))
+                Panel::More(plx_appkit::more_menu::MoreMenuState::new_folded_with_quality(ps, page, folded, inputs.preference::<plx_plex::plex::session::QualityPref>(),
+                    inputs.preference::<plx_plex::plex::session::RelayPresetPref>(), anchor))
             }
             OverlayKind::Timing => {
                 let (lo, hi) = plx_media::player::subtitle_offset_range_ms(ps);
@@ -882,7 +883,11 @@ impl<H: crate::registry::PlayerLike + crate::registry::MetadataLike> Machine<H> 
                         }
                         p.update(dt, cx.measure, ps, H::metadata(cx))
                     }
-                    Panel::More(p) => p.update_with_quality(dt, cx.measure, ps, H::screen_inputs(cx).preference::<plx_plex::plex::session::QualityPref>()),
+                    Panel::More(p) => {
+                        let inputs = H::screen_inputs(cx);
+                        p.update_with_quality(dt, cx.measure, ps, inputs.preference::<plx_plex::plex::session::QualityPref>(),
+                            inputs.preference::<plx_plex::plex::session::RelayPresetPref>())
+                    }
                     Panel::Timing(p) => p.update(dt),
                 }
                 // The transport must not auto-hide out from under a panel a viewer is reading —
@@ -1002,7 +1007,7 @@ impl<H: crate::registry::PlayerLike + crate::registry::MetadataLike> Focusable<H
                 let subject = match p.action_at(key) {
                     Some(Action::Hud(command)) => command.plays_rk(ps),
                     // the Relay switch re-resolves the title on screen, as a rung does
-                    Some(Action::SetQuality(_) | Action::ToggleRelay) => super::quality_pick_subject(ps),
+                    Some(Action::SetQuality(_) | Action::ToggleRelay | Action::SetRelayPreset(_)) => super::quality_pick_subject(ps),
                     // exhaustive, so a new action cannot reach here without deciding whether it acts on a title
                     Some(Action::None | Action::ToggleStats | Action::SetSpeed(_) | Action::SendDiagnostics) | None => None,
                 };
