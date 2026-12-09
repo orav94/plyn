@@ -153,6 +153,12 @@ fn with_source<R>(port: u16, f: impl FnOnce(*mut c_void) -> R) -> R {
 
 /// [`with_source`] for a body of `size` bytes (-1: no length, as a transcode).
 fn with_sized_source<R>(port: u16, size: i64, f: impl FnOnce(*mut c_void) -> R) -> R {
+    with_budgeted_source(port, size, HealBudget::default(), f)
+}
+
+/// [`with_sized_source`] with the reopen budget a source of that kind gets
+/// (`plx_play_feed::SourceBudget`).
+fn with_budgeted_source<R>(port: u16, size: i64, heal: HealBudget, f: impl FnOnce(*mut c_void) -> R) -> R {
     let mut hs = plx_net::stream::http_stream_boxed();
     let mut aq = plx_play_feed::aq::aq_new(1 << 20);
     let mut state = AvioState {
@@ -179,7 +185,7 @@ fn with_sized_source<R>(port: u16, size: i64, f: impl FnOnce(*mut c_void) -> R) 
         bounce_pos: 0,
         parked_at_end: false,
         body_silence: super::test_support::fixture_body_silence(),
-        heal: HealBudget::default(),
+        heal,
     };
     let op = &mut state as *mut AvioState as *mut c_void;
     assert_eq!(seek_cb(op, 0, SEEK_SET), 0, "the first open");
@@ -239,6 +245,32 @@ fn a_cut_no_reopen_crosses_is_a_transport_failure_not_the_end_of_the_file() {
         assert_eq!(read_cb(op, buf.as_mut_ptr(), buf.len() as c_int), AVERROR_IO);
         assert_eq!(srv.heads().len(), reopened, "{:?}", srv.heads());
     });
+}
+
+/// **A relayed source gives a cut up after one reopen** (CONTRACT, "First byte"), where every
+/// other source tries three: against a server whose every reopen brings nothing back, the relayed
+/// budget fails the read after a single reopen, so the play reaches the next player in seconds.
+/// The budgets themselves: 8 s of silence for the relay, 15 s for every other source.
+#[test]
+fn a_relayed_source_gives_a_cut_up_after_one_reopen() {
+    use plx_play_feed::SourceBudget;
+    assert_eq!((SourceBudget::RELAYED.silence.as_secs(), SourceBudget::RELAYED.heal_attempts), (8, 1));
+    assert_eq!((SourceBudget::ORDINARY.silence.as_secs(), SourceBudget::ORDINARY.heal_attempts), (15, BODY_HEAL_ATTEMPTS));
+    assert_eq!(SourceBudget::for_source(false), SourceBudget::ORDINARY, "only a relayed source is changed");
+    let _serial = plx_base::testlock::serial();
+    let reopens = |budget: SourceBudget| {
+        let srv = ShortBody::start(SHORT_HEAD, false, true);
+        with_budgeted_source(srv.port, BODY.len() as i64, HealBudget::limited(budget.heal_attempts), |op| {
+            let (got, end) = read_to_end(op);
+            assert_eq!(got, b"ABCD");
+            assert_eq!(end, AVERROR_IO, "the cut is a transport failure");
+        });
+        srv.heads().len() - 1
+    };
+    let relayed = reopens(SourceBudget::for_source(true));
+    let ordinary = reopens(SourceBudget::ORDINARY);
+    assert_eq!(relayed, 1, "one reopen, then the handoff");
+    assert!(ordinary > relayed && ordinary <= BODY_HEAL_ATTEMPTS as usize, "ordinary={ordinary}");
 }
 
 /// A progressive transcode (`start.mkv`) is read through this same AVIO with no length. It cannot
