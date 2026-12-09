@@ -642,6 +642,18 @@ something.
   machine (`recovery.rs`, owned by `PlaybackSession::recovery`, driven by `pump.rs`'s
   `drive_open_recovery`) records a refusal that names natively fed audio and picks its rung in the SAME
   step (`ConfirmRefusal` then the ladder's effect; there is no confirmation state to wait in).
+  **A relayed play is ruled on before the ladder** (`OpenFacts::relayed`, `route::is_relayed`): its
+  bytes are the PC shader relay's, so no rung that asks the server to convert the original applies.
+  Any refusal of it, before or after its first picture (a Load refusal, a timeout, a stall, a source
+  failure, and a relayed play held Buffering past `route::relay_fallback::RELAY_STARVED_MS`), is
+  `RecoveryEffect::NextPlayer`: nothing spent, state `Opening`, the codec-probe retry skipped. The pump
+  releases the Engine (`stop_for_replacement`) and leaves the adapter's released-attempt notice, the
+  slot a failed Experimental play uses (`PlayerAdapter::hand_off_released_relay`), and the app's drain
+  continues the same request through `route::retry_failed_uri_after_release`'s relay branch: the
+  relay spent for the request (`BackendPolicy::relay_failed`; Experimental too under the "Standard"
+  fallback), at the playhead (else the request's resume), with the viewer's pause, tracks and speed,
+  and one notice a request (`route::take_relay_notice`, raised as the TV toast). Its reader gives a
+  silent source up sooner (`plx_play_feed::SourceBudget::RELAYED`: 8 s, one reopen).
   **The ladder** (the order of `OpenRecovery::decide`): (1) a pending Original trial's
   rollback, which narrows the attempt first by the facet the refusal named, because its rebase, the next
   retry and a quality change must plan from the narrowed value; (2) under Forced Direct Play, the
