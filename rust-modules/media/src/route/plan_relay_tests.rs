@@ -271,6 +271,76 @@ fn a_play_already_refused_is_not_offered_again() {
     assert!(opener.asked.lock().unwrap().is_empty());
 }
 
+/// The Experimental engine's qualifier, counting the offers it is made; it certifies nothing, so the
+/// resolve goes on to today's plan.
+struct CountingQualifier(Arc<Mutex<usize>>);
+
+impl crate::route::uri_preflight::OriginalQualifier for CountingQualifier {
+    fn qualify(&self, _: &plx_base::task::OffFrame,
+        _: crate::route::uri_preflight::OriginalRequest) -> crate::route::uri_preflight::Verdict {
+        *self.0.lock().unwrap() += 1;
+        crate::route::uri_preflight::Verdict::Unknown(crate::route::uri_preflight::UriDecline::NotCertified)
+    }
+}
+
+/// The order is Relay, Experimental, Standard, through the whole resolve: a title that does not
+/// qualify and one the relay declines by design still get the Experimental offer under either
+/// fallback; an unavailable relay gets it under `next` and not under `standard`; an accepted open
+/// makes none.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn the_experimental_offer_follows_the_relays_outcome() {
+    let capabilities = plx_playback_contract::Capabilities { progressive_uri: true, hls_uri: false,
+        packet_feed: false, pause: true, seek: true, audio_track: true, subtitle_track: true,
+        audio_off: true, subtitle_off: true };
+    let cases = [
+        ("not qualifying", SECTION + 1, accepted(), RelayFallback::Next, 1),
+        ("not qualifying", SECTION + 1, accepted(), RelayFallback::Standard, 1),
+        ("declined by design", SECTION, RelayAnswer::Refused(RelayReason::Hdr), RelayFallback::Next, 1),
+        ("declined by design", SECTION, RelayAnswer::Refused(RelayReason::Hdr), RelayFallback::Standard, 1),
+        ("unavailable", SECTION, RelayAnswer::Refused(RelayReason::Busy), RelayFallback::Next, 1),
+        ("unavailable", SECTION, RelayAnswer::Refused(RelayReason::Unreachable), RelayFallback::Standard, 0),
+        ("accepted", SECTION, accepted(), RelayFallback::Next, 0),
+    ];
+    for (what, section, answer, fallback, offers) in cases {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let asked = Arc::new(Mutex::new(0));
+        ps.install_uri_preflight_port(crate::route::uri_preflight::ResolvePort::new(
+            crate::route::uri_preflight::ProductEvidence {
+                display: plx_playback_contract::uri::DisplayEvidence::ready("test"),
+                callable: capabilities, certified: capabilities },
+            Arc::new(CountingQualifier(asked.clone()))));
+        let (port, _) = relay(answer);
+        // The Experimental engine is offered only a title with a duration.
+        let item = |sid| plx_data::metadata::PlayingItem { duration_ms: Some(1_430_000), ..hd_item(sid) };
+        let r = resolve(&mut ps, item, |env| {
+            env.uri_offers.original = true;
+            env.relay = relay_on(fallback, section);
+            env.relay_port = Some(port);
+        });
+        assert_eq!(*asked.lock().unwrap(), offers, "{what} under {fallback:?}: {:?}", r.plan.uri_decline);
+    }
+}
+
+/// Under Quality "Auto" a relayed play is not the Auto supervisor's: it is held as an Original is
+/// under Quality "Original" (`is_progressive_original`), never handed to HLS.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn auto_leaves_a_relayed_play_to_the_original_hold() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let (port, _) = relay(accepted());
+    let r = resolve(&mut ps, hd_item, |env| {
+        env.quality = Quality::Auto;
+        env.relay = relay_on(RelayFallback::Next, SECTION);
+        env.relay_port = Some(port);
+    });
+    assert_eq!(r.plan.url, STREAM);
+    assert!(!r.plan.auto_original_watched, "the Auto supervisor does not watch a relayed play");
+    assert!(r.plan.auto_original.is_none());
+}
+
 mod gates {
     use crate::route::plan::relay::{decide_relay, relay_gate, RelayFacts};
     use super::*;
