@@ -1088,6 +1088,8 @@ fn every_page_the_surface_mounts_conforms_and_answers_a_namespace_of_its_own() {
         SettingsPage::Diagnostics,
         SettingsPage::PlayerHud,
         SettingsPage::HudGallery,
+        SettingsPage::Relay,
+        SettingsPage::RelayLibraries,
     ];
     let mut seen: Vec<&'static str> = Vec::new();
     for page in pages {

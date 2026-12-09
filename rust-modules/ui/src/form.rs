@@ -79,6 +79,25 @@ pub enum RowKind<Dest> {
     Button,
 }
 
+/// **A stepped value's range** ([`FormSection::stepped`]): the current value, its bounds and the
+/// step LEFT and RIGHT move it by. The unit is the page's: it formats the read-out it hands the row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Steps {
+    pub value: i32,
+    pub min: i32,
+    pub max: i32,
+    pub step: i32,
+}
+
+impl Steps {
+    /// The value one step in `dir`'s direction (negative is down), held inside the bounds; `None`
+    /// when that is the value it already has (at a limit, or a zero step).
+    pub fn next(self, dir: i32) -> Option<i32> {
+        let to = self.value.saturating_add(dir.signum().saturating_mul(self.step)).clamp(self.min, self.max);
+        (to != self.value).then_some(to)
+    }
+}
+
 /// What [`FormTable::activate`] asks the caller to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Activation<A, Dest> {
@@ -103,6 +122,8 @@ pub struct Binding<Id, A, Dest> {
     pub action: A,
     /// Set by [`FormSection::disabled`]: [`FormTable::activate`] answers `None`.
     pub disabled: bool,
+    /// Set by [`FormSection::stepped`]: LEFT and RIGHT change the row's value ([`FormTable::step`]).
+    pub steps: Option<Steps>,
 }
 
 enum Slot<Id, A, Dest> {
@@ -175,6 +196,7 @@ impl<Id, A, Dest> FormSection<Id, A, Dest> {
                 kind,
                 action,
                 disabled: false,
+                steps: None,
             },
             row,
             a11y,
@@ -251,6 +273,19 @@ impl<Id: FormId, A, Dest> FormSection<Id, A, Dest> {
     pub fn choice(self, id: Id, action: A, row: Row, is_current: impl Fn(&Id) -> bool) -> Self {
         let row = row.checked(is_current(&id));
         self.item(id, RowKind::Choice, action, row)
+    }
+    /// **A stepped value**: a row whose value LEFT and RIGHT change by `steps.step` inside
+    /// `steps.min..=steps.max`, the shared control for a bounded number (a length in minutes). The
+    /// row shows `readout` (the page formats the value with its unit) and the left-right mark
+    /// ([`Row::stepper`]); a page asks [`FormTable::step`] what a LEFT or RIGHT on it changes the value
+    /// to and writes that. OK does nothing on it ([`FormTable::activate`] answers `None`). Declare it
+    /// [`Self::disabled`] when the value does not apply now: then LEFT and RIGHT do not change it either.
+    pub fn stepped(self, id: Id, action: A, row: Row, steps: Steps, readout: impl Into<String>) -> Self {
+        let mut out = self.item(id, RowKind::Button, action, row.stepper(readout));
+        if let Some(Slot::Item(b, ..)) = out.slots.last_mut() {
+            b.steps = Some(steps);
+        }
+        out
     }
     /// [`Self::item`] when `cond` holds, else nothing.
     pub fn item_if(mut self, cond: bool, id: Id, kind: RowKind<Dest>, action: A, row: Row) -> Self {
@@ -364,7 +399,7 @@ impl<Id, A, Dest> Form<Id, A, Dest> {
                             Slot::Item(b, row_, name) => match id(&b.id) {
                                 Some(id2) => {
                                     let Rebind { key, kind, action } = row(&b.id, &id2, b.kind, b.action);
-                                    Slot::Item(Binding { id: id2, key, kind, action, disabled: b.disabled }, row_, name)
+                                    Slot::Item(Binding { id: id2, key, kind, action, disabled: b.disabled, steps: b.steps }, row_, name)
                                 }
                                 None => Slot::Inert(row_),
                             },
@@ -741,10 +776,25 @@ impl<Id: PartialEq + Clone, A: Clone, Dest: Clone> FormTable<Id, A, Dest> {
         let next = self.table.next_selectable(at as i32, delta)?;
         self.key_at(usize::try_from(next).ok()?)
     }
+    /// Whether the row `key` names is a live stepped value ([`FormSection::stepped`], not disabled):
+    /// the row that takes LEFT and RIGHT for itself instead of handing them to focus travel.
+    pub fn steps_at(&self, key: RowKey) -> Option<Steps> {
+        let b = self.binding_at(self.index_of_key(key)?).filter(|b| !b.disabled)?;
+        b.steps
+    }
+    /// What one LEFT (`dir < 0`) or RIGHT (`dir > 0`) on the stepped row `key` names asks for: the
+    /// row's action and its new value. `None` when the row is not a live stepped value, or the value
+    /// is already at the limit that way.
+    pub fn step(&self, key: RowKey, dir: i32) -> Option<(A, i32)> {
+        let to = self.steps_at(key)?.next(dir)?;
+        let b = self.binding_at(self.index_of_key(key)?)?;
+        Some((b.action.clone(), to))
+    }
     /// What activating the row at `index` asks for: `Push(dest)` for a Nav item, else the action.
-    /// `None` for an inert slot, an index off the end, or a [`FormSection::disabled`] item.
+    /// `None` for an inert slot, an index off the end, a [`FormSection::disabled`] item, or a
+    /// [`FormSection::stepped`] one (LEFT and RIGHT change it, through [`Self::step`]).
     pub fn activate(&self, index: usize) -> Option<Activation<A, Dest>> {
-        let b = self.binding_at(index).filter(|b| !b.disabled)?;
+        let b = self.binding_at(index).filter(|b| !b.disabled && b.steps.is_none())?;
         Some(match &b.kind {
             RowKind::Nav(d) => Activation::Push(d.clone()),
             _ => Activation::Action(b.action.clone()),

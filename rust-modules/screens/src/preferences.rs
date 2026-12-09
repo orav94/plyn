@@ -19,7 +19,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::sync::mpsc::{self, Receiver};
 use plx_appkit::skip_policy::MarkerPrefsView;
-use plx_plex::plex::session::{SubtitleBackground, SubtitleBackgroundPref, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UiResolution, AnimationSpeed, UriEngine, DetailAutoplay, HideSpoilers, HideSpoilersPref, QualityPref, DirectPlayModePref, SubtitleSizePref, SubtitlePositionPref, SubtitleTonePref, HdrOverlayBrightnessPref, NextEpisodeModePref, DeckPressPref, SkipIntervalPref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, DolbyVisionModePref, DetailAutoplayPref};
+use plx_plex::plex::session::{SubtitleBackground, SubtitleBackgroundPref, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UiResolution, AnimationSpeed, UriEngine, RelayEngine, RelayCache, RelayFallback, RelayEnginePref, RelayCachePref, RelayFallbackPref, DetailAutoplay, HideSpoilers, HideSpoilersPref, QualityPref, DirectPlayModePref, SubtitleSizePref, SubtitlePositionPref, SubtitleTonePref, HdrOverlayBrightnessPref, NextEpisodeModePref, DeckPressPref, SkipIntervalPref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, DolbyVisionModePref, DetailAutoplayPref};
 use plx_plex::plex::account::{AudioPreferences, PreferenceError, PreferenceRequest, PreferenceSnapshot, PreferenceUpdate};
 use plx_media::route::{Choice, DeckPress, DirectPlayMode, NextEpisodeMode, Quality, SkipInterval, SubtitlePosition, SubtitleSize, SubtitleTone, HdrOverlayBrightness};
 use plx_ui::form::{Form, FormId, FormSection, FormTable, RowKey, RowKind};
@@ -37,6 +37,8 @@ use super::registry::{word, AccountPreferenceReply, AppFx, PreferenceCmd, BAND};
 
 mod picker;
 pub use picker::{PickerPage, SHAPE as PICKER_SHAPE};
+mod relay;
+pub use relay::{RelayLibrariesPage, RelayPage};
 
 pub const SHAPE: &str = "PreferencesV5{kind:u8,selection:u32,busy:bool,status:str,quality:u8,direct_play:u8,values:[str],marker:{scope:u64,needs_refresh:bool,intro_grant:bool,credits_grant:bool,intro:u8,credits:u8}}";
 
@@ -54,6 +56,9 @@ impl PickerKind {
         Self::SkipInterval => plx_os::i18n::msg::settings_playback_skip_interval(),
         Self::InstantDpadSeeking => plx_os::i18n::msg::settings_playback_instant_dpad_seeking(),
         Self::UriEngine => plx_os::i18n::msg::settings_playback_uri_engine(),
+        Self::RelayEngine => plx_os::i18n::msg::settings_relay_title(),
+        Self::RelayCache => plx_os::i18n::msg::settings_relay_cache(),
+        Self::RelayFallback => plx_os::i18n::msg::settings_relay_fallback(),
         Self::DolbyVision => plx_os::i18n::msg::settings_playback_dolby_vision(),
         Self::IntroSkip => plx_os::i18n::msg::settings_playback_intro_skip(),
         Self::CreditsSkip => plx_os::i18n::msg::settings_playback_credits_skip(),
@@ -81,6 +86,9 @@ impl PickerKind {
         Self::SkipInterval => plx_os::i18n::msg::settings_playback_skip_interval_copy(),
         Self::InstantDpadSeeking => plx_os::i18n::msg::settings_playback_instant_dpad_seeking_copy(),
         Self::UriEngine => plx_os::i18n::msg::settings_playback_uri_engine_copy(),
+        Self::RelayEngine => plx_os::i18n::msg::settings_relay_engine_copy(),
+        Self::RelayCache => plx_os::i18n::msg::settings_relay_cache_copy(),
+        Self::RelayFallback => plx_os::i18n::msg::settings_relay_fallback_copy(),
         Self::DolbyVision => plx_os::i18n::msg::settings_playback_dolby_vision_copy(),
         Self::IntroSkip => plx_os::i18n::msg::settings_playback_intro_skip_copy(),
         Self::CreditsSkip => plx_os::i18n::msg::settings_playback_credits_skip_copy(),
@@ -98,6 +106,8 @@ impl PickerKind {
             Self::Quality | Self::DirectPlay | Self::HdrOverlay | Self::NextEpisode | Self::DeckPress | Self::SkipInterval | Self::InstantDpadSeeking | Self::UriEngine | Self::DolbyVision | Self::IntroSkip | Self::CreditsSkip | Self::RemoteControl => Some(Kind::Playback),
             Self::AudioLanguage | Self::SubtitleMode | Self::SubtitleLanguage | Self::ForcedSubtitles | Self::SubtitleSize | Self::SubtitlePosition | Self::SubtitleColor | Self::SubtitleTimingScope | Self::SubtitleBackground => Some(Kind::AudioSubtitles),
             Self::UiResolution | Self::AnimationSpeed | Self::DetailAutoplay | Self::HideSpoilers => None,
+            // The relay's page lists these, not a field list.
+            Self::RelayEngine | Self::RelayCache | Self::RelayFallback => None,
         }
     }
     /// Whether this field is a Plex ACCOUNT preference (saved to the account, loaded with it); every
@@ -107,6 +117,9 @@ impl PickerKind {
     }
     /// The crumb over this field's picker: the title of the page it was opened from.
     fn parent_title(self) -> &'static str {
+        if self.parent() == SettingsPage::Relay {
+            return plx_os::i18n::msg::settings_relay_title();
+        }
         self.kind().map_or(plx_os::i18n::msg::settings_title(), Kind::title)
     }
 }
@@ -121,7 +134,7 @@ impl Kind {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Value { IntroSkip(MarkerSkipMode, u64), CreditsSkip(MarkerSkipMode, u64), InstantDpadSeeking(InstantDpadSeeking), RemoteControl(RemoteControl), SubtitleTimingScope(SubtitleTimingScope), UriEngine(UriEngine), DolbyVision(DolbyVisionMode), DetailAutoplay(DetailAutoplay), HideSpoilers(HideSpoilers), Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleTone(SubtitleTone), SubtitleBackground(SubtitleBackground), HdrOverlay(HdrOverlayBrightness), NextEpisode(NextEpisodeMode), DeckPress(DeckPress), SkipInterval(SkipInterval), UiResolution(UiResolution), AnimationSpeed(AnimationSpeed), Language(String), Mode(i64), Forced(i64) }
+enum Value { IntroSkip(MarkerSkipMode, u64), CreditsSkip(MarkerSkipMode, u64), InstantDpadSeeking(InstantDpadSeeking), RemoteControl(RemoteControl), SubtitleTimingScope(SubtitleTimingScope), UriEngine(UriEngine), RelayEngine(RelayEngine), RelayCache(RelayCache), RelayFallback(RelayFallback), DolbyVision(DolbyVisionMode), DetailAutoplay(DetailAutoplay), HideSpoilers(HideSpoilers), Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleTone(SubtitleTone), SubtitleBackground(SubtitleBackground), HdrOverlay(HdrOverlayBrightness), NextEpisode(NextEpisodeMode), DeckPress(DeckPress), SkipInterval(SkipInterval), UiResolution(UiResolution), AnimationSpeed(AnimationSpeed), Language(String), Mode(i64), Forced(i64) }
 
 /// The hashed half of a transaction: what the page shows while a load or save is in flight.
 struct Io { busy: bool, status: String }
@@ -299,6 +312,9 @@ impl Txn {
             Value::RemoteControl(mode) => PreferenceCmd::Choose(Choice::RemoteControl(mode), reply),
             Value::SubtitleTimingScope(scope) => PreferenceCmd::Choose(Choice::SubtitleTimingScope(scope), reply),
             Value::UriEngine(engine) => PreferenceCmd::Choose(Choice::UriEngine(engine), reply),
+            Value::RelayEngine(engine) => PreferenceCmd::Choose(Choice::RelayEngine(engine), reply),
+            Value::RelayCache(cache) => PreferenceCmd::Choose(Choice::RelayCache(cache), reply),
+            Value::RelayFallback(fallback) => PreferenceCmd::Choose(Choice::RelayFallback(fallback), reply),
             Value::DolbyVision(mode) => PreferenceCmd::Choose(Choice::DolbyVision(mode), reply),
             Value::DetailAutoplay(mode) => PreferenceCmd::Choose(Choice::DetailAutoplay(mode), reply),
             Value::HideSpoilers(mode) => PreferenceCmd::Choose(Choice::HideSpoilers(mode), reply),
@@ -365,7 +381,7 @@ impl Txn {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RowId { Field(PickerKind), PlayerHud, Retry }
+enum RowId { Field(PickerKind), PlayerHud, Relay, Retry }
 impl FormId for RowId {
     /// Hand-assigned, per page: each field's position in ITS page's list (what its table index was
     /// before the page moved onto a form, so a recorded focus on a field row is unchanged), Retry
@@ -394,6 +410,11 @@ impl FormId for RowId {
             Self::Field(PickerKind::InstantDpadSeeking) => 10,
             Self::Field(PickerKind::DolbyVision) => 11,
             Self::Field(PickerKind::UriEngine) => 17,
+            // Listed on the relay's own page, never on a field list; the numbers keep the match total.
+            Self::Field(PickerKind::RelayEngine) => 26,
+            Self::Field(PickerKind::RelayCache) => 27,
+            Self::Field(PickerKind::RelayFallback) => 28,
+            Self::Relay => 25,
             Self::PlayerHud => 12,
             Self::Field(PickerKind::IntroSkip) => 13,
             Self::Field(PickerKind::CreditsSkip) => 14,
@@ -424,6 +445,10 @@ impl FormId for RowId {
             Self::Field(PickerKind::HideSpoilers) => "hide_spoilers",
             Self::Field(PickerKind::InstantDpadSeeking) => "instant_dpad_seeking",
             Self::Field(PickerKind::UriEngine) => "uri_engine",
+            Self::Field(PickerKind::RelayEngine) => "relay_engine",
+            Self::Field(PickerKind::RelayCache) => "relay_cache",
+            Self::Field(PickerKind::RelayFallback) => "relay_fallback",
+            Self::Relay => "relay",
             Self::Field(PickerKind::DolbyVision) => "dolby_vision",
             Self::Field(PickerKind::IntroSkip) => "intro_skip",
             Self::Field(PickerKind::CreditsSkip) => "credits_skip",
@@ -481,6 +506,8 @@ pub struct PreferencesPage {
     remote_control: RemoteControl,
     subtitle_timing_scope: SubtitleTimingScope,
     uri_engine: UriEngine,
+    /// The Relay player row's read-out the rows were last built from (not canonical state, like `look`).
+    relay: String,
     dolby_vision: DolbyVisionMode,
     /// Whose settings the list was last built for, with the profile publication it read that from
     /// (not canonical state, like `look`: the copy and the rows' dimming are not hashed either).
@@ -499,6 +526,7 @@ impl PreferencesPage {
             remote_control: inputs.preference::<RemoteControlPref>(),
             subtitle_timing_scope: inputs.preference::<SubtitleTimingScopePref>(),
             uri_engine: inputs.preference::<UriEnginePref>(),
+            relay: relay::summary(inputs),
             dolby_vision: inputs.preference::<DolbyVisionModePref>(), whose: Whose::now(inputs) };
         s.rebuild(None);
         // A page opens on its first row's sentence at once, with nothing fading.
@@ -539,6 +567,7 @@ impl PreferencesPage {
         self.remote_control = self.inputs.preference::<RemoteControlPref>();
         self.subtitle_timing_scope = self.inputs.preference::<SubtitleTimingScopePref>();
         self.uri_engine = self.inputs.preference::<UriEnginePref>();
+        self.relay = relay::summary(&self.inputs);
         self.dolby_vision = self.inputs.preference::<DolbyVisionModePref>();
         self.whose = Whose::now(&self.inputs);
         self.copy = copy_text(Subject::Page(self.state.kind), &self.state.io.status, self.state.direct_play, &self.whose.1).into_owned();
@@ -628,6 +657,9 @@ fn fields_of(inputs: &FieldListInputs<'_>) -> Vec<PickerKind> {
 ///   own: the page's sentence.
 fn row_sentence<'a>(kind: Kind, id: Option<&RowId>, page: &'a str, status: bool, direct_play: DirectPlayMode, whose: &Whose) -> Cow<'a, str> {
     use plx_os::i18n::msg;
+    if id == Some(&RowId::Relay) && !status && *whose != Whose::Nobody {
+        return Cow::Borrowed(msg::settings_relay_copy());
+    }
     let Some(RowId::Field(field)) = id else { return Cow::Borrowed(page) };
     if field.is_account() || status { return Cow::Borrowed(page); }
     if *whose == Whose::Nobody {
@@ -662,6 +694,9 @@ fn resolve_value(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::RemoteControl => Value::RemoteControl(local.preference::<RemoteControlPref>()),
         PickerKind::SubtitleTimingScope => Value::SubtitleTimingScope(local.preference::<SubtitleTimingScopePref>()),
         PickerKind::UriEngine => Value::UriEngine(local.preference::<UriEnginePref>()),
+        PickerKind::RelayEngine => Value::RelayEngine(local.preference::<RelayEnginePref>()),
+        PickerKind::RelayCache => Value::RelayCache(local.preference::<RelayCachePref>()),
+        PickerKind::RelayFallback => Value::RelayFallback(local.preference::<RelayFallbackPref>()),
         PickerKind::DolbyVision => Value::DolbyVision(local.preference::<DolbyVisionModePref>()),
         PickerKind::DetailAutoplay => Value::DetailAutoplay(local.preference::<DetailAutoplayPref>()),
         PickerKind::HideSpoilers => Value::HideSpoilers(local.preference::<HideSpoilersPref>()),
@@ -704,6 +739,12 @@ fn field_options(field: PickerKind, _quality: Quality, _direct_play: DirectPlayM
             .map(|m| (subtitle_timing_scope_label(m).into(), Value::SubtitleTimingScope(m))).collect(),
         PickerKind::UriEngine => UriEngine::LADDER.into_iter()
             .map(|m| (uri_engine_label(m).into(), Value::UriEngine(m))).collect(),
+        PickerKind::RelayEngine => RelayEngine::LADDER.into_iter()
+            .map(|m| (relay::engine_label(m).into(), Value::RelayEngine(m))).collect(),
+        PickerKind::RelayCache => RelayCache::LADDER.into_iter()
+            .map(|m| (relay::cache_label(m).into(), Value::RelayCache(m))).collect(),
+        PickerKind::RelayFallback => RelayFallback::LADDER.into_iter()
+            .map(|m| (relay::fallback_label(m).into(), Value::RelayFallback(m))).collect(),
         PickerKind::DolbyVision => DolbyVisionMode::LADDER.into_iter()
             .map(|m| (dolby_vision_label(m).into(), Value::DolbyVision(m))).collect(),
         PickerKind::DetailAutoplay => [DetailAutoplay::Trailers, DetailAutoplay::ThemeMusic, DetailAutoplay::Off]
@@ -799,6 +840,12 @@ fn field_form(inputs: &FieldListInputs<'_>) -> Form<RowId, Action, SettingsPage>
             let account = field.is_account();
             section = section.item(RowId::Field(field), RowKind::Nav(SettingsPage::Picker(field)), Action::Open, row)
                 .disabled(inputs.read_only && !account);
+        }
+        // The relay's page closes the Video group, under Playback engine.
+        if inputs.kind == Kind::Playback && index == 0 {
+            section = section.item(RowId::Relay, RowKind::Nav(SettingsPage::Relay), Action::Open,
+                Row::new(msg::settings_relay_title()).value(relay::summary(inputs.local)).chevron(true).dim(inputs.busy))
+                .disabled(inputs.read_only);
         }
         // The Player HUD page closes the Player group.
         if inputs.kind == Kind::Playback && index == 1 {
@@ -982,6 +1029,7 @@ impl Machine<InnerHost> for PreferencesPage {
                     || self.remote_control != self.inputs.preference::<RemoteControlPref>()
                     || self.subtitle_timing_scope != self.inputs.preference::<SubtitleTimingScopePref>()
                     || self.uri_engine != self.inputs.preference::<UriEnginePref>()
+                    || self.relay != relay::summary(&self.inputs)
                     || self.dolby_vision != self.inputs.preference::<DolbyVisionModePref>()
                     {
                     self.rebuild_keeping();

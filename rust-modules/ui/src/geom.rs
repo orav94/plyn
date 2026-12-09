@@ -165,7 +165,13 @@ pub fn table_a11y<'t>(
     };
     let role = if row.toggle.is_some() { Role::Toggle } else { Role::Row };
     let a = A11y::new(path, role);
-    Some(if row.label.is_empty() { a } else { a.with_label(row.label.as_str()) })
+    // A stepped value is announced with its value ("Window length, 10 min"): the value is what LEFT
+    // and RIGHT change, so a reader that names only the label would not say what the step did.
+    Some(match (row.label.is_empty(), row.stepper, row.value.as_deref()) {
+        (true, _, _) => a,
+        (false, true, Some(value)) => a.with_label(format!("{}, {value}", row.label)),
+        (false, _, _) => a.with_label(row.label.as_str()),
+    })
 }
 
 /// The inverse of [`table_a11y`]: the LAYOUT index the relative `path` names. `row.<n>` names the

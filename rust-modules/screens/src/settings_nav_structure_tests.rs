@@ -121,11 +121,11 @@ fn every_playback_field_pushes_its_picker() {
     let _sess = seated_scratch_session("nav-structure-playback");
     let items = super::super::preferences::nav_items_for_test(super::super::preferences::Kind::Playback, None);
     assert_eq!(items.iter().map(|(_, d)| *d).collect::<Vec<_>>(),
-        [SettingsPage::Picker(PickerKind::Quality), SettingsPage::Picker(PickerKind::DirectPlay), SettingsPage::Picker(PickerKind::DolbyVision), SettingsPage::Picker(PickerKind::UriEngine),
+        [SettingsPage::Picker(PickerKind::Quality), SettingsPage::Picker(PickerKind::DirectPlay), SettingsPage::Picker(PickerKind::DolbyVision), SettingsPage::Picker(PickerKind::UriEngine), SettingsPage::Relay,
          SettingsPage::Picker(PickerKind::SkipInterval), SettingsPage::Picker(PickerKind::InstantDpadSeeking), SettingsPage::Picker(PickerKind::HdrOverlay), SettingsPage::Picker(PickerKind::RemoteControl),
          SettingsPage::PlayerHud,
          SettingsPage::Picker(PickerKind::NextEpisode), SettingsPage::Picker(PickerKind::DeckPress)],
-        "Video: quality, direct play, Dolby Vision, playback engine. Player: skip interval, D-pad seeking, HDR overlay, remote control, the HUD page. Up next: next episode, continue watching");
+        "Video: quality, direct play, Dolby Vision, playback engine, the Relay player page. Player: skip interval, D-pad seeking, HDR overlay, remote control, the HUD page. Up next: next episode, continue watching");
     assert_every_nav_item_pushes_exactly_its_dest("playback", &items, &|| consent_opened(SettingsPage::Playback));
 }
 
@@ -392,6 +392,8 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
         remote_control: ses::RemoteControl::LADDER.last().copied(),
         subtitle_timing_scope: ses::SubtitleTimingScope::LADDER.last().copied(),
         uri_engine: ses::UriEngine::LADDER.last().copied(), dolby_vision_mode: ses::DolbyVisionMode::LADDER.last().copied(),
+        relay_engine: ses::RelayEngine::LADDER.last().copied(), relay_cache: ses::RelayCache::LADDER.last().copied(),
+        relay_fallback: ses::RelayFallback::LADDER.last().copied(),
         ..Default::default()
     };
     let lines = |kind: PickerKind| match kind {
@@ -410,12 +412,16 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
         PickerKind::SubtitleTimingScope => ladder_last(ses::SubtitleTimingScope::LADDER.len()),
         PickerKind::UriEngine => ladder_last(ses::UriEngine::LADDER.len()),
         PickerKind::DolbyVision => ladder_last(ses::DolbyVisionMode::LADDER.len()),
+        PickerKind::RelayEngine => ladder_last(ses::RelayEngine::LADDER.len()),
+        PickerKind::RelayCache => ladder_last(ses::RelayCache::LADDER.len()),
+        PickerKind::RelayFallback => ladder_last(ses::RelayFallback::LADDER.len()),
         other => panic!("{other:?} is not a local picker"),
     };
     let playback = super::super::preferences::nav_items_for_test(super::super::preferences::Kind::Playback, None);
-    assert_eq!(playback.len(), 11, "every Playback picker and the Player HUD page are in the table: {playback:?}");
-    assert_eq!(playback.iter().filter(|(_, d)| *d == SettingsPage::PlayerHud).count(), 1, "the Player HUD row is the one that is not a picker");
-    for &(row, dest) in playback.iter().filter(|(_, d)| *d != SettingsPage::PlayerHud) {
+    assert_eq!(playback.len(), 12, "every Playback picker, the Relay player page and the Player HUD page are in the table: {playback:?}");
+    assert_eq!(playback.iter().filter(|(_, d)| matches!(d, SettingsPage::PlayerHud | SettingsPage::Relay)).count(), 2,
+        "the Player HUD and Relay player rows are the ones that are not pickers");
+    for &(row, dest) in playback.iter().filter(|(_, d)| !matches!(d, SettingsPage::PlayerHud | SettingsPage::Relay)) {
         let SettingsPage::Picker(kind) = dest else { panic!("a Playback row pushes a picker: {dest:?}") };
         assert_a_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row(
             &format!("playback {kind:?}"), &|| {
@@ -423,6 +429,17 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
                 rig.preferences = Some(captured.clone());
                 (d, rig, id)
             }, row, dest, lines(kind));
+    }
+
+    // The Relay player page's pickers (its rows are live: the captured engine is On).
+    for kind in [PickerKind::RelayEngine, PickerKind::RelayCache, PickerKind::RelayFallback] {
+        let row = match kind { PickerKind::RelayEngine => 0, PickerKind::RelayCache => 3, _ => 5 };
+        assert_a_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row(
+            &format!("relay {kind:?}"), &|| {
+                let (d, mut rig, id) = consent_opened(SettingsPage::Relay);
+                rig.preferences = Some(captured.clone());
+                (d, rig, id)
+            }, row, SettingsPage::Picker(kind), lines(kind));
     }
 
     // Audio & Subtitles: the account's stored answers.

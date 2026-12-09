@@ -74,6 +74,10 @@ pub enum SettingsPage {
     HudDetail(plx_data::hudpacks::Sha),
     HudAbout(plx_data::hudpacks::Sha),
     HudPreview(plx_data::hudpacks::Sha),
+    /// Settings > Video & playback > Relay player: the PC shader relay's own page.
+    Relay,
+    /// Settings > Video & playback > Relay player > Libraries: a switch per movie and show library.
+    RelayLibraries,
 }
 
 /// Which preference a [`SettingsPage::Picker`] edits. The parent page (`Playback` for the local ones,
@@ -118,6 +122,13 @@ pub enum PickerKind {
     /// Settings > Libraries > Hide spoilers (pushed from the Settings root). Last, so every existing
     /// variant keeps its serialized discriminant.
     HideSpoilers,
+    /// Settings > Video & playback > Relay player > Relay player (Off / On). The three relay pickers
+    /// come after every older variant, so each existing one keeps its serialized discriminant.
+    RelayEngine,
+    /// Settings > Video & playback > Relay player > Cache (Window / Whole file).
+    RelayCache,
+    /// Settings > Video & playback > Relay player > If the relay is unavailable (Next player / Standard).
+    RelayFallback,
 }
 
 impl SettingsPage {
@@ -159,7 +170,9 @@ impl SettingsPage {
             | SettingsPage::PlayerHud
             | SettingsPage::HudGallery
             | SettingsPage::HudDetail(_)
-            | SettingsPage::HudAbout(_) => true,
+            | SettingsPage::HudAbout(_)
+            | SettingsPage::Relay
+            | SettingsPage::RelayLibraries => true,
             SettingsPage::HudPreview(_) | SettingsPage::ConsentStage(_) => false,
         }
     }
@@ -173,7 +186,10 @@ impl SettingsPage {
     pub fn boot_trail(self) -> Vec<SettingsPage> {
         match self {
             SettingsPage::Picker(kind) if kind.parent() == SettingsPage::Root => vec![SettingsPage::Root, self],
+            SettingsPage::Picker(kind) if kind.parent() == SettingsPage::Relay => vec![SettingsPage::Root, SettingsPage::Playback, SettingsPage::Relay, self],
             SettingsPage::Picker(kind) => vec![SettingsPage::Root, kind.parent(), self],
+            SettingsPage::Relay => vec![SettingsPage::Root, SettingsPage::Playback, self],
+            SettingsPage::RelayLibraries => vec![SettingsPage::Root, SettingsPage::Playback, SettingsPage::Relay, self],
             SettingsPage::PlayerHud => vec![SettingsPage::Root, SettingsPage::Playback, self],
             SettingsPage::UnderPostersDetails(_) => vec![SettingsPage::Root, SettingsPage::UnderPosters, self],
             page => vec![page],
@@ -188,6 +204,7 @@ impl PickerKind {
             PickerKind::Quality | PickerKind::DirectPlay | PickerKind::HdrOverlay | PickerKind::NextEpisode | PickerKind::DeckPress | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::UriEngine | PickerKind::DolbyVision | PickerKind::IntroSkip | PickerKind::CreditsSkip | PickerKind::RemoteControl => SettingsPage::Playback,
             PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::SubtitleColor | PickerKind::SubtitleTimingScope | PickerKind::SubtitleBackground => SettingsPage::AudioSubtitles,
             PickerKind::UiResolution | PickerKind::AnimationSpeed | PickerKind::DetailAutoplay | PickerKind::HideSpoilers => SettingsPage::Root,
+            PickerKind::RelayEngine | PickerKind::RelayCache | PickerKind::RelayFallback => SettingsPage::Relay,
         }
     }
 }
@@ -221,6 +238,8 @@ impl ScreenArg for SettingsPage {
             SettingsPage::HudAbout(..) => 119,
             SettingsPage::HudPreview(..) => 120,
             SettingsPage::Diagnostics => 121,
+            SettingsPage::Relay => 123,
+            SettingsPage::RelayLibraries => 124,
         })
     }
     fn title(&self) -> Option<&str> {
@@ -267,6 +286,8 @@ impl LogicalState for SettingsPage {
             | SettingsPage::PlayerHud
             | SettingsPage::HudGallery
             | SettingsPage::Diagnostics
+            | SettingsPage::Relay
+            | SettingsPage::RelayLibraries
             | SettingsPage::About => 0,
             SettingsPage::Document(i) | SettingsPage::Preview(i) | SettingsPage::ConsentStage(i) => *i,
             SettingsPage::Picker(kind) => *kind as u8,
@@ -299,6 +320,8 @@ impl LogicalState for SettingsPage {
             SettingsPage::HudAbout(..) => "hud-about",
             SettingsPage::HudPreview(..) => "hud-preview",
             SettingsPage::Diagnostics => "diagnostics",
+            SettingsPage::Relay => "relay",
+            SettingsPage::RelayLibraries => "relay-libraries",
         });
         if let SettingsPage::Document(i) | SettingsPage::Preview(i) | SettingsPage::ConsentStage(i) = self {
             out.push_str(&format!("[{i}]"));
@@ -446,6 +469,34 @@ where
     form.table.row_opens(i as i32).then_some(key)
 }
 
+/// **LEFT and RIGHT on a stepped value** ([`plx_ui::form::FormSection::stepped`]), the one reading
+/// every form page in the family gives them: `None` when `kind` is not a horizontal key on the
+/// focused row of a live stepped value (focus travel and the edge rules take it as before);
+/// `Some(None)` when it is the row's but changes nothing (a release, a limit), so the page answers
+/// it and focus does not leave the row; `Some(Some((action, value)))` when the value steps, which
+/// the page writes. A held key repeats the step.
+pub fn form_stepper<Id, A, Dest>(
+    form: &FormTable<Id, A, Dest>,
+    focus: Option<plx_machine::machine::FocusKey<u32>>,
+    kind: &plx_machine::machine::InputKind<u32>,
+) -> Option<Option<(A, i32)>>
+where
+    Id: PartialEq + Clone,
+    A: Clone,
+    Dest: Clone,
+{
+    use plx_machine::machine::{Edge, InputKind, Key};
+    let InputKind::Key { key, edge, at_edge: false, .. } = kind else { return None };
+    let dir = match key {
+        Key::Left => -1,
+        Key::Right => 1,
+        _ => return None,
+    };
+    let row = RowKey(focus?.elem);
+    form.steps_at(row)?;
+    Some(if *edge == Edge::Up { None } else { form.step(row, dir) })
+}
+
 thread_local! {
     /// The surface's ground palette, published for the frame so the pages' controls are keyed to
     /// the ground they sit on (what `settings::control_palette` answered). RENDER state: set by
@@ -494,6 +545,8 @@ mod tests {
             SettingsPage::HudDetail(plx_data::hudpacks::Sha::of(b"test")),
             SettingsPage::HudAbout(plx_data::hudpacks::Sha::of(b"test")),
             SettingsPage::HudPreview(plx_data::hudpacks::Sha::of(b"test")),
+            SettingsPage::Relay,
+            SettingsPage::RelayLibraries,
         ];
         let mut ids: Vec<u32> = pages.iter().map(|p| plx_ui::screen::ScreenArg::id(p).0).collect();
         ids.sort_unstable();

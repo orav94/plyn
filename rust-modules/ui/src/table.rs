@@ -142,6 +142,12 @@ pub struct Row {
     /// THE trailing accessory icon slot (an SVG asset, never a font glyph): the drill-in
     /// chevron (via the [`Row::chevron`] sugar) or e.g. the sort menu's direction chevron.
     pub ticon: Option<crate::icons::Icon>,
+    /// A **stepped value** ([`Row::stepper`]): the read-out is a number the viewer changes with LEFT
+    /// and RIGHT, and the trailing slot carries the left-right mark ([`crate::icons::Icon::Stepper`]).
+    /// The value is still [`Row::value`]; this only says the row steps, so the accessibility
+    /// projection reads the value with the label ([`crate::geom::table_a11y`]). A page built on a
+    /// [`crate::form::Form`] never sets it by hand: it declares [`crate::form::FormSection::stepped`].
+    pub stepper: bool,
     /// THE leading accessory icon — the SAME column the [`Row::checked`] checkmark occupies, for
     /// lists whose rows are ACTIONS rather than a picker's options (the item context menu's
     /// `[icon] [label]` rows). `checked` wins the slot when both are set: a picker's active mark is
@@ -216,6 +222,7 @@ impl Row {
             value_origin: Origin::default(),
             value_dim: false,
             ticon: None,
+            stepper: false,
             licon: None,
             dim: false,
             disabled: false,
@@ -336,6 +343,14 @@ impl Row {
     }
     pub fn ticon(mut self, i: crate::icons::Icon) -> Self {
         self.ticon = Some(i);
+        self
+    }
+    /// A stepped value ([`Row::stepper`]'s field): `readout` in the value slot and the left-right
+    /// mark in the trailing slot.
+    pub fn stepper(mut self, readout: impl Into<String>) -> Self {
+        self.value = Some(readout.into());
+        self.ticon = Some(crate::icons::Icon::Stepper);
+        self.stepper = true;
         self
     }
     pub fn licon(mut self, i: crate::icons::Icon) -> Self {

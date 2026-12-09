@@ -162,7 +162,7 @@ fn held_pages() -> Vec<SettingsPage> {
     let mut pages = vec![
         Root, Language, LibraryOrder, UnderPosters, UnderPostersDetails(PosterKind::Movie), UnderPostersDetails(PosterKind::Show), Contribute,
         Playback, AudioSubtitles, Favourites, LibraryFavourites, Privacy, Legal, About, Document(0), Preview(0), Diagnostics,
-        PlayerHud, HudGallery, HudDetail(sha), HudAbout(sha),
+        PlayerHud, HudGallery, HudDetail(sha), HudAbout(sha), Relay, RelayLibraries,
     ];
     pages.extend(PICKERS.iter().map(|k| Picker(*k)));
     pages
@@ -176,7 +176,7 @@ fn not_held() -> [(SettingsPage, &'static str); 2] {
     ]
 }
 
-const PICKERS: [PickerKind; 25] = [
+const PICKERS: [PickerKind; 28] = [
     PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor, PickerKind::SubtitleBackground, PickerKind::HdrOverlay,
     PickerKind::NextEpisode, PickerKind::SkipInterval, PickerKind::DeckPress, PickerKind::AudioLanguage, PickerKind::SubtitleMode,
     PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::UiResolution, PickerKind::InstantDpadSeeking, PickerKind::UriEngine,
@@ -184,6 +184,7 @@ const PICKERS: [PickerKind; 25] = [
     PickerKind::HideSpoilers,
     PickerKind::AnimationSpeed,
     PickerKind::SubtitleTimingScope,
+    PickerKind::RelayEngine, PickerKind::RelayCache, PickerKind::RelayFallback,
 ];
 
 /// The pages the surface hands a frame to are exactly the ones whose draw is the shared parts, and

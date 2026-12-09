@@ -1,0 +1,34 @@
+{
+  "settings.relay.title": "Relé lejátszó",
+  "settings.relay.copy": "A kiválasztott könyvtárakat a hálózatod egy relén át játssza le, amely felskálázza a képet. Sorrend: Relé, Kísérleti, Normál. Ki állásban semmit sem küld.",
+  "settings.relay.engine.copy": "Be állásban a kiválasztott könyvtárak a megadott címen lévő relén át szólnak. Ki állásban a többi lejátszó marad, és semmihez sem kapcsolódik.",
+  "settings.relay.off": "Ki",
+  "settings.relay.on": "Be",
+  "settings.relay.address": "Cím",
+  "settings.relay.address.not_set": "Nincs megadva",
+  "settings.relay.address.copy": "A relé címe a hálózatodon, például 192.168.1.20:8787.",
+  "settings.relay.address.lan": "Az otthoni hálózat egy privát címét add meg.",
+  "settings.relay.address.form": "Írj be egy címet, például 192.168.1.20:8787.",
+  "settings.relay.not_saved": "Nincs mentve. Próbáld újra.",
+  "settings.relay.libraries": "Könyvtárak",
+  "settings.relay.libraries.none": "Nincs",
+  "settings.relay.libraries.count": {
+    "one": "{count} könyvtár",
+    "other": "{count} könyvtár"
+  },
+  "settings.relay.libraries.copy": "Az itt bekapcsolt könyvtárak videói a relén át játszódnak le.",
+  "settings.relay.cache": "Gyorsítótár",
+  "settings.relay.cache.window": "Ablak",
+  "settings.relay.cache.file": "Teljes fájl",
+  "settings.relay.cache.copy": "Az Ablak néhány percet készít elő a lejátszási pont körül. A Teljes fájl az egész videót, így az ugrások gyorsabbak.",
+  "settings.relay.window": "Ablak hossza",
+  "settings.relay.window.minutes": {
+    "one": "{count} perc",
+    "other": "{count} perc"
+  },
+  "settings.relay.window.copy": "Mennyivel a lejátszás előtt jár a relé. Balra és Jobbra gombbal állítható.",
+  "settings.relay.fallback": "Ha a relé nem érhető el",
+  "settings.relay.fallback.next": "Következő",
+  "settings.relay.fallback.standard": "Normál",
+  "settings.relay.fallback.copy": "A Következő a Kísérletit próbálja, ha be van kapcsolva, majd a Normált. A Normál egyből a Normált."
+}

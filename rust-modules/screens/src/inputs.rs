@@ -87,6 +87,19 @@ impl ScreenInputs {
         plx_plex::plex::session::effective::<S>(&self.session.prefs, own)
 
     }
+    /// The relay's address as stored for this install (`Preferences::relay_address`, normalized by its
+    /// one writer): `None` when none is set, or the stored text no longer parses.
+    pub fn relay_address(&self) -> Option<plx_plex::plex::relay_address::RelayAddress> {
+        plx_plex::plex::relay_address::parse(&self.session.prefs.relay_address).ok()
+    }
+    /// The seated profile's relay library selection, read from the captured session with the plex
+    /// layer's own reader (it has no live cell; its door writes the record and the host republishes
+    /// the session). Empty with nobody seated.
+    pub fn relay_libraries(&self) -> &[plx_plex::plex::session::RelayLibrary] {
+        let Some(user) = self.profile.user.as_ref().filter(|_| !self.profile.stamp.is_empty()) else { return &[] };
+        let seat = plx_plex::plex::session::Seat::Seated { user: user.uuid.clone(), stamp: self.profile.stamp.clone() };
+        plx_plex::plex::session::stored_relay_libraries(&self.session, &seat)
+    }
     /// Whether any playback driver is composed: with none, the Play control has nothing to start.
     pub fn can_play(&self) -> bool { self.backends.uri || self.backends.feed }
     pub fn settled_session(&self) -> Option<&Arc<Session>> { self.settled.then_some(&self.session) }
@@ -101,6 +114,7 @@ impl ScreenInputs {
             && self.session.ui_resolution() == other.session.ui_resolution()
             && self.session.animation_speed() == other.session.animation_speed()
             && self.session.prefs.relay_address == other.session.prefs.relay_address
+            && self.relay_libraries() == other.relay_libraries()
             && self.current_server == other.current_server
             && self.servers == other.servers
             && self.deletable == other.deletable

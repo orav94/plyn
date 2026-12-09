@@ -1,0 +1,38 @@
+{
+  "settings.relay.title": "Плэер-рэтранслятар",
+  "settings.relay.copy": "Прайгравае выбраныя медыятэкі праз рэтранслятар у вашай сетцы, які паляпшае карцінку. Парадак: Рэтранслятар, Эксперыментальны, Стандартны. Выкл. нічога не адпраўляе.",
+  "settings.relay.engine.copy": "Укл. прайгравае выбраныя медыятэкі праз рэтранслятар па зададзеным адрасе. Выкл. пакідае іншыя плэеры і ні з чым не злучаецца.",
+  "settings.relay.off": "Выкл.",
+  "settings.relay.on": "Укл.",
+  "settings.relay.address": "Адрас",
+  "settings.relay.address.not_set": "Не зададзены",
+  "settings.relay.address.copy": "Адрас рэтранслятара ў вашай сетцы, напрыклад 192.168.1.20:8787.",
+  "settings.relay.address.lan": "Укажыце прыватны адрас хатняй сеткі.",
+  "settings.relay.address.form": "Увядзіце адрас віду 192.168.1.20:8787.",
+  "settings.relay.not_saved": "Не захавана. Паспрабуйце яшчэ раз.",
+  "settings.relay.libraries": "Медыятэкі",
+  "settings.relay.libraries.none": "Няма",
+  "settings.relay.libraries.count": {
+    "one": "{count} медыятэка",
+    "few": "{count} медыятэкі",
+    "many": "{count} медыятэк",
+    "other": "{count} медыятэкі"
+  },
+  "settings.relay.libraries.copy": "Відэа з уключаных тут медыятэк ідуць праз рэтранслятар.",
+  "settings.relay.cache": "Кэш",
+  "settings.relay.cache.window": "Акно",
+  "settings.relay.cache.file": "Увесь файл",
+  "settings.relay.cache.copy": "Акно рыхтуе некалькі хвілін вакол месца прайгравання. Увесь файл рыхтуе ўсё відэа, і пераходы хутчэйшыя.",
+  "settings.relay.window": "Даўжыня акна",
+  "settings.relay.window.minutes": {
+    "one": "{count} хв",
+    "few": "{count} хв",
+    "many": "{count} хв",
+    "other": "{count} хв"
+  },
+  "settings.relay.window.copy": "Наколькі рэтранслятар апярэджвае прайграванне. Мяняецца кнопкамі ўлева і ўправа.",
+  "settings.relay.fallback": "Калі рэтранслятар недаступны",
+  "settings.relay.fallback.next": "Наступны",
+  "settings.relay.fallback.standard": "Стандартны",
+  "settings.relay.fallback.copy": "Наступны спрабуе Эксперыментальны, калі ён уключаны, потым Стандартны. Стандартны адразу ідзе да Стандартнага."
+}

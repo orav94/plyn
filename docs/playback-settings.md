@@ -120,6 +120,27 @@ clears it. A resolve captures all of it once (`route::RelayEnv`): Off unless the
 relay on, and with it off nothing else is read. With it on, which titles go to the relay and what
 the resolve does with its answer are in `docs/pc-shader-relay.md`, "The route".
 
+### The Relay player page
+
+Settings > Video & playback > **Relay player** (the last row of the Video group; it reads Off, the
+address while the relay is On, or On) opens its own page (`screens/src/preferences/relay.rs`):
+
+| Row | Control | Writes |
+|---|---|---|
+| Relay player | picker: Off, On | `relay_engine` |
+| Address | the television keyboard; OK parses it with `plex::relay_address`, an empty field clears it | `relay_address` |
+| Libraries | a page with a switch per movie and show library (the Favorite libraries list) | `relay_libraries` |
+| Cache | picker: Window, Whole file | `relay_cache` |
+| Window length | LEFT / RIGHT, 2 to 20 minutes (the form's stepped row, `FormSection::stepped`) | `relay_window_min` |
+| If the relay is unavailable | picker: Next player, Standard | `relay_fallback` |
+
+Every row below Relay player is dim while it is Off, and Window length also under Whole file; a dim
+row keeps its focus and its explanation, and opens nothing. With nobody seated the profile's rows are
+read-only as on Video & playback (the install-wide Address is not). An address the parser refuses is
+not sent: the field closes, the stored address stays, and the sentence beside the table says why (not
+a private address on your network, or not an address at all). Each row's sentence explains it; a
+write the data layer answers with a failure is said as not saved.
+
 ## Plex account preferences
 
 The screen loads and saves the active profile using its own plex.tv credential. A save sends

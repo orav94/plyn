@@ -1,0 +1,34 @@
+{
+  "settings.relay.title": "Relay-Player",
+  "settings.relay.copy": "Spielt die gewählten Mediatheken über ein Relay in deinem Netzwerk ab, das das Bild hochskaliert. Reihenfolge: Relay, Experimentell, Standard. Aus sendet nichts.",
+  "settings.relay.engine.copy": "Ein spielt die gewählten Mediatheken über das Relay an der eingestellten Adresse ab. Aus behält die anderen Player und kontaktiert nichts.",
+  "settings.relay.off": "Aus",
+  "settings.relay.on": "Ein",
+  "settings.relay.address": "Adresse",
+  "settings.relay.address.not_set": "Nicht festgelegt",
+  "settings.relay.address.copy": "Die Adresse des Relays in deinem Netzwerk, z. B. 192.168.1.20:8787.",
+  "settings.relay.address.lan": "Nutze eine private Adresse im Heimnetz.",
+  "settings.relay.address.form": "Gib eine Adresse wie 192.168.1.20:8787 ein.",
+  "settings.relay.not_saved": "Nicht gespeichert. Erneut versuchen.",
+  "settings.relay.libraries": "Mediatheken",
+  "settings.relay.libraries.none": "Keine",
+  "settings.relay.libraries.count": {
+    "one": "{count} Mediathek",
+    "other": "{count} Mediatheken"
+  },
+  "settings.relay.libraries.copy": "Videos aus den hier eingeschalteten Mediatheken laufen über das Relay.",
+  "settings.relay.cache": "Cache",
+  "settings.relay.cache.window": "Fenster",
+  "settings.relay.cache.file": "Ganze Datei",
+  "settings.relay.cache.copy": "Fenster bereitet einige Minuten um die Wiedergabestelle vor. Ganze Datei bereitet das ganze Video vor, Sprünge gehen schneller.",
+  "settings.relay.window": "Fensterlänge",
+  "settings.relay.window.minutes": {
+    "one": "{count} Min.",
+    "other": "{count} Min."
+  },
+  "settings.relay.window.copy": "Wie weit das Relay vorausarbeitet. Mit Links und Rechts ändern.",
+  "settings.relay.fallback": "Wenn das Relay fehlt",
+  "settings.relay.fallback.next": "Nächster Player",
+  "settings.relay.fallback.standard": "Standard",
+  "settings.relay.fallback.copy": "Nächster Player versucht Experimentell, falls an, dann Standard. Standard geht direkt zu Standard."
+}
