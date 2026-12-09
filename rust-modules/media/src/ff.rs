@@ -84,6 +84,9 @@ mod laced_opus_tests;
 #[path = "ff_eof_seek_tests.rs"]
 mod eof_seek_tests;
 #[cfg(test)]
+#[path = "ff_relay_layout_tests.rs"]
+mod relay_layout_tests;
+#[cfg(test)]
 #[path = "ff_body_heal_tests.rs"]
 mod body_heal_tests;
 
