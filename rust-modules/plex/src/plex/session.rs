@@ -59,8 +59,10 @@ use super::origin::Origin;
 use super::probe::Location;
 mod playback_options;
 pub use playback_options::{DetailAutoplay, DolbyVisionMode, InstantDpadSeeking, MarkerSkipMode, RemoteControl, SubtitleTimingScope, UriEngine};
+mod relay_options;
+pub use relay_options::{normalize_relay_libraries, RelayCache, RelayEngine, RelayFallback, RelayLibrary, RelayWindow, RELAY_LIBRARIES_BUDGET_BYTES};
 
-pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, put_own, stored_marker_grants, stored_server_catalog, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
+pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, RelayAddressPref, RelayCachePref, RelayEnginePref, RelayFallbackPref, RelayWindowPref, persist_profile_relay_libraries, stored_relay_libraries, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, put_own, stored_marker_grants, stored_server_catalog, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
     DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, HideSpoilersPref, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsPref,
     ProfilePrefsRecord, ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipIntervalPref,
     SubtitleBackgroundPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, AnimationSpeedPref, UnderPostersPref};
@@ -4793,6 +4795,39 @@ fn kept_for_next_launch(write: &async_persistence::LiveWrite) -> bool {
         | async_persistence::CompletionOutcome::ProtectionUncertain(_)
         | async_persistence::CompletionOutcome::Superseded => false,
     }
+}
+
+/// **The one writer of the install-wide relay address** (`Preferences::relay_address`), a blocking
+/// persistence seam dispatched on the storage worker like [`set_animation_speed`]. `text` is what
+/// the viewer typed: empty (after trimming) clears the address, an address
+/// [`crate::plex::relay_address::parse`] accepts is stored in its normalized form
+/// (`http://a.b.c.d:port`), and anything else is refused with nothing written. `true` once the
+/// record durably holds the result (or already held it); an `Ephemeral` write (a platform that keeps
+/// nothing across launches) took the edit for this run and is `true` too. No profile and no seat is
+/// asked: the address belongs to the television.
+pub fn set_relay_address(text: &str) -> bool {
+    let stored = if text.trim().is_empty() {
+        String::new()
+    } else {
+        match crate::plex::relay_address::parse(text) {
+            Ok(address) => address.url(),
+            Err(_) => return false,
+        }
+    };
+    let mut already = false;
+    let write = update_with_outcome(|current| {
+        already = current.prefs.relay_address == stored;
+        (!already).then(|| {
+            let mut next = current.clone();
+            next.prefs.relay_address = stored.clone();
+            next
+        })
+    });
+    already
+        || write.is_some_and(|write| {
+            matches!(write.classify(),
+                async_persistence::CompletionOutcome::Durable(_) | async_persistence::CompletionOutcome::Ephemeral)
+        })
 }
 
 /// Blocking persistence seam for the Animation speed picker, dispatched on the storage worker. The

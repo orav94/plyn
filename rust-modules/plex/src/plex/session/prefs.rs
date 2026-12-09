@@ -38,7 +38,7 @@
 //! [`RecentChannelEntry`]) are the other tenants of the door and are declared the same way
 //! ([`MovieTrackMemoryPref`], [`SubtitleOffsetsPref`], [`VersionChoicesPref`], [`RecentChannelsPref`]).
 use super::{
-    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, HideSpoilers, LastLibrary, LibraryOrder, LibraryViews, NativeAudioRefusal, NextEpisodeMode, OpaqueExtensions,
+    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UriEngine, RelayCache, RelayEngine, RelayFallback, RelayWindow, DeckPress, DirectPlayMode, HdrOverlayBrightness, HideSpoilers, LastLibrary, LibraryOrder, LibraryViews, NativeAudioRefusal, NextEpisodeMode, OpaqueExtensions,
     PlaintextConsent, HoldHintTaught, PlaybackQuality, ServerKeyPin, Session, SkipInterval, SubtitleBackground, SubtitleOffsetEntry, SubtitleOffsets, SubtitlePosition,
     SubtitleSize, SubtitleTone, UiResolution, AnimationSpeed, UnderPosters, VersionChoiceEntry, VersionChoices,
 };
@@ -59,8 +59,8 @@ mod track_memory_tests;
 pub use profile_prefs::{
     effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud,
     persist_profile_pref, persist_profile_server_catalog, put_own, put_own_grants, put_own_hud,
-    put_own_server_catalog, stored_effective, stored_effective_hud, stored_marker_grants,
-    stored_server_catalog, CachedSection, CachedServerCatalog, ProfilePrefs, ProfilePrefsPref,
+    put_own_server_catalog, put_own_relay_libraries, persist_profile_relay_libraries, stored_effective, stored_effective_hud, stored_marker_grants,
+    stored_relay_libraries, stored_server_catalog, CachedSection, CachedServerCatalog, ProfilePrefs, ProfilePrefsPref,
     ProfilePrefsRecord, ProfileSetting, ProfileWrite, SERVER_CATALOG_TITLE_MAX_BYTES,
 };
 pub use recent_channels::{RecentChannelEntry, RecentChannelsPref, MAX_RECENT};
@@ -145,6 +145,25 @@ pub struct Preferences {
     /// Opt-in to the URI engine (`On`); `Off` by default, the Feed engine every build had.
     #[serde(default, deserialize_with = "de_soft_uri_engine", skip_serializing_if = "UriEngine::is_default")]
     pub uri_engine: UriEngine,
+    /// **The PC shader relay as a player** ([`RelayEngine`]): a frozen fallback like
+    /// [`Preferences::uri_engine`], which no build ever wrote; each profile keeps its own pick in
+    /// `profile_prefs`. Absence is Off, which never contacts the relay. Soft-parsed and skipped at the
+    /// default, so a session predating the field serializes exactly as it did.
+    #[serde(default, deserialize_with = "de_soft_default", skip_serializing_if = "RelayEngine::is_default")]
+    pub relay_engine: RelayEngine,
+    /// **Where a relay play that fails or is unavailable goes** ([`RelayFallback`]): a frozen fallback
+    /// like [`Preferences::relay_engine`]. Absence is Next (the next player in the order).
+    #[serde(default, deserialize_with = "de_soft_default", skip_serializing_if = "RelayFallback::is_default")]
+    pub relay_fallback: RelayFallback,
+    /// **How far the relay caches** ([`RelayCache`]): a frozen fallback like
+    /// [`Preferences::relay_engine`]. Absence is Window.
+    #[serde(default, deserialize_with = "de_soft_default", skip_serializing_if = "RelayCache::is_default")]
+    pub relay_cache: RelayCache,
+    /// **The relay's cache window ahead of the playhead, in minutes** ([`RelayWindow`], 2 to 20): a
+    /// frozen fallback like [`Preferences::relay_engine`]. Absence, and any number outside 2 to 20,
+    /// is 10.
+    #[serde(default, deserialize_with = "de_soft_default", skip_serializing_if = "RelayWindow::is_default")]
+    pub relay_window_min: RelayWindow,
     /// Dolby Vision override (`Auto` or `Off`); `Auto` by default.
     #[serde(default, deserialize_with = "de_soft_dolby_vision_mode", skip_serializing_if = "DolbyVisionMode::is_default")]
     pub dolby_vision_mode: DolbyVisionMode,
@@ -229,6 +248,16 @@ pub struct Preferences {
     /// Soft-parsed: a spelling this build does not know costs the preference only.
     #[serde(default, deserialize_with = "de_soft_animation_speed", skip_serializing_if = "is_default_animation_speed")]
     pub animation_speed: AnimationSpeed,
+    /// **The PC shader relay's address** (`plex::relay_address`), as the viewer typed it and
+    /// normalized: `http://a.b.c.d:port`, a private IPv4 literal with the port spelled out. Empty is
+    /// "no relay". Install-wide, not per profile: it describes the network, so every profile shares
+    /// it and a sign-out keeps it (it is not in `ACCOUNT_BOUND_PREFERENCES`). Written only by
+    /// [`super::set_relay_address`], which stores only what [`crate::plex::relay_address::parse`]
+    /// accepts; a stored text it does not accept (an older or hand-edited record) reads as no relay at
+    /// resolve time. Soft-parsed (a value that is not a string is empty) and skipped while empty, so
+    /// a session predating the field serializes exactly as it did.
+    #[serde(default, deserialize_with = "de_soft_string", skip_serializing_if = "String::is_empty")]
+    pub relay_address: String,
     /// **Which "Hold [OK] for options" hints this install has been taught** ([`HoldHintTaught`],
     /// `plx_ui::hold_hint`): the self-appearing hint stands once per install per surface, so the
     /// flags survive relaunches. Install-wide, kept across sign-out, shared by every profile (it is
@@ -626,6 +655,16 @@ setting!(InstantDpadSeekingPref: InstantDpadSeeking = instant_dpad_seeking, "ins
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
 setting!(UriEnginePref: UriEngine = uri_engine, "uri_engine", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
+// The relay player's four scalars (`relay_options`): per profile like the playback engine, each
+// with its frozen top-level key as the fallback no build ever wrote.
+setting!(RelayEnginePref: RelayEngine = relay_engine, "relay_engine", Profile fallback LegacyInstallKey,
+    account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
+setting!(RelayFallbackPref: RelayFallback = relay_fallback, "relay_fallback", Profile fallback LegacyInstallKey,
+    account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
+setting!(RelayCachePref: RelayCache = relay_cache, "relay_cache", Profile fallback LegacyInstallKey,
+    account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
+setting!(RelayWindowPref: RelayWindow = relay_window_min, "relay_window_min", Profile fallback LegacyInstallKey,
+    account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
 setting!(IntroSkipPref: MarkerSkipMode = intro_skip, "intro_skip", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
 setting!(CreditsSkipPref: MarkerSkipMode = credits_skip, "credits_skip", Profile fallback LegacyInstallKey,
@@ -744,6 +783,20 @@ setting!(HoldHintTaughtPref: HoldHintTaught = hold_hint_taught, "hold_hint_taugh
 setting!(LastHeroBlurPref: Option<[[f32; 3]; 4]> = last_hero_blur, "last_hero_blur", Install,
     account false, live false, settings None, parse OptionalSoft);
 
+/// **The PC shader relay's address**: an `Install` row whose value is a `String`, so not a [`Setting`]
+/// (`Setting::Value` is `Copy`) and with no `choose` door. Its one writer is
+/// [`super::set_relay_address`], the ticketed install-wide write the Settings page's command runs on
+/// the storage worker, like the Animation speed's.
+pub struct RelayAddressPref;
+impl Row for RelayAddressPref {
+    const KEY: &'static str = "relay_address";
+    const SCOPE: Scope = Scope::Install;
+    const ACCOUNT_BOUND: bool = false;
+    const LIVE: bool = false;
+    const SETTINGS: Option<SettingsWrite> = None;
+    const PARSE: Parse = Parse::Soft;
+}
+
 /// A row whose value is a list, so it cannot be a [`Setting`] (a `Setting` value is `Copy`): it
 /// names the item type and the field, so a test can drive the list and prove the marker names its own
 /// field.
@@ -824,6 +877,10 @@ pub const DESCRIPTORS: &[Descriptor] = &[
     Descriptor::of::<SkipIntervalPref>(),
     Descriptor::of::<InstantDpadSeekingPref>(),
     Descriptor::of::<UriEnginePref>(),
+    Descriptor::of::<RelayEnginePref>(),
+    Descriptor::of::<RelayFallbackPref>(),
+    Descriptor::of::<RelayCachePref>(),
+    Descriptor::of::<RelayWindowPref>(),
     Descriptor::of::<DolbyVisionModePref>(),
     Descriptor::of::<IntroSkipPref>(),
     Descriptor::of::<CreditsSkipPref>(),
@@ -843,6 +900,7 @@ pub const DESCRIPTORS: &[Descriptor] = &[
     Descriptor::of::<UiResolutionPref>(),
     Descriptor::of::<AnimationSpeedPref>(),
     Descriptor::of::<HoldHintTaughtPref>(),
+    Descriptor::of::<RelayAddressPref>(),
     Descriptor::of::<PlaintextConsentRow>(),
     Descriptor::of::<ServerKeyPinsRow>(),
     Descriptor::of::<NativeAudioRefusedRow>(),
@@ -1832,6 +1890,19 @@ where
         return Ok(InstantDpadSeeking::default());
     };
     Ok(serde_json::from_value::<InstantDpadSeeking>(v).unwrap_or_default())
+}
+
+/// A soft scalar whose garbage reads as the type's `Default`: the relay's four scalars, whose
+/// spellings (and, for the window, whose range) this build may not know.
+fn de_soft_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
+    let Ok(v) = serde_json::Value::deserialize(d) else {
+        return Ok(T::default());
+    };
+    Ok(serde_json::from_value::<T>(v).unwrap_or_default())
 }
 
 /// The playback engine is a preference too: a spelling this build does not know degrades to Off.

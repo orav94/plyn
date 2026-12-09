@@ -36,17 +36,17 @@
 //!   [`super::adopt_legacy_token_stamps`]). A known different owner drops the list. An unnamed
 //!   roster leaves it. The next [`put_own`] still prunes every stamp but the one it writes, and
 //!   leaves an owner-stamped record in place while the write cannot name an owner.
-//! * **Written through [`persist_profile_pref`], [`persist_profile_hud`], [`persist_profile_grants`] and [`persist_profile_server_catalog`]**
+//! * **Written through [`persist_profile_pref`], [`persist_profile_hud`], [`persist_profile_grants`], [`persist_profile_server_catalog`] and [`persist_profile_relay_libraries`]**
 //!   (one read-modify-write, `persist_profile_with`), which refuse without a seat, across a tenure
 //!   or credential change, and with an empty stamp.
 //! * **No `extensions`**: a field a later build adds is not carried by this one.
 use super::{
     Fallback, Parse, ProfileKeyed, ProfileRecords, Preferences, Row, Scope, Setting, SettingsWrite,
-    IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, AudioEnhancementsPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, HideSpoilersPref, NextEpisodeModePref, QualityPref, SkipIntervalPref,
+    IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, RelayEnginePref, RelayFallbackPref, RelayCachePref, RelayWindowPref, AudioEnhancementsPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, HideSpoilersPref, NextEpisodeModePref, QualityPref, SkipIntervalPref,
     HudSelectionPref, SubtitleBackgroundPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPostersPref,
 };
 use crate::plex::session::{
-    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, HideSpoilers, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitleBackground, SubtitlePosition,
+    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UriEngine, RelayCache, RelayEngine, RelayFallback, RelayLibrary, RelayWindow, DeckPress, DirectPlayMode, HdrOverlayBrightness, HideSpoilers, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitleBackground, SubtitlePosition,
     SubtitleSize, SubtitleTone, UnderPosters,
 };
 use crate::plex::AudioEnhancements;
@@ -166,6 +166,24 @@ pub struct ProfilePrefs {
     pub instant_dpad_seeking: Option<InstantDpadSeeking>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub uri_engine: Option<UriEngine>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
+    pub relay_engine: Option<RelayEngine>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
+    pub relay_fallback: Option<RelayFallback>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
+    pub relay_cache: Option<RelayCache>,
+    /// A number outside 2 to 20 is not a [`RelayWindow`], so it reads as no value of the profile's own.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
+    pub relay_window_min: Option<RelayWindow>,
+    /// **The libraries this profile lets the relay take**, by `(machineIdentifier, section key)`; empty
+    /// (the default, never written) takes none. A list, so it has no install-wide fallback and no
+    /// [`ProfileSetting`]: read with [`stored_relay_libraries`], written only through
+    /// [`persist_profile_relay_libraries`] (the media door `route::choose_relay_libraries`). Soft-parsed
+    /// per element and held to [`crate::plex::session::RELAY_LIBRARIES_BUDGET_BYTES`]
+    /// ([`crate::plex::session::normalize_relay_libraries`]). Account-bound with the record: sign-out
+    /// drops it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::plex::session::relay_options::de_soft_relay_libraries")]
+    pub relay_libraries: Vec<RelayLibrary>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub dolby_vision_mode: Option<DolbyVisionMode>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
@@ -293,6 +311,10 @@ profile_setting!(
     SkipIntervalPref = skip_interval,
     InstantDpadSeekingPref = instant_dpad_seeking,
     UriEnginePref = uri_engine,
+    RelayEnginePref = relay_engine,
+    RelayFallbackPref = relay_fallback,
+    RelayCachePref = relay_cache,
+    RelayWindowPref = relay_window_min,
     DolbyVisionModePref = dolby_vision_mode,
     IntroSkipPref = intro_skip,
     CreditsSkipPref = credits_skip,
@@ -402,6 +424,33 @@ pub fn stored_server_catalog<'a>(session: &'a Session, seat: &Seat) -> &'a [Cach
     own_for(session, seat).map_or(&[], |p| p.server_catalog.as_slice())
 }
 
+/// [`put_own`] for the relay's library selection: the same refusals (an empty stamp, a selection the
+/// profile already holds) and the same pruning. The selection is normalized first
+/// ([`crate::plex::session::normalize_relay_libraries`]), so what is stored is what is read; an empty
+/// selection clears the profile's own (and a record left with nothing is pruned).
+pub fn put_own_relay_libraries(records: &mut Vec<ProfilePrefsRecord>, user: &str, stamp: &str, libraries: Vec<RelayLibrary>) -> bool {
+    let libraries = crate::plex::session::normalize_relay_libraries(libraries);
+    if stamp.is_empty()
+        || own_prefs(records, user, stamp).map_or(&[][..], |p| p.relay_libraries.as_slice()) == libraries.as_slice()
+    {
+        return false;
+    }
+    records.prune_foreign(stamp);
+    let at = records.position_of(user, stamp).unwrap_or_else(|| {
+        records.push(ProfilePrefsRecord { user: user.to_string(), account: stamp.to_string(), ..Default::default() });
+        records.len() - 1
+    });
+    records[at].prefs.relay_libraries = libraries;
+    records.prune_empty();
+    true
+}
+
+/// The relay library selection of the profile `seat` names, from a stored session: `&[]` while it
+/// selected none, and for [`Seat::Unseated`] (a list has no install-wide fallback).
+pub fn stored_relay_libraries<'a>(session: &'a Session, seat: &Seat) -> &'a [RelayLibrary] {
+    own_for(session, seat).map_or(&[], |p| p.relay_libraries.as_slice())
+}
+
 /// The values `user` picked under the stamp `stamp`, if the stamp is one that can be read at all
 /// (an empty stamp matches nothing) and a record carries it.
 pub fn own_prefs<'a>(records: &'a [ProfilePrefsRecord], user: &str, stamp: &str) -> Option<&'a ProfilePrefs> {
@@ -447,9 +496,10 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
     let ProfilePrefs {
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_background,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
+        relay_engine, relay_fallback, relay_cache, relay_window_min,
         dolby_vision_mode, intro_skip, credits_skip, remote_control, subtitle_timing_scope, deck_press, under_posters, hide_spoilers, audio_enhancements,
         trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants,
-        server_catalog,
+        server_catalog, relay_libraries,
     } = src;
     macro_rules! keep {
         ($($field:ident),* $(,)?) => {$(
@@ -459,11 +509,15 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
     keep!(
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_background,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
+        relay_engine, relay_fallback, relay_cache, relay_window_min,
         dolby_vision_mode, intro_skip, credits_skip, remote_control, subtitle_timing_scope, deck_press, under_posters, hide_spoilers, audio_enhancements,
         trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants,
     );
     if dest.server_catalog.is_empty() && !server_catalog.is_empty() {
         dest.server_catalog = server_catalog.clone();
+    }
+    if dest.relay_libraries.is_empty() && !relay_libraries.is_empty() {
+        dest.relay_libraries = relay_libraries.clone();
     }
 }
 
@@ -566,6 +620,13 @@ pub fn persist_profile_grants(w: &ProfileWrite, grants: crate::plex::account::Ma
 pub fn persist_profile_server_catalog(w: &ProfileWrite, catalog: Vec<CachedServerCatalog>) -> bool {
     let user = w.user.clone();
     persist_profile_with(w, move |records, stamp| put_own_server_catalog(records, &user, stamp, catalog))
+}
+
+/// [`persist_profile_pref`] for the relay's library selection: the one durable write of it, under the
+/// same guards (seat, tenure, credentials, an empty stamp).
+pub fn persist_profile_relay_libraries(w: &ProfileWrite, libraries: Vec<RelayLibrary>) -> bool {
+    let user = w.user.clone();
+    persist_profile_with(w, move |records, stamp| put_own_relay_libraries(records, &user, stamp, libraries))
 }
 
 /// The read-modify-write both doors share: `put` edits the record list and says whether it changed.

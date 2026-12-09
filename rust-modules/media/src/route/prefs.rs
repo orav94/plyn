@@ -36,7 +36,7 @@
 //! frozen top-level keys: no pick in this module ever writes one.
 use super::plan::{supported_quality, Quality, QUALITY_LADDER};
 use plx_plex::plex::session::{
-    DetailAutoplay, DetailAutoplayPref, MarkerSkipMode, IntroSkipPref, CreditsSkipPref, DolbyVisionMode, DolbyVisionModePref, InstantDpadSeeking, InstantDpadSeekingPref, RemoteControl, RemoteControlPref, SubtitleTimingScope, SubtitleTimingScopePref, UriEngine, UriEnginePref, effective, own_prefs, persist_profile_pref, AudioEnhancementsPref, DeckPress, DeckPressPref, DirectPlayMode,
+    DetailAutoplay, DetailAutoplayPref, MarkerSkipMode, IntroSkipPref, CreditsSkipPref, DolbyVisionMode, DolbyVisionModePref, InstantDpadSeeking, InstantDpadSeekingPref, RemoteControl, RemoteControlPref, SubtitleTimingScope, SubtitleTimingScopePref, UriEngine, UriEnginePref, RelayCache, RelayCachePref, RelayEngine, RelayEnginePref, RelayFallback, RelayFallbackPref, RelayLibrary, RelayWindow, RelayWindowPref, persist_profile_relay_libraries, effective, own_prefs, persist_profile_pref, AudioEnhancementsPref, DeckPress, DeckPressPref, DirectPlayMode,
     DirectPlayModePref, HdrOverlayBrightness, HdrOverlayBrightnessPref, NextEpisodeMode, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsRecord,
     ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipInterval, SkipIntervalPref, SubtitlePosition,
     SubtitleBackground, SubtitleBackgroundPref, SubtitlePositionPref, SubtitleSize, SubtitleSizePref, SubtitleTone, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPosters,
@@ -144,7 +144,19 @@ macro_rules! packed_by_index {
         }
     )*};
 }
-packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, SubtitleTimingScope = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, HideSpoilers = 0, SubtitleSize = 1, SubtitlePosition = 0, SubtitleBackground = 0, SubtitleTone = 0, HdrOverlayBrightness = 1);
+packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, SubtitleTimingScope = 0, UriEngine = 0, RelayEngine = 0, RelayFallback = 0, RelayCache = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, HideSpoilers = 0, SubtitleSize = 1, SubtitlePosition = 0, SubtitleBackground = 0, SubtitleTone = 0, HdrOverlayBrightness = 1);
+
+/// The relay window packs as its minutes; anything outside 2 to 20 reads as the default, and the
+/// seed is the default's own minutes, so a read before any restore is 10.
+impl Packed for RelayWindow {
+    const SEED: u32 = RelayWindow::DEFAULT.minutes() as u32;
+    fn to_bits(self) -> u32 {
+        u32::from(self.minutes())
+    }
+    fn from_bits(b: u32) -> Self {
+        u8::try_from(b).ok().and_then(RelayWindow::of_minutes).unwrap_or_default()
+    }
+}
 
 impl Packed for DirectPlayMode {
     const SEED: u32 = 0;
@@ -238,6 +250,10 @@ live_cell!(pub(super) INSTANT_DPAD_SEEKING: InstantDpadSeeking, "instant D-pad s
 live_cell!(pub(super) REMOTE_CONTROL: RemoteControl, "remote control");
 live_cell!(pub(super) SUBTITLE_TIMING_SCOPE: SubtitleTimingScope, "subtitle timing scope");
 live_cell!(pub(super) URI_ENGINE: UriEngine, "playback engine");
+live_cell!(pub(super) RELAY_ENGINE: RelayEngine, "relay player");
+live_cell!(pub(super) RELAY_FALLBACK: RelayFallback, "relay fallback");
+live_cell!(pub(super) RELAY_CACHE: RelayCache, "relay cache");
+live_cell!(pub(super) RELAY_WINDOW: RelayWindow, "relay cache window");
 live_cell!(pub(super) INTRO_SKIP: MarkerSkipMode, "intro skip");
 live_cell!(pub(super) CREDITS_SKIP: MarkerSkipMode, "credits skip");
 live_cell!(pub(super) DOLBY_VISION_MODE: DolbyVisionMode, "Dolby Vision mode");
@@ -371,6 +387,10 @@ impl LiveSetting for RemoteControlPref {
     fn log_label() -> &'static str { "remote control" }
 }
 live_setting!(UriEnginePref, URI_ENGINE, "playback engine");
+live_setting!(RelayEnginePref, RELAY_ENGINE, "relay player");
+live_setting!(RelayFallbackPref, RELAY_FALLBACK, "relay fallback");
+live_setting!(RelayCachePref, RELAY_CACHE, "relay cache");
+live_setting!(RelayWindowPref, RELAY_WINDOW, "relay cache window");
 live_setting!(IntroSkipPref, INTRO_SKIP, "intro skip");
 live_setting!(CreditsSkipPref, CREDITS_SKIP, "credits skip");
 live_setting!(DolbyVisionModePref, DOLBY_VISION_MODE, "Dolby Vision mode");
@@ -453,6 +473,10 @@ pub const LIVE_ROWS: &[LiveRow] = &[
     LiveRow::of::<RemoteControlPref>(),
     LiveRow::of::<SubtitleTimingScopePref>(),
     LiveRow::of::<UriEnginePref>(),
+    LiveRow::of::<RelayEnginePref>(),
+    LiveRow::of::<RelayFallbackPref>(),
+    LiveRow::of::<RelayCachePref>(),
+    LiveRow::of::<RelayWindowPref>(),
     LiveRow::of::<DolbyVisionModePref>(),
     LiveRow::of::<IntroSkipPref>(),
     LiveRow::of::<CreditsSkipPref>(),
@@ -620,6 +644,20 @@ impl KeyedMirror<ProfilePrefsRecord> {
             return None;
         }
         own_prefs(&state.lists, user, stamp).cloned()
+    }
+
+    /// The seated profile's relay library selection; empty while unseated, never seeded, or seeded
+    /// before a sign-out.
+    fn relay_libraries(&self, seat: &Seat) -> Vec<RelayLibrary> {
+        self.own(seat).map(|p| p.relay_libraries).unwrap_or_default()
+    }
+
+    /// [`Self::put`] for the relay's library selection.
+    fn put_relay_libraries(&self, write: &ProfileWrite, libraries: Vec<RelayLibrary>) {
+        let mut state = self.lock();
+        if Self::valid(&state) {
+            plx_plex::plex::session::prefs::put_own_relay_libraries(&mut state.lists, write.user(), write.stamp(), libraries);
+        }
     }
 
     /// Record the pick for the profile that made it, whoever is seated now. Refused (and the live
@@ -908,6 +946,10 @@ choices! {
     RemoteControl => RemoteControlPref,
     SubtitleTimingScope => SubtitleTimingScopePref,
     UriEngine => UriEnginePref,
+    RelayEngine => RelayEnginePref,
+    RelayFallback => RelayFallbackPref,
+    RelayCache => RelayCachePref,
+    RelayWindow => RelayWindowPref,
     DolbyVision => DolbyVisionModePref,
     IntroSkip => IntroSkipPref,
     CreditsSkip => CreditsSkipPref,
@@ -1049,6 +1091,65 @@ pub fn restore_subtitle_timing_scope(scope: SubtitleTimingScope) { restore_live:
 /// owner snapshots it into `ResolveEnv` at the press, as the quality and the direct-play mode.
 pub fn uri_engine() -> UriEngine { UriEnginePref::live() }
 pub fn restore_uri_engine(engine: UriEngine) { restore_live::<UriEnginePref>(engine) }
+
+/// The seated profile's relay player switch. `Off` never contacts the relay; the route owner
+/// snapshots it (with the rest of the relay's settings, [`super::RelayEnv`]) into `ResolveEnv`.
+pub fn relay_engine() -> RelayEngine { RelayEnginePref::live() }
+pub fn restore_relay_engine(engine: RelayEngine) { restore_live::<RelayEnginePref>(engine) }
+/// Where the seated profile's relay play goes when the relay fails or is unavailable.
+pub fn relay_fallback() -> RelayFallback { RelayFallbackPref::live() }
+/// The seated profile's relay cache mode.
+pub fn relay_cache() -> RelayCache { RelayCachePref::live() }
+/// The seated profile's relay cache window.
+pub fn relay_window() -> RelayWindow { RelayWindowPref::live() }
+
+/// **The seated profile's relay library selection**, as of its last pick (the mirror, not the file):
+/// empty while nobody is seated, the mirror was never seeded, or the profile selected none. MAIN
+/// THREAD: it reads the seat, like the cells it sits beside; a worker gets it in `ResolveEnv`.
+pub fn relay_libraries() -> Vec<RelayLibrary> {
+    PROFILE_PREFS.relay_libraries(&session::current_seat())
+}
+
+/// **The install's relay address**, parsed: `None` while none is stored or the stored text is not
+/// one [`plx_plex::plex::relay_address::parse`] accepts. MAIN THREAD (it reads the session cache).
+pub fn relay_address() -> Option<plx_plex::plex::relay_address::RelayAddress> {
+    let stored = session::peek();
+    plx_plex::plex::relay_address::parse(&stored.prefs.relay_address).ok()
+}
+
+/// **The one write door for the relay's library selection**, the list counterpart of [`choose`]
+/// with [`How::Confirm`]'s rule: the seat is captured HERE, on the caller's thread, the write runs
+/// on the storage worker, and only a durable write updates the mirror and replies `true` (a failed
+/// save claims nothing). Refused (`false`, nothing written) while nobody is seated.
+pub fn choose_relay_libraries(libraries: Vec<RelayLibrary>, reply: Sender<bool>) {
+    let Some(write) = ProfileWrite::capture() else {
+        plx_base::eventlog::log("prefs: relay_libraries not saved — no profile seated");
+        let _ = reply.send(false);
+        return;
+    };
+    let _ = plx_base::storage_worker::submit_retained(move || {
+        let _ = reply.send(confirm_relay_libraries_with(&write, libraries));
+    });
+}
+
+/// The blocking half of [`choose_relay_libraries`], for the profile `write` captured: persist, then
+/// record in the mirror only if the write is durable.
+fn confirm_relay_libraries_with(write: &ProfileWrite, libraries: Vec<RelayLibrary>) -> bool {
+    let saved = persist_profile_relay_libraries(write, libraries.clone());
+    if saved {
+        PROFILE_PREFS.put_relay_libraries(write, libraries);
+    }
+    saved
+}
+
+/// [`choose_relay_libraries`] without the thread, for a caller already on the storage worker and for
+/// the tests: the profile seated NOW, `false` with nothing written while nobody is.
+pub fn confirm_relay_libraries(libraries: Vec<RelayLibrary>) -> bool {
+    match ProfileWrite::capture() {
+        Some(write) => confirm_relay_libraries_with(&write, libraries),
+        None => false,
+    }
+}
 
 pub fn dolby_vision_mode() -> DolbyVisionMode { DolbyVisionModePref::live() }
 pub fn restore_dolby_vision_mode(mode: DolbyVisionMode) { restore_live::<DolbyVisionModePref>(mode) }
