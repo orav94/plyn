@@ -22,6 +22,9 @@
   "settings.relay.cache.window": "Prozor",
   "settings.relay.cache.file": "Cijela datoteka",
   "settings.relay.cache.copy": "Prozor priprema nekoliko minuta oko točke reprodukcije. Cijela datoteka priprema cijeli video pa su skokovi brži.",
+  "settings.relay.preset": "Predložak",
+  "settings.relay.preset.auto": "Automatski",
+  "settings.relay.preset.copy": "Automatski bira prema visini videa: A+A od oko 1080p, B+B oko 720p, C+A ispod toga. A, B i C su pojedinačni načini Anime4K; A+A, B+B i C+A dodaju drugi prolaz. Fiksni predložak koristi se za svaki video.",
   "settings.relay.window": "Duljina prozora",
   "settings.relay.window.minutes": {
     "one": "{count} min",

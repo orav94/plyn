@@ -5,7 +5,7 @@ mod marker_access;
 pub(crate) use marker_access::MarkerAccessRunner;
 use plx_media::route::{choose, choose_relay_libraries, Choice, How};
 use plx_plex::plex::account::{PreferenceError, PreferenceRequest};
-use plx_plex::plex::session::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, RelayCachePref, RelayEnginePref, RelayFallbackPref, RelayWindowPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref,
+use plx_plex::plex::session::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, RelayCachePref, RelayPresetPref, RelayEnginePref, RelayFallbackPref, RelayWindowPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref,
     SkipIntervalPref, SubtitleBackgroundPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, HudEndTimePref, UnderPostersPref, HideSpoilersPref};
 use plx_screens::registry::{AccountPreferenceReply, PreferenceCmd};
 use std::sync::mpsc::Sender;
@@ -43,6 +43,7 @@ fn choose_setting(choice: Choice, reply: Sender<bool>) {
         Choice::RelayEngine(v) => choose::<RelayEnginePref>(v, How::settings::<RelayEnginePref>(reply)),
         Choice::RelayFallback(v) => choose::<RelayFallbackPref>(v, How::settings::<RelayFallbackPref>(reply)),
         Choice::RelayCache(v) => choose::<RelayCachePref>(v, How::settings::<RelayCachePref>(reply)),
+        Choice::RelayPreset(v) => choose::<RelayPresetPref>(v, How::settings::<RelayPresetPref>(reply)),
         Choice::RelayWindow(v) => choose::<RelayWindowPref>(v, How::settings::<RelayWindowPref>(reply)),
         Choice::DolbyVision(v) => choose::<DolbyVisionModePref>(v, How::settings::<DolbyVisionModePref>(reply)),
         Choice::SkipInterval(v) => choose::<SkipIntervalPref>(v, How::settings::<SkipIntervalPref>(reply)),

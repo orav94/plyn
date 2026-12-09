@@ -494,6 +494,13 @@ fn recover_failed_open(
     native_audio: Option<plx_os::devcaps::Facet>,
     why: &str,
 ) -> OpenRecoveryRun {
+    if crate::route::relayed_play_replaced(ps) {
+        // A Relay preset pick's re-plan is in flight and the relay has ended this play's session:
+        // the failure is the replacement's to answer, so no rung runs, nothing is handed to the next
+        // player and the failed flags wait for the landing that releases this Engine.
+        hold_connecting_state(ps, loading);
+        return OpenRecoveryRun::Flying;
+    }
     let facts = open_facts(ps, native_audio);
     let run = drive_open_recovery(ps, super::recovery::RecoveryEvent::Refused { refusal, facts }, why);
     match run {

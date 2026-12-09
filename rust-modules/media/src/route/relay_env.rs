@@ -7,7 +7,7 @@
 //! can look at an address, a cache mode or a library selection of a relay that is not a player.
 //! The type is pure data; deciding whether a title goes to the relay is the route's.
 use plx_plex::plex::relay_address::RelayAddress;
-use plx_plex::plex::session::{RelayCache, RelayChoice, RelayChoiceEntry, RelayEngine, RelayFallback, RelayLibrary, RelayWindow};
+use plx_plex::plex::session::{RelayCache, RelayChoice, RelayChoiceEntry, RelayEngine, RelayFallback, RelayLibrary, RelayPreset, RelayWindow};
 
 /// The relay as one resolve sees it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -33,6 +33,8 @@ pub struct RelayOn {
     /// The window ahead of the playhead (`ahead_s` of `/v1/open`); meaningful for
     /// [`RelayCache::Window`] only.
     pub window: RelayWindow,
+    /// How the relay processes the picture (`preset` of `/v1/open`): Automatic, or a forced mode.
+    pub preset: RelayPreset,
     /// The libraries the profile lets the relay take; empty takes none.
     pub libraries: Vec<RelayLibrary>,
     /// **The player menu's Relay row, remembered per show** (`relay_choices`): the seated profile's
@@ -91,6 +93,7 @@ mod tests {
             fallback: RelayFallback::Standard,
             cache: RelayCache::File,
             window: RelayWindow::of_minutes(4).unwrap(),
+            preset: RelayPreset::BB,
             libraries: vec![RelayLibrary { machine_id: "m1".into(), key: 5 }],
             choices: vec![RelayChoiceEntry::new("m1", "42", Some(RelayChoice::Never))],
         }

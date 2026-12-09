@@ -14,5 +14,9 @@
   "player.relay.toggle": {
     "value": "Shader relay",
     "description": "Switch row in the player's overflow (…) menu, shown while the PC shader relay player is on: On when this title plays through the relay, Off when it does not. Flipping it reloads the title at the same position on the other route and is remembered for the show (or the movie). Trailing On/Off is drawn by the row. No placeholders. Must fit the menu panel's width."
+  },
+  "player.relay.preset": {
+    "value": "Relay preset",
+    "description": "Drill-in row in the player's overflow (…) menu, shown while the title plays through the PC shader relay, and the title of the page it opens: the seven presets (Automatic and Anime4K's six modes). Its value is drawn by the row. A, B, C, A+A, B+B and C+A are Anime4K's mode names: write them exactly so, in Latin letters, in every language. No placeholders. Must fit the menu panel's width."
   }
 }

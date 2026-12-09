@@ -25,6 +25,10 @@ every title as before. The stored keys and their scopes are in
   the window and is dim under Whole file.
 - **If the relay is unavailable** (per profile): **Next player** tries the next player in the order
   (the Playback engine row's choice); **Standard** goes straight to the standard player.
+- **Preset** (per profile): **Automatic** (the default) lets the relay choose Anime4K's mode by the
+  video's height (A+A from about 1080p, B+B for about 720p, C+A below); **A**, **B**, **C**, **A+A**,
+  **B+B** or **C+A** forces that mode for every video. The app never chooses a mode from the source:
+  that rule is the relay's. See [The forced preset](#the-forced-preset).
 
 ### The player menu's toggle
 
@@ -46,11 +50,36 @@ relay's notice says why. The remembered choice outranks the library selection in
 show marked "never" is not relayed from a selected library, and a show marked "relay" is relayed
 from a library that is not selected. Every other qualification rule still applies.
 
+### The forced preset
+
+The preset is one stored value per profile (`relay_preset`), written from two places: the Settings
+row's picker and, while a relayed title plays, the player menu's **Relay preset** row, listed in
+Options directly under the Shader relay switch only while the play on screen is relayed. The row
+reads the stored preset and then the relay's name for the one playing, on the Quality row's rule:
+`Auto · A+A` under Automatic, `B+B` when the forced preset is the one playing, `B+B · A+A` when it is
+not yet. Its page lists Automatic and the six modes, the stored one checked.
+
+A pick (`route::set_relay_preset`, the one place the key and the pointer both reach) does nothing
+when it equals the stored value. Any other pick is stored first, so the check is truthful whatever
+follows; then, while the play is relayed, the same title is asked of the relay again at the viewer's
+position, paused if they were, at their speed and with their track picks, through the menu's one
+reload door (`ViewerReconfigure::RelayPreset`), unless the pick names the preset already playing
+(names compare whole: `A` is not `A+A`). Automatic always asks again: what the relay would choose is
+the relay's to say. A re-plan refused because another one is in flight leaves the play as it is,
+with the value stored for the next play. Nothing is remembered per show or per play.
+
+**Replacing a relayed play is not a failure of it.** Cutting the old relay session can make the
+playing source fail or starve while the re-plan is in flight. The player reads such a failure as
+belonging to the play being replaced (`route::relayed_play_replaced`: the play is relayed and a
+play request is pending) and holds the connecting state, so the viewer sees no relay notice, no
+fallback to the next player and no error; the re-plan's own outcome decides what plays.
+
 ### What is relayed, and what is sent
 
 Only titles from the selected libraries, and shows the viewer turned the relay on for with the
 player menu's toggle, go to the relay, and only while Relay player is On and an address is set. For such a title the app sends the relay the server's identifier, the file's path on
-that server, the start position, the cache mode and window length, and the player's client and
+that server, the start position, the cache mode and window length, a forced preset (Automatic sends
+none), and the player's client and
 session identifiers; it sends no account credential
 ([`PRIVACY.md`](../PRIVACY.md), "Relay player"). Everything else plays exactly as it does with the
 relay off.
@@ -90,7 +119,8 @@ included, whatever the fallback setting says.
 ### The open
 
 One `GET /v1/open` per resolve at most (a second candidate of the same resolve reuses the first
-one's outcome), carrying the server, the Part, the start position, the cache mode, the window, the
+one's outcome), carrying the server, the Part, the start position, the cache mode, the window, a forced preset
+(`preset=<a|b|c|aa|bb|ca>`, left out under Automatic, so that request is unchanged), the
 client identifier and the playback session identifier. It goes through the control plane's one
 door (`plx_plex::http::request_until_outcome_connect`), so the credential gate sees it; it carries
 no token, so the gate lets it through. The budget is 700 ms to connect and 3000 ms in all.
@@ -125,7 +155,8 @@ The outcome is recorded on the plan (`Plan::relay`), with whether the contract s
   (`sink_max_raster`); an answer with no size declares none.
 - **Quality "Auto"** does not watch a relayed play (`auto_original_watched` is false): a starved
   relayed stream is held as an Original is under Quality "Original", never handed to HLS.
-- **The stats overlay's Route row** reads `Relayed · <preset> · <height>p`.
+- **The stats overlay's Route row** reads `Relayed · <preset> · <height>p`, the preset as the relay
+  answered it (`Relayed · B+B · 2160p` after a forced B+B, `Relayed · A · 2160p` after a forced A).
 - **The subtitle Timing range** of an embedded track is priced at the relay's video rate
   (`RELAYED_VIDEO_KBPS`, 20 Mbit/s), not the source's: the demuxer's queues hold the relay's
   video, so a low-bitrate source would otherwise promise an advance that was never read

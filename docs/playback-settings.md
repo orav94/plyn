@@ -107,14 +107,17 @@ that reads them are separate:
 | `relay_fallback` | profile | `next` (the next player in the order), `standard` | `next` |
 | `relay_cache` | profile | `window`, `file` | `window` |
 | `relay_window_min` | profile | whole minutes, 2 to 20 | 10 |
+| `relay_preset` | profile | `auto` (the relay chooses by height), `a`, `b`, `c`, `aa`, `bb`, `ca` (Anime4K's A, B, C, A+A, B+B, C+A) | `auto` |
 | `relay_libraries` | profile | libraries, each `{machine_id, key}` (at most 2 KiB stored) | empty |
 | `relay_address` | install | `http://a.b.c.d:port`, a private IPv4 address; the port defaults to 8787 | empty |
 | `relay_choices` | profile, per show | entries `{machine_id, rating_key, relay}`, `relay` one of `relay`, `never` (at most 128 a profile, 20 KiB a household) | empty |
 
-The four scalars are per-profile rows like Playback engine: a profile's own pick, else the frozen
+The five scalars are per-profile rows like Playback engine: a profile's own pick, else the frozen
 top-level key, else the default; garbage and a window outside 2 to 20 read as the default, and a
 default is never written. The library selection lives in the profile's own record, so sign-out
-drops it with the other picks. The address describes the network, not a person: it is shared by
+drops it with the other picks. The preset is written from the Settings picker and from the player
+menu's Relay preset row alike (`docs/pc-shader-relay.md`, "The forced preset"): one value, never a
+per-show or per-play copy. The address describes the network, not a person: it is shared by
 every profile and kept by sign-out. It is stored only in its normalized form; an address that is
 public, `https://`, carries a path or a `@`, or is a hostname is refused unwritten, and an empty one
 clears it. A resolve captures all of it once (`route::RelayEnv`): Off unless the profile turned the

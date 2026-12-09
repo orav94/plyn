@@ -42,11 +42,11 @@
 //! * **No `extensions`**: a field a later build adds is not carried by this one.
 use super::{
     Fallback, Parse, ProfileKeyed, ProfileRecords, Preferences, Row, Scope, Setting, SettingsWrite,
-    IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, RelayEnginePref, RelayFallbackPref, RelayCachePref, RelayWindowPref, AudioEnhancementsPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, HideSpoilersPref, NextEpisodeModePref, QualityPref, SkipIntervalPref,
+    IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, RelayEnginePref, RelayFallbackPref, RelayCachePref, RelayPresetPref, RelayWindowPref, AudioEnhancementsPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, HideSpoilersPref, NextEpisodeModePref, QualityPref, SkipIntervalPref,
     HudSelectionPref, SubtitleBackgroundPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPostersPref,
 };
 use crate::plex::session::{
-    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UriEngine, RelayCache, RelayEngine, RelayFallback, RelayLibrary, RelayWindow, DeckPress, DirectPlayMode, HdrOverlayBrightness, HideSpoilers, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitleBackground, SubtitlePosition,
+    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UriEngine, RelayCache, RelayEngine, RelayFallback, RelayLibrary, RelayPreset, RelayWindow, DeckPress, DirectPlayMode, HdrOverlayBrightness, HideSpoilers, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitleBackground, SubtitlePosition,
     SubtitleSize, SubtitleTone, UnderPosters,
 };
 use crate::plex::AudioEnhancements;
@@ -172,6 +172,8 @@ pub struct ProfilePrefs {
     pub relay_fallback: Option<RelayFallback>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub relay_cache: Option<RelayCache>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
+    pub relay_preset: Option<RelayPreset>,
     /// A number outside 2 to 20 is not a [`RelayWindow`], so it reads as no value of the profile's own.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub relay_window_min: Option<RelayWindow>,
@@ -314,6 +316,7 @@ profile_setting!(
     RelayEnginePref = relay_engine,
     RelayFallbackPref = relay_fallback,
     RelayCachePref = relay_cache,
+    RelayPresetPref = relay_preset,
     RelayWindowPref = relay_window_min,
     DolbyVisionModePref = dolby_vision_mode,
     IntroSkipPref = intro_skip,
@@ -496,7 +499,7 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
     let ProfilePrefs {
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_background,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
-        relay_engine, relay_fallback, relay_cache, relay_window_min,
+        relay_engine, relay_fallback, relay_cache, relay_preset, relay_window_min,
         dolby_vision_mode, intro_skip, credits_skip, remote_control, subtitle_timing_scope, deck_press, under_posters, hide_spoilers, audio_enhancements,
         trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants,
         server_catalog, relay_libraries,
@@ -509,7 +512,7 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
     keep!(
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_background,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
-        relay_engine, relay_fallback, relay_cache, relay_window_min,
+        relay_engine, relay_fallback, relay_cache, relay_preset, relay_window_min,
         dolby_vision_mode, intro_skip, credits_skip, remote_control, subtitle_timing_scope, deck_press, under_posters, hide_spoilers, audio_enhancements,
         trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants,
     );

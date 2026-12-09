@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use plx_plex::plex::session::RelayCache;
+use plx_plex::plex::session::{RelayCache, RelayPreset};
 
 /// One `GET /v1/open`, everything the relay needs and nothing private in the path: the values ride
 /// the query, which the app does not log.
@@ -34,6 +34,9 @@ pub struct RelayOpenRequest {
     pub client: String,
     /// The playback session identifier; empty sends none.
     pub psid: String,
+    /// The viewer's preset. Automatic sends no `preset` at all, so its URL is byte for byte the
+    /// request from before forced presets; a forced one ends the query in `&preset=<word>`.
+    pub preset: RelayPreset,
 }
 
 impl RelayOpenRequest {
@@ -56,6 +59,10 @@ impl RelayOpenRequest {
         if !self.psid.is_empty() {
             url.push_str("&psid=");
             url.push_str(&enc(&self.psid));
+        }
+        if !self.preset.is_default() {
+            url.push_str("&preset=");
+            url.push_str(self.preset.wire());
         }
         url
     }
@@ -80,7 +87,8 @@ pub struct RelayAccepted {
     /// The output picture, as the relay will encode it.
     pub width: u32,
     pub height: u32,
-    /// The Anime4K preset the relay chose (`A+A`, `B+B`, `C+A`).
+    /// The Anime4K preset in use, as the relay answered it: `A+A`, `B+B` or `C+A` when it chose,
+    /// or the forced mode (`A`, `B`, `C` too). Shown as it came, never the value the app asked for.
     pub preset: String,
 }
 
@@ -383,6 +391,25 @@ mod tests {
             ahead_s: 600,
             client: "client-1".into(),
             psid: String::new(),
+            preset: RelayPreset::Auto,
+        }
+    }
+
+    /// Automatic is today's request to the byte (pinned whole, psid included); each forced preset
+    /// adds only its word, at the end.
+    #[test]
+    fn an_automatic_request_is_unchanged_and_a_forced_one_ends_in_its_word() {
+        let auto = RelayOpenRequest { psid: "ps-9".into(), ..request() };
+        assert_eq!(
+            auto.url(),
+            "http://192.168.1.20:8787/v1/open?server=abc123&part=%2Flibrary%2Fparts%2F123%2F1700000000%2Ffile%20name.mkv\
+             &start_ms=61000&cache=window&ahead_s=600&client=client-1&psid=ps-9"
+        );
+        assert!(!auto.url().contains("preset"));
+        for (preset, word) in [(RelayPreset::A, "a"), (RelayPreset::B, "b"), (RelayPreset::C, "c"),
+            (RelayPreset::AA, "aa"), (RelayPreset::BB, "bb"), (RelayPreset::CA, "ca")] {
+            let forced = RelayOpenRequest { preset, ..auto.clone() };
+            assert_eq!(forced.url(), format!("{}&preset={word}", auto.url()), "{preset:?}");
         }
     }
 

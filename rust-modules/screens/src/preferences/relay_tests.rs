@@ -90,7 +90,7 @@ fn rows<Id, A, D>(form: &FormTable<Id, A, D>) -> Vec<(String, String, bool)> {
     form.table.sections.iter().flat_map(|s| s.rows.iter().map(|r| (r.label.to_string(), r.value.clone().unwrap_or_default(), r.disabled))).collect()
 }
 fn values(engine: RelayEngine, cache: RelayCache) -> Values {
-    Values { engine, cache, window: RelayWindow::DEFAULT, fallback: RelayFallback::default(),
+    Values { engine, cache, preset: RelayPreset::Auto, window: RelayWindow::DEFAULT, fallback: RelayFallback::default(),
         address: String::new(), libraries: "None".into(), read_only: false }
 }
 fn built(v: &Values) -> FormTable<RowId, Action, SettingsPage> {
@@ -110,6 +110,7 @@ fn defaults_read_off_and_dim_every_row_below_the_switch() {
         ("Relay player".into(), "Off".into(), false),
         ("Address".into(), "Not set".into(), true),
         ("Libraries".into(), "None".into(), true),
+        ("Preset".into(), "Automatic".into(), true),
         ("Cache".into(), "Window".into(), true),
         ("Window length".into(), "10 min".into(), true),
         ("If the relay is unavailable".into(), "Next player".into(), true),
@@ -124,11 +125,11 @@ fn defaults_read_off_and_dim_every_row_below_the_switch() {
 fn on_makes_the_rows_live_and_whole_file_dims_only_the_window() {
     let _en = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::En);
     let disabled = |v: &Values| rows(&built(v)).into_iter().map(|r| r.2).collect::<Vec<_>>();
-    assert_eq!(disabled(&values(RelayEngine::On, RelayCache::Window)), [false; 6]);
-    assert_eq!(disabled(&values(RelayEngine::On, RelayCache::File)), [false, false, false, false, true, false]);
+    assert_eq!(disabled(&values(RelayEngine::On, RelayCache::Window)), [false; 7]);
+    assert_eq!(disabled(&values(RelayEngine::On, RelayCache::File)), [false, false, false, false, false, true, false]);
     let mut unseated = values(RelayEngine::On, RelayCache::Window);
     unseated.read_only = true;
-    assert_eq!(disabled(&unseated), [true, false, true, true, true, true],
+    assert_eq!(disabled(&unseated), [true, false, true, true, true, true, true],
         "with nobody seated the profile's rows are read-only; the install's address is not");
 }
 
@@ -194,7 +195,7 @@ fn window_length_steps_with_left_and_right_within_its_bounds() {
     assert!(relay_cmds(&step(&mut page, key(Key::Right), window, &at_top, dir)).is_empty(), "20 is the longest");
     let down = step(&mut page, key(Key::Left), window, &at_top, dir);
     assert_eq!(relay_cmds(&down), ["window 19"]);
-    assert_eq!(rows(&page.form)[4].1, "19 min");
+    assert_eq!(rows(&page.form)[5].1, "19 min");
 
     prefs.relay_cache = Some(RelayCache::File);
     let file = inputs(prefs, Vec::new(), "");
@@ -258,7 +259,7 @@ fn every_relay_row_and_sentence_fits_in_every_language() {
             (RelayEngine::On, RelayCache::File, RelayFallback::Standard, RelayWindow::LONGEST, "192.168.100.200:65535", 88),
             (RelayEngine::On, RelayCache::Window, RelayFallback::Next, RelayWindow::LONGEST, "192.168.100.200:65535", 2),
         ] {
-            let v = Values { engine, cache, window: RelayWindow::of_minutes(minutes).unwrap(), fallback, address: address.into(),
+            let v = Values { engine, cache, preset: RelayPreset::CA, window: RelayWindow::of_minutes(minutes).unwrap(), fallback, address: address.into(),
                 libraries: libraries_readout(&[], count), read_only: false };
             out.extend(built(&v).table.app_fit_failures(frame_w, &format!("{tag} relay {engine:?} {cache:?} {fallback:?} {minutes}")));
             let mut draft = TextBuffer::new(address.to_owned(), address.len());
@@ -276,6 +277,7 @@ fn every_relay_row_and_sentence_fits_in_every_language() {
         for (kind, labels) in [
             (PickerKind::RelayEngine, RelayEngine::LADDER.map(engine_label).to_vec()),
             (PickerKind::RelayCache, RelayCache::LADDER.map(cache_label).to_vec()),
+            (PickerKind::RelayPreset, RelayPreset::LADDER.map(preset_label).to_vec()),
             (PickerKind::RelayFallback, RelayFallback::LADDER.map(fallback_label).to_vec()),
         ] {
             let section = labels.iter().fold(plx_ui::table::Section::new(""), |s, l| s.row(Row::new(*l).checked(false)));
@@ -285,7 +287,8 @@ fn every_relay_row_and_sentence_fits_in_every_language() {
         }
         let sentences = [msg::settings_relay_copy(), msg::settings_relay_address_copy(), msg::settings_relay_address_lan(),
             msg::settings_relay_address_form(), msg::settings_relay_not_saved(), msg::settings_relay_libraries_copy(),
-            msg::settings_relay_window_copy(), PickerKind::RelayEngine.copy(), PickerKind::RelayCache.copy(), PickerKind::RelayFallback.copy()];
+            msg::settings_relay_window_copy(), PickerKind::RelayEngine.copy(), PickerKind::RelayCache.copy(), PickerKind::RelayFallback.copy(),
+            PickerKind::RelayPreset.copy()];
         for (titles, copy) in [msg::settings_relay_title(), msg::settings_relay_libraries()].into_iter()
             .flat_map(|title| sentences.iter().map(move |copy| (title, *copy))) {
             let size = theme::size::LABEL;
@@ -363,7 +366,7 @@ fn window_length_steps_from_the_newest_value_sent() {
     assert_eq!((first, second), (11, 12));
     first_reply.send(true).unwrap();
     step(&mut page, tick(), window, &inputs, dir);
-    assert_eq!(rows(&page.form)[4].1, "12 min", "the landed older step does not snap the row back");
+    assert_eq!(rows(&page.form)[5].1, "12 min", "the landed older step does not snap the row back");
     let (third, _) = window_reply(step(&mut page, key(Key::Right), window, &inputs, dir));
     assert_eq!(third, 13);
 }

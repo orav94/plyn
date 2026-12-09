@@ -381,6 +381,40 @@ fn the_playback_engine_row_defaults_to_standard_and_its_picker_saves_the_opt_in(
     plx_media::route::restore_uri_engine(prior);
 }
 
+/// The relay's Preset picker: Automatic then Anime4K's six modes in the template's order, the stored
+/// value checked (Automatic by default), and a pick asks the app to save exactly that value. The
+/// mode names are Anime4K's in every language; only Automatic is translated.
+#[test]
+fn the_relay_preset_picker_lists_the_seven_and_saves_the_pick() {
+    use plx_plex::plex::session::RelayPreset;
+    let _serial = plx_base::testlock::serial();
+    let _en = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+    let _session = plx_plex::plex::session::TempSession::new("pref-relay-preset");
+    let prefs = AudioPreferences::default();
+    let options = field_options(PickerKind::RelayPreset, Quality::Original, DirectPlayMode::Auto, Some(&prefs));
+    assert_eq!(options.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["Automatic", "A", "B", "C", "A+A", "B+B", "C+A"]);
+    assert_eq!(options.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>(), RelayPreset::LADDER.map(Value::RelayPreset).to_vec());
+    assert_eq!(resolve_value(PickerKind::RelayPreset, Quality::Original, DirectPlayMode::Auto, Some(&prefs), crate::registry::empty_fixture()),
+        Value::RelayPreset(RelayPreset::Auto));
+    let stored = crate::registry::ScreenInputs { preferences: Some(plx_plex::plex::session::ProfilePrefs { relay_preset: Some(RelayPreset::BB), ..Default::default() }), ..Default::default() };
+    assert_eq!(resolve_value(PickerKind::RelayPreset, Quality::Original, DirectPlayMode::Auto, Some(&prefs), &stored), Value::RelayPreset(RelayPreset::BB));
+    assert_eq!((PickerKind::RelayPreset.title(), PickerKind::RelayPreset.parent()), ("Preset", SettingsPage::Relay));
+    {
+        let _ru = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::Ru);
+        let ru = field_options(PickerKind::RelayPreset, Quality::Original, DirectPlayMode::Auto, Some(&prefs));
+        assert_eq!(ru[1..].iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["A", "B", "C", "A+A", "B+B", "C+A"]);
+        assert_ne!(ru[0].0, "Automatic");
+    }
+
+    let mut picker = PickerPage::new(EntryId(0), PickerKind::RelayPreset, &crate::registry::capture_fixture());
+    let emitted = drive(&mut picker, ScreenEvent::Activate(5), 5);
+    let saved = emitted.into_iter().find_map(|e| match e.fx {
+        Fx::App(AppFx::Preferences(PreferenceCmd::Choose(plx_media::route::Choice::RelayPreset(preset), _))) => Some(preset),
+        _ => None,
+    });
+    assert_eq!(saved, Some(RelayPreset::BB));
+}
+
 #[test]
 fn the_remote_control_row_defaults_to_on_and_its_picker_saves_the_choice() {
     use plx_plex::plex::session::RemoteControl;

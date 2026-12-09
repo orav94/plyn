@@ -548,6 +548,8 @@ impl FlightRig {
         }
         // The HLS and Auto-Original shapes set the quality preference; the lock is still held (fields drop after this).
         restore_quality(Quality::Original);
+        // A Relay preset pick on the relayed shape stores the preset.
+        super::super::restore_relay_preset(plx_plex::plex::session::RelayPreset::Auto);
     }
 }
 

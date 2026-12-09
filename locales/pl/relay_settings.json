@@ -23,6 +23,9 @@
   "settings.relay.cache.window": "Okno",
   "settings.relay.cache.file": "Cały plik",
   "settings.relay.cache.copy": "Okno przygotowuje kilka minut wokół miejsca odtwarzania. Cały plik przygotowuje cały film, więc przewijanie jest szybsze.",
+  "settings.relay.preset": "Preset",
+  "settings.relay.preset.auto": "Automatyczny",
+  "settings.relay.preset.copy": "Automatyczny wybiera według wysokości wideo: A+A od ok. 1080p, B+B przy ok. 720p, C+A poniżej. A, B i C to pojedyncze tryby Anime4K; A+A, B+B i C+A dodają drugi przebieg. Stały preset działa dla każdego wideo.",
   "settings.relay.window": "Długość okna",
   "settings.relay.window.minutes": {
     "one": "{count} min",

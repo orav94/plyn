@@ -22,6 +22,9 @@
   "settings.relay.cache.window": "Finestra",
   "settings.relay.cache.file": "Fitxer sencer",
   "settings.relay.cache.copy": "Finestra prepara uns minuts al voltant del punt de reproducció. Fitxer sencer prepara tot el vídeo i els salts són més ràpids.",
+  "settings.relay.preset": "Preajust",
+  "settings.relay.preset.auto": "Automàtic",
+  "settings.relay.preset.copy": "Automàtic tria segons l'alçada del vídeo: A+A des d'uns 1080p, B+B cap a 720p, C+A per sota. A, B i C són els modes simples d'Anime4K; A+A, B+B i C+A hi afegeixen una segona passada. Un preajust fix s'usa per a tots els vídeos.",
   "settings.relay.window": "Durada de finestra",
   "settings.relay.window.minutes": {
     "one": "{count} min",

@@ -39,7 +39,7 @@
 //! [`RecentChannelEntry`]) are the other tenants of the door and are declared the same way
 //! ([`MovieTrackMemoryPref`], [`SubtitleOffsetsPref`], [`VersionChoicesPref`], [`RelayChoicesPref`], [`RecentChannelsPref`]).
 use super::{
-    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UriEngine, RelayCache, RelayEngine, RelayFallback, RelayWindow, DeckPress, DirectPlayMode, HdrOverlayBrightness, HideSpoilers, LastLibrary, LibraryOrder, LibraryViews, NativeAudioRefusal, NextEpisodeMode, OpaqueExtensions,
+    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UriEngine, RelayCache, RelayEngine, RelayFallback, RelayPreset, RelayWindow, DeckPress, DirectPlayMode, HdrOverlayBrightness, HideSpoilers, LastLibrary, LibraryOrder, LibraryViews, NativeAudioRefusal, NextEpisodeMode, OpaqueExtensions,
     PlaintextConsent, HoldHintTaught, PlaybackQuality, ServerKeyPin, Session, SkipInterval, SubtitleBackground, SubtitleOffsetEntry, SubtitleOffsets, SubtitlePosition,
     SubtitleSize, SubtitleTone, UiResolution, AnimationSpeed, UnderPosters, VersionChoiceEntry, VersionChoices,
 };
@@ -166,6 +166,10 @@ pub struct Preferences {
     /// [`Preferences::relay_engine`]. Absence is Window.
     #[serde(default, deserialize_with = "de_soft_default", skip_serializing_if = "RelayCache::is_default")]
     pub relay_cache: RelayCache,
+    /// **How the relay processes the picture** ([`RelayPreset`]): a frozen fallback like
+    /// [`Preferences::relay_engine`]. Absence is Automatic (the relay chooses by height).
+    #[serde(default, deserialize_with = "de_soft_default", skip_serializing_if = "RelayPreset::is_default")]
+    pub relay_preset: RelayPreset,
     /// **The relay's cache window ahead of the playhead, in minutes** ([`RelayWindow`], 2 to 20): a
     /// frozen fallback like [`Preferences::relay_engine`]. Absence, and any number outside 2 to 20,
     /// is 10.
@@ -673,13 +677,15 @@ setting!(InstantDpadSeekingPref: InstantDpadSeeking = instant_dpad_seeking, "ins
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
 setting!(UriEnginePref: UriEngine = uri_engine, "uri_engine", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
-// The relay player's four scalars (`relay_options`): per profile like the playback engine, each
+// The relay player's five scalars (`relay_options`): per profile like the playback engine, each
 // with its frozen top-level key as the fallback no build ever wrote.
 setting!(RelayEnginePref: RelayEngine = relay_engine, "relay_engine", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
 setting!(RelayFallbackPref: RelayFallback = relay_fallback, "relay_fallback", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
 setting!(RelayCachePref: RelayCache = relay_cache, "relay_cache", Profile fallback LegacyInstallKey,
+    account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
+setting!(RelayPresetPref: RelayPreset = relay_preset, "relay_preset", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
 setting!(RelayWindowPref: RelayWindow = relay_window_min, "relay_window_min", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
@@ -898,6 +904,7 @@ pub const DESCRIPTORS: &[Descriptor] = &[
     Descriptor::of::<RelayEnginePref>(),
     Descriptor::of::<RelayFallbackPref>(),
     Descriptor::of::<RelayCachePref>(),
+    Descriptor::of::<RelayPresetPref>(),
     Descriptor::of::<RelayWindowPref>(),
     Descriptor::of::<DolbyVisionModePref>(),
     Descriptor::of::<IntroSkipPref>(),
@@ -1916,7 +1923,7 @@ where
     Ok(serde_json::from_value::<InstantDpadSeeking>(v).unwrap_or_default())
 }
 
-/// A soft scalar whose garbage reads as the type's `Default`: the relay's four scalars, whose
+/// A soft scalar whose garbage reads as the type's `Default`: the relay's five scalars, whose
 /// spellings (and, for the window, whose range) this build may not know.
 fn de_soft_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where

@@ -1408,6 +1408,7 @@ pub(crate) fn settings_boot_page(target: &str) -> Option<plx_screens::family::Se
         "relay-libraries" => SettingsPage::RelayLibraries,
         "picker-relay-engine" => SettingsPage::Picker(PickerKind::RelayEngine),
         "picker-relay-cache" => SettingsPage::Picker(PickerKind::RelayCache),
+        "picker-relay-preset" => SettingsPage::Picker(PickerKind::RelayPreset),
         "picker-relay-fallback" => SettingsPage::Picker(PickerKind::RelayFallback),
         "picker-skip-interval" => SettingsPage::Picker(PickerKind::SkipInterval),
         "picker-remote-control" => SettingsPage::Picker(PickerKind::RemoteControl),
@@ -1881,6 +1882,15 @@ fn menu_arm(app: &mut App, fr: &mut Frame) {
             crate::app::bridge::open_player_overlay(&mut app.player.session, app.runtime.metadata_view(), &mut app.pages, plx_screens::player::overlay::OverlayKind::More { page: None });
             pin_headless_hud(app, fr.now, None);
         }
+        // `plxnative-more-relayed=<preset>` (`A+A` when empty): the More menu of a relayed play,
+        // its Relay switch On and the Relay preset row under it reading the stored preset and
+        // `<preset>`. The simulator has no relay, so the play on screen is MARKED relayed (the
+        // route row and the menu read it); a pick re-plans it as any play.
+        #[cfg(feature = "devtriggers")]
+        if let Some(preset) = plx_base::devtrig::read("more-relayed") {
+            stage_relayed_more(app, if preset.is_empty() { "A+A" } else { &preset });
+            pin_headless_hud(app, fr.now, None);
+        }
         if plx_base::devtrig::flag("info") {
             crate::app::bridge::toggle_player_section(&mut app.pages, plx_appkit::player_hud::command::Section::Info);
             pin_headless_hud(app, fr.now, Some(0));
@@ -1890,6 +1900,18 @@ fn menu_arm(app: &mut App, fr: &mut Frame) {
             pin_headless_hud(app, fr.now, Some(1));
         }
     }
+}
+
+#[cfg(feature = "devtriggers")]
+fn stage_relayed_more(app: &mut App, preset: &str) {
+    let ps = &mut app.player.session;
+    let rk = plx_media::route::cur_rk(ps);
+    plx_media::route::stage_relayed_play(ps, plx_media::route::RelayedPlay {
+        session: "dev".into(), preset: preset.to_owned(), width: 3840, height: 2160,
+    }, &rk);
+    plx_base::eventlog::log(&format!("more-relayed: staged a relayed play ({preset}) on {rk}"));
+    crate::app::bridge::open_player_overlay(ps, app.runtime.metadata_view(), &mut app.pages,
+        plx_screens::player::overlay::OverlayKind::More { page: None });
 }
 
 /// `/tmp/plxnative-menupick=<tab>,<target>`: `target` is either an absolute `TableView` row

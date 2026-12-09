@@ -116,6 +116,7 @@ fn every_marker_names_its_own_field() {
     check_row::<super::RelayEnginePref>(super::RelayEngine::On);
     check_row::<super::RelayFallbackPref>(super::RelayFallback::Standard);
     check_row::<super::RelayCachePref>(super::RelayCache::File);
+    check_row::<super::RelayPresetPref>(super::RelayPreset::BB);
     check_row::<super::RelayWindowPref>(super::RelayWindow::of_minutes(17).unwrap());
     check_row::<DolbyVisionModePref>(DolbyVisionMode::Off);
     check_row::<super::IntroSkipPref>(super::MarkerSkipMode::Automatic);
@@ -135,7 +136,7 @@ fn every_marker_names_its_own_field() {
     check_row::<UiResolutionPref>(UiResolution::Hd720);
     check_row::<AnimationSpeedPref>(AnimationSpeed::Fastest);
     check_row::<HoldHintTaughtPref>(HoldHintTaught { card: true, pill: false });
-    // The table lists these thirty-two `Setting` rows, the six list rows below, the five
+    // The table lists these thirty-three `Setting` rows, the six list rows below, the five
     // memory-door rows (`TrackMemoryPref`, whose field check is
     // `track_memory_tests::the_list_row_names_its_own_field`, `MovieTrackMemoryPref`, checked by
     // `track_memory_tests::the_movie_row_names_its_own_field`, `RecentChannelsPref`, checked by
@@ -145,7 +146,7 @@ fn every_marker_names_its_own_field() {
     // `relay_choices_tests::the_relay_choices_row_names_its_own_field`) and the per-profile record list
     // (`ProfilePrefsPref`, `profile_prefs_tests::nothing_picked_serializes_to_no_key`): a row needs
     // its line in one of the four places.
-    assert_eq!(DESCRIPTORS.len(), 32 + 6 + 5 + 1 + 1 + 1 + 1,
+    assert_eq!(DESCRIPTORS.len(), 33 + 6 + 5 + 1 + 1 + 1 + 1,
         "plus `HudSelectionPref`, a `String` row checked by `profile_prefs_tests`, and `RelayAddressPref`, checked by \
          `the_relay_address_row_names_its_own_field_is_install_wide_and_omitted_while_empty`");
 }
@@ -283,6 +284,7 @@ fn the_declared_live_and_settings_facts_are_the_ones_main_has() {
         ("relay_engine", Some(Confirm)),
         ("relay_fallback", Some(Confirm)),
         ("relay_cache", Some(Confirm)),
+        ("relay_preset", Some(Confirm)),
         ("relay_window_min", Some(Confirm)),
     ] {
         let d = row(key);
@@ -424,6 +426,7 @@ fn garbage_fixtures() -> Vec<(&'static str, Vec<Value>)> {
         ("relay_engine", generic()),
         ("relay_fallback", generic()),
         ("relay_cache", generic()),
+        ("relay_preset", generic()),
         // 17 is a VALID window, so the window's garbage is its own: out of range, a fraction, the rest.
         ("relay_window_min", vec![Value::Null, json!("zzz-not-a-spelling"), json!("10"), json!(1), json!(21), json!(0), json!(-4), json!(2.5),
             json!(true), json!([1, "x"]), json!({"unexpected": 1})]),

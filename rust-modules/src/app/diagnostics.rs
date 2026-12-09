@@ -2124,8 +2124,8 @@ mod tests {
         }
     }
 
-    /// A relayed play's route line names the relay, its preset and its output height; every other
-    /// play's is unchanged.
+    /// A relayed play's route line names the relay, its preset (a forced one too, by the relay's
+    /// own name for it) and its output height; every other play's is unchanged.
     #[test]
     fn route_line_says_a_relayed_play_is_relayed() {
         let _g = plx_base::testlock::serial();
@@ -2137,6 +2137,13 @@ mod tests {
             session: "5f2c".into(), preset: "A+A".into(), width: 3840, height: 2160,
         }));
         assert_eq!(route_line(&session, &d), "Relayed · A+A · 2160p");
+        // a forced preset reads as the relay names it: a single mode, a doubled one
+        for (preset, want) in [("B+B", "Relayed · B+B · 2160p"), ("A", "Relayed · A · 2160p")] {
+            plx_media::route::set_relayed_for_test(&mut session.ps, Some(plx_media::route::RelayedPlay {
+                session: "5f2c".into(), preset: preset.into(), width: 3840, height: 2160,
+            }));
+            assert_eq!(route_line(&session, &d), want);
+        }
         plx_media::route::set_relayed_for_test(&mut session.ps, None);
         assert!(!route_line(&session, &d).contains("Relayed"));
     }

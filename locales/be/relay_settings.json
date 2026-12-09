@@ -23,6 +23,9 @@
   "settings.relay.cache.window": "Акно",
   "settings.relay.cache.file": "Увесь файл",
   "settings.relay.cache.copy": "Акно рыхтуе некалькі хвілін вакол месца прайгравання. Увесь файл рыхтуе ўсё відэа, і пераходы хутчэйшыя.",
+  "settings.relay.preset": "Прэсэт",
+  "settings.relay.preset.auto": "Аўтаматычна",
+  "settings.relay.preset.copy": "Аўтаматычна — па вышыні відэа: A+A прыкладна з 1080p, B+B каля 720p, C+A ніжэй. A, B і C — адзіночныя рэжымы Anime4K; A+A, B+B і C+A дадаюць другі праход. Выбраны прэсэт ужываецца для ўсіх відэа.",
   "settings.relay.window": "Даўжыня акна",
   "settings.relay.window.minutes": {
     "one": "{count} хв",
