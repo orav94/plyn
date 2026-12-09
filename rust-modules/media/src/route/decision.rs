@@ -7693,11 +7693,19 @@ fn retire_hls_encoder_keep_source(ps: &PlaybackSession, encoder: String) {
 pub fn is_relayed(ps: &PlaybackSession) -> bool {
     relayed_play(ps).is_some()
 }
+/// **The developer scenario's relayed play** (`plxnative-more-relayed`, `dev::scenarios::menu_arm`):
+/// the simulator has no relay, so the play on screen is marked relayed with `play` and the Relay
+/// row offered for `rating_key`, and the player menu reads it as a relayed play's. A plain setter
+/// of session state, compiled in every build like the rest of the session; only that scenario
+/// calls it.
+pub fn stage_relayed_play(ps: &mut PlaybackSession, play: super::RelayedPlay, rating_key: &str) {
+    ps.tsession.clear();
+    ps.cur_relay = Some(play);
+    ps.relay_toggle = Some(super::RelayToggle { rating_key: rating_key.to_owned() });
+}
 /// Test-only: make the session's play relayed (or not) without resolving one. A relayed play has no
-/// transcode session, so making one relayed clears it. Also the developer scenario's way to show
-/// the player menu of a relayed play in the simulator, which has no relay
-/// (`plxnative-more-relayed`, `dev::scenarios::menu_arm`).
-#[cfg(any(test, feature = "test-support", feature = "devtriggers"))]
+/// transcode session, so making one relayed clears it.
+#[cfg(any(test, feature = "test-support"))]
 pub fn set_relayed_for_test(ps: &mut PlaybackSession, play: Option<super::RelayedPlay>) {
     if play.is_some() {
         ps.tsession.clear();
@@ -7710,9 +7718,8 @@ pub fn set_relayed_for_test(ps: &mut PlaybackSession, play: Option<super::Relaye
 pub fn relay_toggle(ps: &PlaybackSession) -> Option<bool> {
     ps.relay_toggle.as_ref().map(|_| is_relayed(ps))
 }
-/// Test-only: offer the Relay row for `rating_key` (or none) without resolving a play; also the
-/// developer scenario's (`plxnative-more-relayed`).
-#[cfg(any(test, feature = "test-support", feature = "devtriggers"))]
+/// Test-only: offer the Relay row for `rating_key` (or none) without resolving a play.
+#[cfg(any(test, feature = "test-support"))]
 pub fn set_relay_toggle_for_test(ps: &mut PlaybackSession, rating_key: Option<&str>) {
     ps.relay_toggle = rating_key.map(|rk| super::RelayToggle { rating_key: rk.to_owned() });
 }

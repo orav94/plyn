@@ -1906,10 +1906,9 @@ fn menu_arm(app: &mut App, fr: &mut Frame) {
 fn stage_relayed_more(app: &mut App, preset: &str) {
     let ps = &mut app.player.session;
     let rk = plx_media::route::cur_rk(ps);
-    plx_media::route::set_relayed_for_test(ps, Some(plx_media::route::RelayedPlay {
+    plx_media::route::stage_relayed_play(ps, plx_media::route::RelayedPlay {
         session: "dev".into(), preset: preset.to_owned(), width: 3840, height: 2160,
-    }));
-    plx_media::route::set_relay_toggle_for_test(ps, Some(&rk));
+    }, &rk);
     plx_base::eventlog::log(&format!("more-relayed: staged a relayed play ({preset}) on {rk}"));
     crate::app::bridge::open_player_overlay(ps, app.runtime.metadata_view(), &mut app.pages,
         plx_screens::player::overlay::OverlayKind::More { page: None });
