@@ -12984,8 +12984,10 @@ fn request_after_release(ps: &mut PlaybackSession,
 /// The Auto supervisor does not watch a relayed play (it is not an Auto Original), so the
 /// progressive hold would otherwise hold it for as long as the relay trickles; this bound, not an
 /// HLS exit, ends it, and the pump hands the play to the next player. Before the first picture the
-/// open's own bounds answer a relay that starves it: the Load budget (`LoadRefusal::TimedOut`) and
-/// the reader's silence (`SourceBudget::RELAYED`), both of which reach the same handoff.
+/// open's own bounds answer a relay that starves it, and both reach the same handoff: the Load
+/// budget (`LoadRefusal::TimedOut`: Load's return, then `loadCompleted`, 20 s each) and the reader's
+/// silence (`SourceBudget::RELAYED`). A relay that trickles bytes after `loadCompleted` without
+/// ever giving a picture is bounded by neither.
 pub fn relay_starved(ps: &mut PlaybackSession, now_ms: u32) -> bool {
     let holding = is_relayed(ps) && ps.readout().raw().frames > 0
         && crate::player::state(ps) == plx_playback_contract::readout::PlaybackState::Buffering;
