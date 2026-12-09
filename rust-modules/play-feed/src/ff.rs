@@ -48,10 +48,16 @@ impl DemuxTransport {
         Self { range, credential_gate, budget: SourceBudget::ORDINARY }
     }
 
-    /// The same transport with a progressive body's patience replaced ([`SourceBudget::RELAYED`]
-    /// for a relayed source).
-    pub fn with_budget(self, budget: SourceBudget) -> Self {
-        Self { budget, ..self }
+    /// The same transport with the progressive-body patience of its source:
+    /// [`SourceBudget::RELAYED`] for a relayed source, [`SourceBudget::ORDINARY`] for every other.
+    pub fn for_source(self, relayed: bool) -> Self {
+        Self { budget: SourceBudget::for_source(relayed), ..self }
+    }
+
+    /// What the progressive reader's [`AvioState`] is given from this transport: the silence that
+    /// counts as a cut, and the reopen budget at one byte.
+    pub fn body_patience(&self) -> (std::time::Duration, HealBudget) {
+        (self.budget.silence, HealBudget::limited(self.budget.heal_attempts))
     }
 }
 
@@ -67,8 +73,9 @@ impl SourceBudget {
     /// Every source but the relay's: 15 s of silence, then three reopens.
     pub const ORDINARY: Self = Self { silence: BODY_SILENCE, heal_attempts: BODY_HEAL_ATTEMPTS };
     /// A relayed source (CONTRACT, "First byte"): 8 s of silence is a cut, then one reopen, then
-    /// the failure that hands the play to the next player. A silent relay is let go in about 10 s,
-    /// where the ordinary budget would freeze the picture for up to a minute.
+    /// the failure that hands the play to the next player. A relay that goes silent is let go after
+    /// 8 s, or about 16 s when its one reopen is accepted and then silent too, where the ordinary
+    /// budget (15 s, three reopens) would freeze the picture for up to a minute.
     pub const RELAYED: Self = Self { silence: std::time::Duration::from_secs(8), heal_attempts: 1 };
 
     pub fn for_source(relayed: bool) -> Self {
@@ -7286,6 +7293,7 @@ pub fn demux(
 
                 session.media().record(&format!("ff: open ms={}", open_began.elapsed().as_millis()));
 
+                let (body_silence, heal) = transport.body_patience();
                 let mut state = Box::new(AvioState {
                     src,
                     range: Arc::clone(&transport.range),
@@ -7306,8 +7314,8 @@ pub fn demux(
                     bounce: Vec::new(),
                     bounce_pos: 0,
                     parked_at_end: false,
-                    body_silence: transport.budget.silence,
-                    heal: HealBudget::limited(transport.budget.heal_attempts),
+                    body_silence,
+                    heal,
                 });
                 let buf = av_malloc(65536) as *mut u8;
                 if buf.is_null() {

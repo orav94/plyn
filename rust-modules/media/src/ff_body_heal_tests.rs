@@ -45,6 +45,10 @@ enum Reopen {
     Full200,
     /// A 206 whose `Content-Range` starts at byte 0, whatever was asked.
     WrongStart,
+    /// A 206 head for the `Range`, then not a byte more on a connection held open.
+    Silent,
+    /// The request is read and the connection closed with no answer.
+    Refused,
 }
 
 const SHORT_HEAD: &[u8] =
@@ -99,6 +103,9 @@ impl ShortBody {
                     }
                     continue;
                 }
+                if reopen == Reopen::Refused {
+                    continue;
+                }
                 let from = head
                     .split("Range: bytes=")
                     .nth(1)
@@ -106,7 +113,8 @@ impl ShortBody {
                     .and_then(|n| n.trim().parse::<usize>().ok())
                     .unwrap_or(0);
                 let rest = match reopen {
-                    Reopen::Stuck => &[][..],
+                    Reopen::Stuck | Reopen::Refused => &[][..],
+                    Reopen::Silent => &BODY[from.min(BODY.len())..],
                     Reopen::Full200 | Reopen::WrongStart => BODY,
                     Reopen::Honest => &BODY[from.min(BODY.len())..],
                 };
@@ -124,6 +132,12 @@ impl ShortBody {
                     rest.len()
                 )
                 .into_bytes();
+                if reopen == Reopen::Silent {
+                    let _ = s.write_all(&reply);
+                    let _ = s.flush();
+                    held.push(s);
+                    continue;
+                }
                 reply.extend_from_slice(rest);
                 let _ = s.write_all(&reply);
                 let _ = s.flush();
@@ -247,30 +261,68 @@ fn a_cut_no_reopen_crosses_is_a_transport_failure_not_the_end_of_the_file() {
     });
 }
 
-/// **A relayed source gives a cut up after one reopen** (CONTRACT, "First byte"), where every
-/// other source tries three: against a server whose every reopen brings nothing back, the relayed
-/// budget fails the read after a single reopen, so the play reaches the next player in seconds.
-/// The budgets themselves: 8 s of silence for the relay, 15 s for every other source.
+/// **The reader takes its patience from the transport the demux worker is handed** (CONTRACT,
+/// "First byte"): a relayed source's transport gives the `AvioState` 8 s of silence and one reopen,
+/// every other source's 15 s and three.
+#[test]
+fn the_reader_takes_a_relayed_sources_shorter_patience_from_its_transport() {
+    use plx_play_feed::DemuxTransport;
+    let transport = || DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE);
+    let patience = |t: DemuxTransport| {
+        let (silence, heal) = t.body_patience();
+        (silence.as_secs(), heal.limit, heal.spent)
+    };
+    assert_eq!(patience(transport().for_source(true)), (8, 1, 0), "a relayed source");
+    assert_eq!(patience(transport().for_source(false)), (15, BODY_HEAL_ATTEMPTS, 0), "any other source");
+    assert_eq!(patience(transport()), (15, BODY_HEAL_ATTEMPTS, 0), "a transport no source was named for");
+}
+
+/// Reads a body cut at byte 4 whose reopens the server answers as `reopen` (the first connection
+/// held silent when `hold`), with the reopen budget of a relayed or an ordinary source's transport
+/// and the fixture's short silence. The bytes read, the terminal answer and the reopens made.
+fn read_cut_body(hold: bool, reopen: Reopen, relayed: bool) -> (Vec<u8>, c_int, usize) {
+    let transport = plx_play_feed::DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE)
+        .for_source(relayed);
+    let srv = ShortBody::start_with(SHORT_HEAD, hold, reopen);
+    let (got, end) = with_budgeted_source(srv.port, BODY.len() as i64, transport.body_patience().1, read_to_end);
+    (got, end, srv.heads().len() - 1)
+}
+
+/// **A relayed source gives a cut up after one reopen**, where every other source tries three:
+/// against a server whose every reopen brings nothing back, the relayed budget fails the read after
+/// a single reopen, so the play reaches the next player in seconds.
 #[test]
 fn a_relayed_source_gives_a_cut_up_after_one_reopen() {
-    use plx_play_feed::SourceBudget;
-    assert_eq!((SourceBudget::RELAYED.silence.as_secs(), SourceBudget::RELAYED.heal_attempts), (8, 1));
-    assert_eq!((SourceBudget::ORDINARY.silence.as_secs(), SourceBudget::ORDINARY.heal_attempts), (15, BODY_HEAL_ATTEMPTS));
-    assert_eq!(SourceBudget::for_source(false), SourceBudget::ORDINARY, "only a relayed source is changed");
     let _serial = plx_base::testlock::serial();
-    let reopens = |budget: SourceBudget| {
-        let srv = ShortBody::start(SHORT_HEAD, false, true);
-        with_budgeted_source(srv.port, BODY.len() as i64, HealBudget::limited(budget.heal_attempts), |op| {
-            let (got, end) = read_to_end(op);
-            assert_eq!(got, b"ABCD");
-            assert_eq!(end, AVERROR_IO, "the cut is a transport failure");
-        });
-        srv.heads().len() - 1
-    };
-    let relayed = reopens(SourceBudget::for_source(true));
-    let ordinary = reopens(SourceBudget::ORDINARY);
-    assert_eq!(relayed, 1, "one reopen, then the handoff");
+    let (got, end, relayed) = read_cut_body(false, Reopen::Stuck, true);
+    assert_eq!((got.as_slice(), end, relayed), (&b"ABCD"[..], AVERROR_IO, 1), "one reopen, then the handoff");
+    let (got, end, ordinary) = read_cut_body(false, Reopen::Stuck, false);
+    assert_eq!((got.as_slice(), end), (&b"ABCD"[..], AVERROR_IO));
     assert!(ordinary > relayed && ordinary <= BODY_HEAL_ATTEMPTS as usize, "ordinary={ordinary}");
+}
+
+/// **A relay that goes silent, and stays silent on its reopen, is a transport failure after one
+/// reopen**: the read ends `AVERROR_IO` rather than waiting out three more silences.
+#[test]
+fn a_relayed_source_that_goes_silent_fails_after_one_reopen() {
+    let _serial = plx_base::testlock::serial();
+    let (got, end, relayed) = read_cut_body(true, Reopen::Silent, true);
+    assert_eq!((got.as_slice(), end, relayed), (&b"ABCD"[..], AVERROR_IO, 1), "one silent reopen, then the handoff");
+    let (got, end, ordinary) = read_cut_body(true, Reopen::Silent, false);
+    assert_eq!((got.as_slice(), end), (&b"ABCD"[..], AVERROR_IO));
+    assert!(ordinary > relayed && ordinary <= BODY_HEAL_ATTEMPTS as usize, "ordinary={ordinary}");
+}
+
+/// **A relay that refuses the reopen is a transport failure** with the relayed budget spent on that
+/// one refusal.
+#[test]
+fn a_relayed_source_that_refuses_the_reopen_fails_at_once() {
+    let _serial = plx_base::testlock::serial();
+    let (got, end, relayed) = read_cut_body(false, Reopen::Refused, true);
+    assert_eq!((got.as_slice(), end, relayed), (&b"ABCD"[..], AVERROR_IO, 1), "the one refused reopen, then the handoff");
+    let (_, end, ordinary) = read_cut_body(false, Reopen::Refused, false);
+    assert_eq!(end, AVERROR_IO);
+    assert!(ordinary >= relayed, "ordinary={ordinary}");
 }
 
 /// A progressive transcode (`start.mkv`) is read through this same AVIO with no length. It cannot
