@@ -21,7 +21,7 @@ every title as before. The stored keys and their scopes are in
   **Whole file** prepares the whole title. **Window length** (2 to 20 minutes, 10 by default) sizes
   the window and is dim under Whole file.
 - **If the relay is unavailable** (per profile): **Next player** tries the next player in the order
-  (Experimental, then Standard); **Standard** goes straight to the standard player.
+  (the Playback engine row's choice); **Standard** goes straight to the standard player.
 
 ## What is relayed, and what is sent
 
