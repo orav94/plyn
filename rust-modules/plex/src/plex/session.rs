@@ -4641,12 +4641,12 @@ fn read_identity(read: &ReadState) -> Vec<u8> {
         ReadState::Missing => vec![0],
         ReadState::Blocked => vec![1],
         ReadState::Locked { kept } => [vec![1], kept.language.tag().as_bytes().to_vec(), kept.ui_resolution.tag().as_bytes().to_vec(),
-            kept.animation_speed.tag().as_bytes().to_vec()].concat(),
+            kept.animation_speed.tag().as_bytes().to_vec(), vec![0], kept.relay_address.as_bytes().to_vec()].concat(),
         // Its own bucket, distinct from both Missing and Locked/Blocked: a concurrent transition
         // into or out of Cleared must be detectable by `DeferredLoad::apply`'s identity check, not
         // silently matched against whichever of those two buckets it happens to share a vec! with.
         ReadState::Cleared { kept } => [vec![2], kept.language.tag().as_bytes().to_vec(), kept.ui_resolution.tag().as_bytes().to_vec(),
-            kept.animation_speed.tag().as_bytes().to_vec()].concat(),
+            kept.animation_speed.tag().as_bytes().to_vec(), vec![0], kept.relay_address.as_bytes().to_vec()].concat(),
         ReadState::Ready { session, .. } => serde_json::to_vec(&**session).expect("Session serialization"),
     }
 }
@@ -5744,7 +5744,7 @@ pub fn clear_for_erase(all_local: bool, retry: Option<Retained>) -> Erasure {
     let native = storage_authority() == Authority::Helper;
     // File backends need a credential-free resource before the credential file disappears.
     let mut preference_failures = Vec::new();
-    if !all_local && !native && !install_preferences::save(kept) {
+    if !all_local && !native && !install_preferences::save(&kept) {
         preference_failures.push("install preferences could not be retained".into());
     }
     // Signing out changes what `peek` answers exactly as durably as a save does — and it must drop
@@ -5864,7 +5864,7 @@ pub fn clear_for_erase(all_local: bool, retry: Option<Retained>) -> Erasure {
     if let ClearOutcome::Durable { legacy_swept: complete } = &mut outcome {
         *complete &= legacy_swept;
     }
-    let mut retained = kept;
+    let mut retained = kept.clone();
     if all_local {
         // Native ClearTenure deliberately retains preferences. Remove only language with a
         // public-only, same-generation CAS after confirmed clearing, never ReplaceAuth.
@@ -5879,10 +5879,11 @@ pub fn clear_for_erase(all_local: bool, retry: Option<Retained>) -> Erasure {
             if !native {
                 retained.ui_resolution = UiResolution::Auto;
                 retained.animation_speed = AnimationSpeed::Normal;
+                retained.relay_address.clear();
             }
         }
     } else if native && !matches!(outcome, ClearOutcome::Durable { .. })
-        && !install_preferences::save(kept) {
+        && !install_preferences::save(&kept) {
         // A failed helper clear can still leave only an explicitly supported file fallback.
         preference_failures.push("fallback install preferences could not be retained".into());
     }
@@ -6560,8 +6561,8 @@ mod ui_resolution_tests {
     /// language, in the cached session `peek` serves and in the owned one a writer starts from.
     #[test]
     fn a_signed_out_read_carries_the_resolution_like_the_language() {
-        let kept = Retained { language: plx_os::i18n::Preference::Be, ui_resolution: UiResolution::Sd540, animation_speed: AnimationSpeed::Fastest };
-        for read in [ReadState::Cleared { kept }, ReadState::Locked { kept }] {
+        let kept = Retained { language: plx_os::i18n::Preference::Be, ui_resolution: UiResolution::Sd540, animation_speed: AnimationSpeed::Fastest, ..Default::default() };
+        for read in [ReadState::Cleared { kept: kept.clone() }, ReadState::Locked { kept: kept.clone() }] {
             for session in [session_from_read(&read), (*session_of(&read)).clone()] {
                 assert_eq!(session.language, plx_os::i18n::Preference::Be);
                 assert_eq!(session.ui_resolution(), UiResolution::Sd540);
@@ -6569,12 +6570,15 @@ mod ui_resolution_tests {
                 assert!(session.account_token.is_empty());
             }
         }
-        let other = Retained { ui_resolution: UiResolution::Hd720, ..kept };
-        assert_ne!(read_identity(&ReadState::Cleared { kept }), read_identity(&ReadState::Cleared { kept: other }),
+        let other = Retained { ui_resolution: UiResolution::Hd720, ..kept.clone() };
+        assert_ne!(read_identity(&ReadState::Cleared { kept: kept.clone() }), read_identity(&ReadState::Cleared { kept: other }),
             "a change of resolution is a change of identity for a deferred load");
-        let slower = Retained { animation_speed: AnimationSpeed::Normal, ..kept };
-        assert_ne!(read_identity(&ReadState::Locked { kept }), read_identity(&ReadState::Locked { kept: slower }),
+        let slower = Retained { animation_speed: AnimationSpeed::Normal, ..kept.clone() };
+        assert_ne!(read_identity(&ReadState::Locked { kept: kept.clone() }), read_identity(&ReadState::Locked { kept: slower }),
             "and so is a change of Animation speed");
+        let relayed = Retained { relay_address: "http://192.168.1.20:8787".into(), ..kept.clone() };
+        assert_ne!(read_identity(&ReadState::Cleared { kept: kept.clone() }), read_identity(&ReadState::Cleared { kept: relayed }),
+            "and so is a change of the relay's address");
     }
 
     /// The retained file holds the Animation speed beside the resolution, soft like it: a spelling
@@ -6597,12 +6601,47 @@ mod ui_resolution_tests {
             std::fs::write(&path, body).unwrap();
             assert_eq!(install_preferences::load().map(|kept| (kept.language, kept.animation_speed)), Some((be, speed)), "{body}");
         }
-        let kept = Retained { language: be, ui_resolution: UiResolution::Auto, animation_speed: AnimationSpeed::Fastest };
-        assert!(install_preferences::save(kept));
+        let kept = Retained { language: be, ui_resolution: UiResolution::Auto, animation_speed: AnimationSpeed::Fastest, ..Default::default() };
+        assert!(install_preferences::save(&kept));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"version":1,"language":"be","animation_speed":"fastest"}"#);
-        assert_eq!(install_preferences::load(), Some(kept));
-        assert!(install_preferences::save(Retained { animation_speed: AnimationSpeed::Normal, ..kept }));
+        assert_eq!(install_preferences::load(), Some(kept.clone()));
+        assert!(install_preferences::save(&Retained { animation_speed: AnimationSpeed::Normal, ..kept.clone() }));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"version":1,"language":"be"}"#, "Normal is not written");
+        redirect_candidates_for_test(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The retained file keeps the relay's address beside the language (a sign-out keeps it,
+    /// review relay-prefs-R1-1): written normalized, read back through the relay parser, so an
+    /// address it refuses (or a non-string) costs the address and never the language, and an install
+    /// with none writes nothing for it.
+    #[test]
+    fn the_retained_file_is_soft_about_the_relay_address() {
+        let _serial = plx_base::testlock::serial();
+        let dir = std::env::temp_dir().join(format!("plx-retained-relay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        redirect_candidates_for_test(Some(vec![dir.join("auth.json")]));
+        let path = dir.join("auth.language.json");
+        let be = plx_os::i18n::Preference::Be;
+        for (body, address) in [
+            (r#"{"version":1,"language":"be","relay_address":"http://8.8.8.8:8787"}"#, ""),
+            (r#"{"version":1,"language":"be","relay_address":17}"#, ""),
+            (r#"{"version":1,"language":"be","relay_address":"192.168.1.20"}"#, "http://192.168.1.20:8787"),
+            (r#"{"version":1,"language":"be","relay_address":"http://10.0.0.5:9000"}"#, "http://10.0.0.5:9000"),
+        ] {
+            std::fs::write(&path, body).unwrap();
+            assert_eq!(install_preferences::load().map(|kept| (kept.language, kept.relay_address)),
+                Some((be, address.to_owned())), "{body}");
+        }
+        let kept = Retained { language: be, relay_address: "http://192.168.1.20:8787".into(), ..Default::default() };
+        assert!(install_preferences::save(&kept));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(),
+            r#"{"version":1,"language":"be","relay_address":"http://192.168.1.20:8787"}"#);
+        assert_eq!(install_preferences::load(), Some(kept.clone()));
+        assert_eq!(kept.into_session().prefs.relay_address, "http://192.168.1.20:8787", "the signed-out session carries it");
+        assert!(install_preferences::save(&Retained { relay_address: String::new(), ..kept }));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"version":1,"language":"be"}"#, "empty is not written");
         redirect_candidates_for_test(None);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -6625,9 +6664,9 @@ mod ui_resolution_tests {
         ] {
             std::fs::write(&path, body).unwrap();
             let loaded = install_preferences::load();
-            assert_eq!(loaded, Some(Retained { language, ui_resolution: resolution, animation_speed: Default::default() }), "{body}");
+            assert_eq!(loaded, Some(Retained { language, ui_resolution: resolution, animation_speed: Default::default(), ..Default::default() }), "{body}");
         }
-        assert!(install_preferences::save(Retained { language: plx_os::i18n::Preference::Be, ui_resolution: UiResolution::Auto, animation_speed: Default::default() }));
+        assert!(install_preferences::save(&Retained { language: plx_os::i18n::Preference::Be, ui_resolution: UiResolution::Auto, animation_speed: Default::default(), ..Default::default() }));
         assert!(!std::fs::read_to_string(&path).unwrap().contains("ui_resolution"), "Automatic is not written");
         redirect_candidates_for_test(None);
         let _ = std::fs::remove_dir_all(&dir);

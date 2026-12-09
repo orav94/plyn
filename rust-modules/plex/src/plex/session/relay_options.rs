@@ -171,9 +171,9 @@ impl<'de> Deserialize<'de> for RelayWindow {
 
 /// One library the relay takes, named the way [`super::OrderedLib`] and the Favorite libraries pins
 /// name one: by the server's `machineIdentifier` and the section key, never by a table index or a
-/// registry slot. A new struct, so it carries no flatten `extensions`.
+/// registry slot. A new struct, so it carries no flatten `extensions`. Both fields are required: a
+/// stored element missing either is not a library and is dropped alone ([`de_soft_relay_libraries`]).
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq, Eq, Hash)]
-#[serde(default)]
 pub struct RelayLibrary {
     pub machine_id: String,
     pub key: i64,
@@ -192,7 +192,8 @@ pub const RELAY_LIBRARIES_BUDGET_BYTES: usize = 2_048;
 /// server this app can name, and is dropped rather than cut: a cut identifier would name nothing.
 const MACHINE_ID_BYTES: usize = 128;
 
-/// **A selection as it is stored**: entries with an empty or over-long `machine_id` dropped, each
+/// **A selection as it is stored**: entries with an empty or over-long `machine_id` or a section key
+/// that is not positive (no server names a section 0 or below) dropped, each
 /// library once (first occurrence kept, order kept), then cut from the end to
 /// [`RELAY_LIBRARIES_BUDGET_BYTES`]. The writer and the reader both apply it, so what is stored is
 /// what is read.
@@ -200,7 +201,7 @@ pub fn normalize_relay_libraries(entries: Vec<RelayLibrary>) -> Vec<RelayLibrary
     let mut seen = std::collections::HashSet::new();
     let mut out: Vec<RelayLibrary> = entries
         .into_iter()
-        .filter(|l| !l.machine_id.is_empty() && l.machine_id.len() <= MACHINE_ID_BYTES)
+        .filter(|l| !l.machine_id.is_empty() && l.machine_id.len() <= MACHINE_ID_BYTES && l.key > 0)
         .filter(|l| seen.insert((l.machine_id.clone(), l.key)))
         .collect();
     while logical(&out) > RELAY_LIBRARIES_BUDGET_BYTES {
@@ -290,7 +291,7 @@ mod tests {
         assert!(logical(&kept) <= RELAY_LIBRARIES_BUDGET_BYTES);
         assert_eq!(kept[..], huge[..kept.len()], "the first entries are the ones kept");
         // A real selection (40-hex machine ids) of thirty libraries fits whole.
-        let real: Vec<RelayLibrary> = (0..30).map(|k| RelayLibrary { machine_id: "a".repeat(40), key: k }).collect();
+        let real: Vec<RelayLibrary> = (1..=30).map(|k| RelayLibrary { machine_id: "a".repeat(40), key: k }).collect();
         assert_eq!(normalize_relay_libraries(real.clone()), real);
     }
 
@@ -306,7 +307,8 @@ mod tests {
             assert!(host.libs.is_empty());
         }
         let host: Host = serde_json::from_value(json!({ "libs": [
-            {"machine_id": "m", "key": 5}, 7, "x", {"machine_id": 3, "key": 1}, {"machine_id": "n", "key": "z"}, {"key": 9}
+            {"machine_id": "m", "key": 5}, 7, "x", {"machine_id": 3, "key": 1}, {"machine_id": "n", "key": "z"}, {"key": 9},
+            {"machine_id": "m1"}, {"machine_id": "m2", "key": 0}, {"machine_id": "m3", "key": -4}
         ] })).unwrap();
         assert_eq!(host.libs, vec![RelayLibrary { machine_id: "m".into(), key: 5 }]);
     }
