@@ -10,5 +10,9 @@
   "player.relay.failed": {
     "value": "Shader relay stopped. Continuing on another player.",
     "description": "System toast over the player, once per play, when a play coming through the PC shader relay failed (before or during playback) and continues by itself on the next player at the same position. No placeholders. At most 120 characters, about 40 per line, three lines."
+  },
+  "player.relay.toggle": {
+    "value": "Shader relay",
+    "description": "Switch row in the player's overflow (…) menu, shown while the PC shader relay player is on: On when this title plays through the relay, Off when it does not. Flipping it reloads the title at the same position on the other route and is remembered for the show (or the movie). Trailing On/Off is drawn by the row. No placeholders. Must fit the menu panel's width."
   }
 }

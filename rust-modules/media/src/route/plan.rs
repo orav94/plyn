@@ -1726,6 +1726,10 @@ pub struct Plan {
     /// why, a relayed play, or the refusal of an open that was sent (whose reason says whether the
     /// viewer is owed a notice). `None` when the relay is off.
     pub relay: Option<super::RelayOutcome>,
+    /// **The player menu's Relay row for this title** ([`super::RelayToggle`]): `Some` when the
+    /// relay is on and the title is one it could play (`plan_relay::relay_toggle_offer`), `None`
+    /// otherwise, the relay off included.
+    pub relay_toggle: Option<super::RelayToggle>,
     pub tsession: String,
     pub sess: String,
     pub part_id: i64,
@@ -2256,6 +2260,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                     part,
                     machine_id: if env.machine_id.is_empty() { client.machine_id() } else { &env.machine_id },
                     section: playing.map_or(0, |p| p.library_section_id),
+                    choice_key: playing.map_or("", |p| super::relay_choice_key(&p.show_rk, &p.rk)),
                     hdr: playing.is_some_and(|p| p.hdr),
                     dolby_vision: dovi.present,
                     width: original_width,
@@ -2271,6 +2276,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 let prior = relay_prior.borrow().clone();
                 let decision = relay::decide_relay(env, &facts, prior.as_ref());
                 *relay_prior.borrow_mut() = decision.outcome.clone();
+                plan.relay_toggle = relay::relay_toggle_offer(env, &facts, decision.outcome.as_ref());
                 decision
             } else {
                 relay::RelayDecision::OFF
@@ -2663,6 +2669,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             if relay.accepted.is_some() {
                 crate::player::log("relay: accepted, but no audio track plays directly; planning without it");
                 plan.relay = Some(super::RelayOutcome::NotOffered(super::RelayNotOffered::Audio));
+                plan.relay_toggle = None;
                 *relay_prior.borrow_mut() = plan.relay.clone();
             }
             // The SOURCE's whole-stream bitrate in kbps: the playing item's own, else `src_kbps`.

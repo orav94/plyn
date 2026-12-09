@@ -1,5 +1,6 @@
 {
   "player.relay.unavailable": "Shader-Relay nicht erreichbar. Wiedergabe ohne Relay.",
   "player.relay.busy": "Shader-Relay ausgelastet. Wiedergabe ohne Relay.",
-  "player.relay.failed": "Shader-Relay gestoppt. Wiedergabe läuft auf einem anderen Player weiter."
+  "player.relay.failed": "Shader-Relay gestoppt. Wiedergabe läuft auf einem anderen Player weiter.",
+  "player.relay.toggle": "Shader-Relay"
 }

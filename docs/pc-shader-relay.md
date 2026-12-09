@@ -26,10 +26,30 @@ every title as before. The stored keys and their scopes are in
 - **If the relay is unavailable** (per profile): **Next player** tries the next player in the order
   (the Playback engine row's choice); **Standard** goes straight to the standard player.
 
+### The player menu's toggle
+
+While a title plays, the player's menu (the More menu) lists a **Shader relay** switch first in
+Options, ahead of Stats for nerds, when Relay player is On and an address is set and the title is one
+the relay could play: it passes every qualification rule below except the library selection (a
+title that can never be relayed, HDR, Dolby Vision, larger than 1920x1088, Live TV, a preview,
+audio or a container Standard would not play, a Quality or link that forbids the original, a
+subtitle the server would burn, or one the relay declined by design, lists no switch). It reads
+**On** while the play is relayed and **Off** while it is not.
+
+Flipping it remembers the choice for the show (an episode's show; a movie's own item) in the
+profile's `relay_choices` memory ([`playback-settings.md`](playback-settings.md#relay-pc-shader-relay)),
+and reloads the title where the viewer was, paused if they were, at their speed and with their
+track picks, through the menu's one reload door (`route::request_viewer_reconfigure`,
+`ViewerReconfigure::Relay`, the one Quality and Speed use). Off plays it without the relay; On asks
+the relay afresh (a new play request, so even a relay that failed earlier in the play is asked again), and if the relay is unavailable or declines, the play goes on without it and the
+relay's notice says why. The remembered choice outranks the library selection in both directions: a
+show marked "never" is not relayed from a selected library, and a show marked "relay" is relayed
+from a library that is not selected. Every other qualification rule still applies.
+
 ### What is relayed, and what is sent
 
-Only titles from the selected libraries go to the relay, and only while Relay player is On and an
-address is set. For such a title the app sends the relay the server's identifier, the file's path on
+Only titles from the selected libraries, and shows the viewer turned the relay on for with the
+player menu's toggle, go to the relay, and only while Relay player is On and an address is set. For such a title the app sends the relay the server's identifier, the file's path on
 that server, the start position, the cache mode and window length, and the player's client and
 session identifiers; it sends no account credential
 ([`PRIVACY.md`](../PRIVACY.md), "Relay player"). Everything else plays exactly as it does with the
@@ -53,8 +73,10 @@ included, whatever the fallback setting says.
   Feed pipeline;
 - the play request was not already refused by the relay (a retry after a relayed play failed);
 - not a trailer preview, not Live TV;
-- the title's library is one the profile selected (the server's `machineIdentifier` and the
-  section key, `PlayingItem::library_section_id`);
+- the profile did not turn the relay off for the show with the player menu's toggle
+  (`not offered (TurnedOffForShow)`), and either turned it on for the show or the title's library is
+  one the profile selected (the server's `machineIdentifier` and the section key,
+  `PlayingItem::library_section_id`);
 - SDR: not HDR and no Dolby Vision record;
 - at most 1920 wide and 1088 high;
 - Standard would play the audio without the server converting it, and would open the container

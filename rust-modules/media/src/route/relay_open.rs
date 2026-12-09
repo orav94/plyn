@@ -271,8 +271,12 @@ pub enum RelayNotOffered {
     Preview,
     /// The title has no Part, or no server identifier to name.
     NoSource,
-    /// The title's library is not one of the profile's selected libraries.
+    /// The title's library is not one of the profile's selected libraries, and the viewer never
+    /// turned the relay on for the show with the player menu's Relay row.
     LibraryNotSelected,
+    /// The viewer turned the relay off for this show (or movie) with the player menu's Relay row
+    /// (`relay_choices`); it outranks the library selection.
+    TurnedOffForShow,
     Hdr,
     DolbyVision,
     TooLarge,
@@ -299,6 +303,7 @@ impl RelayNotOffered {
             RelayNotOffered::Preview => "preview",
             RelayNotOffered::NoSource => "no source",
             RelayNotOffered::LibraryNotSelected => "library not selected",
+            RelayNotOffered::TurnedOffForShow => "turned off for this show",
             RelayNotOffered::Hdr => "hdr",
             RelayNotOffered::DolbyVision => "dolby vision",
             RelayNotOffered::TooLarge => "too large",

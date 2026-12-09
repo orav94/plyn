@@ -1,5 +1,6 @@
 {
   "player.relay.unavailable": "Relé de shaders no disponible. Se reproduce sin él.",
   "player.relay.busy": "Relé de shaders ocupado. Se reproduce sin él.",
-  "player.relay.failed": "El relé de shaders se detuvo. Se continúa en otro reproductor."
+  "player.relay.failed": "El relé de shaders se detuvo. Se continúa en otro reproductor.",
+  "player.relay.toggle": "Relé de shaders"
 }

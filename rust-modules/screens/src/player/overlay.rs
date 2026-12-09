@@ -1001,7 +1001,8 @@ impl<H: crate::registry::PlayerLike + crate::registry::MetadataLike> Focusable<H
                 use plx_appkit::more_menu::Action;
                 let subject = match p.action_at(key) {
                     Some(Action::Hud(command)) => command.plays_rk(ps),
-                    Some(Action::SetQuality(_)) => super::quality_pick_subject(ps),
+                    // the Relay switch re-resolves the title on screen, as a rung does
+                    Some(Action::SetQuality(_) | Action::ToggleRelay) => super::quality_pick_subject(ps),
                     // exhaustive, so a new action cannot reach here without deciding whether it acts on a title
                     Some(Action::None | Action::ToggleStats | Action::SetSpeed(_) | Action::SendDiagnostics) | None => None,
                 };

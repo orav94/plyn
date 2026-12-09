@@ -1,5 +1,6 @@
 {
   "player.relay.unavailable": "Shader relej nije dostupan. Reprodukcija bez njega.",
   "player.relay.busy": "Shader relej je zauzet. Reprodukcija bez njega.",
-  "player.relay.failed": "Shader relej se zaustavio. Reprodukcija se nastavlja na drugom playeru."
+  "player.relay.failed": "Shader relej se zaustavio. Reprodukcija se nastavlja na drugom playeru.",
+  "player.relay.toggle": "Shader relej"
 }

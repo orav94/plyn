@@ -110,6 +110,17 @@ pub(crate) fn is_started(ps: &plx_media::route::PlaybackSession) -> Option<bool>
 pub(crate) fn apply_more_action(ps: &mut plx_media::route::PlaybackSession, pa: &mut plx_media::player::adapter::PlayerAdapter, bridge: &mut super::bridge::Bridge, a: plx_appkit::more_menu::Action, present: &mut plx_machine::present::Present) {
     match a {
         plx_appkit::more_menu::Action::ToggleStats => crate::app::diagnostics::toggle(),
+        // The Relay row: flip the route of the title on screen through the menu's one reload door,
+        // at the viewer's position, the pause state, tracks and speed kept. The route remembers the
+        // choice for the show once the re-plan is accepted (`route::ViewerReconfigure::Relay`).
+        plx_appkit::more_menu::Action::ToggleRelay => {
+            if let Some(on) = plx_media::route::relay_toggle(ps) {
+                let position = plx_media::player::intended_pos_known_ns(ps);
+                let paused = pa.backend_viewer_paused();
+                let _ = plx_media::route::request_viewer_reconfigure(ps, bridge.metadata_mut(),
+                    plx_media::route::ViewerReconfigure::Relay(!on), position, paused);
+            }
+        }
         // A rung of the playback-quality ladder — a routing POLICY, not a number handed to a
         // running stream. Not deferred either: `route::set_quality` re-asks the routing question
         // for the playback on screen and reloads only when the answer changed.

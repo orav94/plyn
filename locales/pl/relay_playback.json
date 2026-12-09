@@ -1,5 +1,6 @@
 {
   "player.relay.unavailable": "Przekaźnik shaderów niedostępny. Odtwarzanie bez niego.",
   "player.relay.busy": "Przekaźnik shaderów zajęty. Odtwarzanie bez niego.",
-  "player.relay.failed": "Przekaźnik shaderów zatrzymał się. Odtwarzanie trwa w innym odtwarzaczu."
+  "player.relay.failed": "Przekaźnik shaderów zatrzymał się. Odtwarzanie trwa w innym odtwarzaczu.",
+  "player.relay.toggle": "Przekaźnik shaderów"
 }

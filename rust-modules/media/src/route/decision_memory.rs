@@ -18,7 +18,7 @@
 
 use super::*;
 use plx_plex::plex::session::prefs::{AudioMemo, MovieTrackMemoryEntry, SubtitleMemo, SubtitleTrackMemo, TrackMemoryEntry};
-use plx_plex::plex::session::{SubtitleOffsetEntry, VersionChoiceEntry};
+use plx_plex::plex::session::{RelayChoice, RelayChoiceEntry, SubtitleOffsetEntry, VersionChoiceEntry};
 use super::super::track_memory::{forced_only_shown, match_subtitle, memo_of_subtitle, memory_movie, memory_show, rematch_with_names, subtitle_pick_changed};
 
 /// **Whose memory this is**: the active profile's key and the machine id of `sid`'s server, the two
@@ -59,6 +59,32 @@ pub(super) fn recalled_movie_track_memory(sid: ServerId) -> Vec<MovieTrackMemory
         .into_iter()
         .filter(|e| e.machine_id == machine_id)
         .collect()
+}
+
+/// **Every relay choice the active profile made with the player menu's Relay row on `sid`'s server**
+/// (`relay_choices`), through the memory door's mirror: [`recalled_track_memory`]'s twin, under the
+/// same rules (MAIN THREAD, the whole list, the seated profile only, empty until the server has said
+/// its machine id); the route picks the entry by the title's show (or its own) `ratingKey`.
+pub(super) fn recalled_relay_choices(sid: ServerId) -> Vec<RelayChoiceEntry> {
+    let Some((profile, machine_id)) = memory_scope(sid) else {
+        return Vec::new();
+    };
+    recall_all::<RelayChoiceEntry>(&profile)
+        .into_iter()
+        .filter(|e| e.machine_id == machine_id)
+        .collect()
+}
+
+/// **Remember the Relay row's flip**: `rating_key` (the show's, or a movie's own) on `sid`'s server
+/// is relayed from now on (`RelayChoice::Relay`) or never (`RelayChoice::Never`), for the seated
+/// profile. Any other per-show value its entry holds is kept. Refused without a seated profile and a
+/// registered server, like every write of the door.
+pub(super) fn remember_relay_choice(sid: ServerId, rating_key: &str, choice: RelayChoice) -> bool {
+    let Some((user, machine_id)) = memory_scope(sid) else {
+        return false;
+    };
+    let key = (machine_id.clone(), rating_key.to_string());
+    remember::<RelayChoiceEntry>(&user, key, RelayChoiceEntry::with_relay(machine_id, rating_key.to_string(), Some(choice)))
 }
 
 /// This profile's remembered subtitle sync-timing correction for `rk` on `sid`'s server, if this

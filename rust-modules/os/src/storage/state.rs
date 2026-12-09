@@ -184,6 +184,9 @@ pub struct AuthContext {
 /// last browsed), `last_library` (the library each top tab opened in) and `library_order` (the order
 /// of its favourite libraries); the last three name a server and a section.
 ///
+/// `relay_choices` is the player menu's Relay row remembered per show (or movie), naming a
+/// `machineIdentifier` and a ratingKey.
+///
 /// `recent_channels` (Live TV's Recent row, per profile) names a server's machine identifier and a
 /// channel, and goes with the account the same way.
 pub const ACCOUNT_BOUND_PREFERENCES: &[&str] = &[
@@ -195,6 +198,7 @@ pub const ACCOUNT_BOUND_PREFERENCES: &[&str] = &[
     "profile_prefs",
     "subtitle_offsets",
     "version_choices",
+    "relay_choices",
     "library_sorts",
     "last_library",
     "library_order",

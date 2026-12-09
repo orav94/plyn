@@ -46,7 +46,7 @@ use plx_plex::plex::session::prefs::{
     MemoryEntry, MovieTrackMemoryEntry, ProfileKeyed, ProfileList, ProfileMemory, ProfileRecords, RecentChannelEntry, SettingsWrite,
     TrackMemoryEntry,
 };
-use plx_plex::plex::session::{self, Seat, Session, SubtitleOffsetEntry, VersionChoiceEntry};
+use plx_plex::plex::session::{self, RelayChoiceEntry, Seat, Session, SubtitleOffsetEntry, VersionChoiceEntry};
 use plx_plex::plex::AudioEnhancements;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -717,6 +717,7 @@ pub const MEMORY_ROWS: &[MemoryRow] =
         MemoryRow::of::<TrackMemoryEntry>(),
         MemoryRow::of::<MovieTrackMemoryEntry>(),
         MemoryRow::of::<VersionChoiceEntry>(),
+        MemoryRow::of::<RelayChoiceEntry>(),
         MemoryRow::of::<RecentChannelEntry>(),
     ];
 
@@ -724,6 +725,7 @@ static SUBTITLE_OFFSETS: MemoryMirror<SubtitleOffsetEntry> = MemoryMirror::new()
 static TRACK_MEMORY: MemoryMirror<TrackMemoryEntry> = MemoryMirror::new();
 static MOVIE_TRACK_MEMORY: MemoryMirror<MovieTrackMemoryEntry> = MemoryMirror::new();
 static VERSION_CHOICES: MemoryMirror<VersionChoiceEntry> = MemoryMirror::new();
+static RELAY_CHOICES: MemoryMirror<RelayChoiceEntry> = MemoryMirror::new();
 static RECENT_CHANNELS: MemoryMirror<RecentChannelEntry> = MemoryMirror::new();
 
 impl MemoryTenant for VersionChoiceEntry {
@@ -732,6 +734,15 @@ impl MemoryTenant for VersionChoiceEntry {
     }
     fn log_label() -> &'static str {
         "version choice"
+    }
+}
+
+impl MemoryTenant for RelayChoiceEntry {
+    fn mirror() -> &'static MemoryMirror<Self> {
+        &RELAY_CHOICES
+    }
+    fn log_label() -> &'static str {
+        "relay choice"
     }
 }
 
