@@ -19,7 +19,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::sync::mpsc::{self, Receiver};
 use plx_appkit::skip_policy::MarkerPrefsView;
-use plx_plex::plex::session::{SubtitleBackground, SubtitleBackgroundPref, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UiResolution, AnimationSpeed, UriEngine, RelayEngine, RelayCache, RelayFallback, RelayEnginePref, RelayCachePref, RelayFallbackPref, DetailAutoplay, HideSpoilers, HideSpoilersPref, QualityPref, DirectPlayModePref, SubtitleSizePref, SubtitlePositionPref, SubtitleTonePref, HdrOverlayBrightnessPref, NextEpisodeModePref, DeckPressPref, SkipIntervalPref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, DolbyVisionModePref, DetailAutoplayPref};
+use plx_plex::plex::session::{SubtitleBackground, SubtitleBackgroundPref, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UiResolution, AnimationSpeed, UriEngine, RelayEngine, RelayCache, RelayFallback, RelayPreset, RelayEnginePref, RelayCachePref, RelayFallbackPref, RelayPresetPref, DetailAutoplay, HideSpoilers, HideSpoilersPref, QualityPref, DirectPlayModePref, SubtitleSizePref, SubtitlePositionPref, SubtitleTonePref, HdrOverlayBrightnessPref, NextEpisodeModePref, DeckPressPref, SkipIntervalPref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, DolbyVisionModePref, DetailAutoplayPref};
 use plx_plex::plex::account::{AudioPreferences, PreferenceError, PreferenceRequest, PreferenceSnapshot, PreferenceUpdate};
 use plx_media::route::{Choice, DeckPress, DirectPlayMode, NextEpisodeMode, Quality, SkipInterval, SubtitlePosition, SubtitleSize, SubtitleTone, HdrOverlayBrightness};
 use plx_ui::form::{Form, FormId, FormSection, FormTable, RowKey, RowKind};
@@ -58,6 +58,7 @@ impl PickerKind {
         Self::UriEngine => plx_os::i18n::msg::settings_playback_uri_engine(),
         Self::RelayEngine => plx_os::i18n::msg::settings_relay_title(),
         Self::RelayCache => plx_os::i18n::msg::settings_relay_cache(),
+        Self::RelayPreset => plx_os::i18n::msg::settings_relay_preset(),
         Self::RelayFallback => plx_os::i18n::msg::settings_relay_fallback(),
         Self::DolbyVision => plx_os::i18n::msg::settings_playback_dolby_vision(),
         Self::IntroSkip => plx_os::i18n::msg::settings_playback_intro_skip(),
@@ -88,6 +89,7 @@ impl PickerKind {
         Self::UriEngine => plx_os::i18n::msg::settings_playback_uri_engine_copy(),
         Self::RelayEngine => plx_os::i18n::msg::settings_relay_engine_copy(),
         Self::RelayCache => plx_os::i18n::msg::settings_relay_cache_copy(),
+        Self::RelayPreset => plx_os::i18n::msg::settings_relay_preset_copy(),
         Self::RelayFallback => plx_os::i18n::msg::settings_relay_fallback_copy(),
         Self::DolbyVision => plx_os::i18n::msg::settings_playback_dolby_vision_copy(),
         Self::IntroSkip => plx_os::i18n::msg::settings_playback_intro_skip_copy(),
@@ -107,7 +109,7 @@ impl PickerKind {
             Self::AudioLanguage | Self::SubtitleMode | Self::SubtitleLanguage | Self::ForcedSubtitles | Self::SubtitleSize | Self::SubtitlePosition | Self::SubtitleColor | Self::SubtitleTimingScope | Self::SubtitleBackground => Some(Kind::AudioSubtitles),
             Self::UiResolution | Self::AnimationSpeed | Self::DetailAutoplay | Self::HideSpoilers => None,
             // The relay's page lists these, not a field list.
-            Self::RelayEngine | Self::RelayCache | Self::RelayFallback => None,
+            Self::RelayEngine | Self::RelayCache | Self::RelayFallback | Self::RelayPreset => None,
         }
     }
     /// Whether this field is a Plex ACCOUNT preference (saved to the account, loaded with it); every
@@ -134,7 +136,7 @@ impl Kind {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Value { IntroSkip(MarkerSkipMode, u64), CreditsSkip(MarkerSkipMode, u64), InstantDpadSeeking(InstantDpadSeeking), RemoteControl(RemoteControl), SubtitleTimingScope(SubtitleTimingScope), UriEngine(UriEngine), RelayEngine(RelayEngine), RelayCache(RelayCache), RelayFallback(RelayFallback), DolbyVision(DolbyVisionMode), DetailAutoplay(DetailAutoplay), HideSpoilers(HideSpoilers), Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleTone(SubtitleTone), SubtitleBackground(SubtitleBackground), HdrOverlay(HdrOverlayBrightness), NextEpisode(NextEpisodeMode), DeckPress(DeckPress), SkipInterval(SkipInterval), UiResolution(UiResolution), AnimationSpeed(AnimationSpeed), Language(String), Mode(i64), Forced(i64) }
+enum Value { IntroSkip(MarkerSkipMode, u64), CreditsSkip(MarkerSkipMode, u64), InstantDpadSeeking(InstantDpadSeeking), RemoteControl(RemoteControl), SubtitleTimingScope(SubtitleTimingScope), UriEngine(UriEngine), RelayEngine(RelayEngine), RelayCache(RelayCache), RelayPreset(RelayPreset), RelayFallback(RelayFallback), DolbyVision(DolbyVisionMode), DetailAutoplay(DetailAutoplay), HideSpoilers(HideSpoilers), Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleTone(SubtitleTone), SubtitleBackground(SubtitleBackground), HdrOverlay(HdrOverlayBrightness), NextEpisode(NextEpisodeMode), DeckPress(DeckPress), SkipInterval(SkipInterval), UiResolution(UiResolution), AnimationSpeed(AnimationSpeed), Language(String), Mode(i64), Forced(i64) }
 
 /// The hashed half of a transaction: what the page shows while a load or save is in flight.
 struct Io { busy: bool, status: String }
@@ -314,6 +316,7 @@ impl Txn {
             Value::UriEngine(engine) => PreferenceCmd::Choose(Choice::UriEngine(engine), reply),
             Value::RelayEngine(engine) => PreferenceCmd::Choose(Choice::RelayEngine(engine), reply),
             Value::RelayCache(cache) => PreferenceCmd::Choose(Choice::RelayCache(cache), reply),
+            Value::RelayPreset(preset) => PreferenceCmd::Choose(Choice::RelayPreset(preset), reply),
             Value::RelayFallback(fallback) => PreferenceCmd::Choose(Choice::RelayFallback(fallback), reply),
             Value::DolbyVision(mode) => PreferenceCmd::Choose(Choice::DolbyVision(mode), reply),
             Value::DetailAutoplay(mode) => PreferenceCmd::Choose(Choice::DetailAutoplay(mode), reply),
@@ -414,6 +417,7 @@ impl FormId for RowId {
             Self::Field(PickerKind::RelayEngine) => 26,
             Self::Field(PickerKind::RelayCache) => 27,
             Self::Field(PickerKind::RelayFallback) => 28,
+            Self::Field(PickerKind::RelayPreset) => 29,
             Self::Relay => 25,
             Self::PlayerHud => 12,
             Self::Field(PickerKind::IntroSkip) => 13,
@@ -448,6 +452,7 @@ impl FormId for RowId {
             Self::Field(PickerKind::RelayEngine) => "relay_engine",
             Self::Field(PickerKind::RelayCache) => "relay_cache",
             Self::Field(PickerKind::RelayFallback) => "relay_fallback",
+            Self::Field(PickerKind::RelayPreset) => "relay_preset",
             Self::Relay => "relay",
             Self::Field(PickerKind::DolbyVision) => "dolby_vision",
             Self::Field(PickerKind::IntroSkip) => "intro_skip",
@@ -696,6 +701,7 @@ fn resolve_value(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::UriEngine => Value::UriEngine(local.preference::<UriEnginePref>()),
         PickerKind::RelayEngine => Value::RelayEngine(local.preference::<RelayEnginePref>()),
         PickerKind::RelayCache => Value::RelayCache(local.preference::<RelayCachePref>()),
+        PickerKind::RelayPreset => Value::RelayPreset(local.preference::<RelayPresetPref>()),
         PickerKind::RelayFallback => Value::RelayFallback(local.preference::<RelayFallbackPref>()),
         PickerKind::DolbyVision => Value::DolbyVision(local.preference::<DolbyVisionModePref>()),
         PickerKind::DetailAutoplay => Value::DetailAutoplay(local.preference::<DetailAutoplayPref>()),
@@ -743,6 +749,8 @@ fn field_options(field: PickerKind, _quality: Quality, _direct_play: DirectPlayM
             .map(|m| (relay::engine_label(m).into(), Value::RelayEngine(m))).collect(),
         PickerKind::RelayCache => RelayCache::LADDER.into_iter()
             .map(|m| (relay::cache_label(m).into(), Value::RelayCache(m))).collect(),
+        PickerKind::RelayPreset => RelayPreset::LADDER.into_iter()
+            .map(|m| (relay::preset_label(m).into(), Value::RelayPreset(m))).collect(),
         PickerKind::RelayFallback => RelayFallback::LADDER.into_iter()
             .map(|m| (relay::fallback_label(m).into(), Value::RelayFallback(m))).collect(),
         PickerKind::DolbyVision => DolbyVisionMode::LADDER.into_iter()

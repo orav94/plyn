@@ -21,6 +21,9 @@
   "settings.relay.cache.window": "Dritare",
   "settings.relay.cache.file": "Skedar i plotë",
   "settings.relay.cache.copy": "Dritare përgatit disa minuta rreth pikës së luajtjes. Skedar i plotë përgatit gjithë videon, kërcimet janë më të shpejta.",
+  "settings.relay.preset": "Paracaktimi",
+  "settings.relay.preset.auto": "Automatik",
+  "settings.relay.preset.copy": "Automatik zgjedh sipas lartësisë së videos: A+A nga rreth 1080p, B+B rreth 720p, C+A më poshtë. A, B dhe C janë mënyrat e thjeshta të Anime4K; A+A, B+B dhe C+A shtojnë një kalim të dytë. Një paracaktim i fiksuar përdoret për çdo video.",
   "settings.relay.window": "Gjatësia e dritares",
   "settings.relay.window.minutes": {
     "one": "{count} min",

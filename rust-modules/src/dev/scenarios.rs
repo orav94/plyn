@@ -1408,6 +1408,7 @@ pub(crate) fn settings_boot_page(target: &str) -> Option<plx_screens::family::Se
         "relay-libraries" => SettingsPage::RelayLibraries,
         "picker-relay-engine" => SettingsPage::Picker(PickerKind::RelayEngine),
         "picker-relay-cache" => SettingsPage::Picker(PickerKind::RelayCache),
+        "picker-relay-preset" => SettingsPage::Picker(PickerKind::RelayPreset),
         "picker-relay-fallback" => SettingsPage::Picker(PickerKind::RelayFallback),
         "picker-skip-interval" => SettingsPage::Picker(PickerKind::SkipInterval),
         "picker-remote-control" => SettingsPage::Picker(PickerKind::RemoteControl),

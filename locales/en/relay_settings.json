@@ -81,6 +81,18 @@
     "value": "Window keeps a few minutes around the playing point ready. Whole file prepares the full video, so jumps are quicker.",
     "description": "Explanation of the Cache setting. Names its two labels, settings.relay.cache.window and settings.relay.cache.file. Kept to five lines in every language."
   },
+  "settings.relay.preset": {
+    "value": "Preset",
+    "description": "Row label on the Relay player page, and its picker's title: how the relay processes the picture (Automatic, or one of Anime4K's modes). Short. A, B, C, A+A, B+B and C+A are Anime4K's mode names: write them exactly so, in Latin letters, in every language."
+  },
+  "settings.relay.preset.auto": {
+    "value": "Automatic",
+    "description": "Choice for Preset (the default): the relay chooses Anime4K's mode by the video's height. Also the first half of the player menu's Relay preset value, e.g. Automatic · A+A. A table row value, so short."
+  },
+  "settings.relay.preset.copy": {
+    "value": "Automatic picks by the video's height: A+A from about 1080p, B+B for about 720p, C+A below that. A, B and C are Anime4K's single modes; A+A, B+B and C+A add a second pass. A fixed preset is used for every video.",
+    "description": "Explanation of the Preset setting, three sentences. Names settings.relay.preset.auto. A, B, C, A+A, B+B and C+A are Anime4K's mode names: write them exactly so, in Latin letters, in every language. Kept to the picker's line limit in every language."
+  },
   "settings.relay.window": {
     "value": "Window length",
     "description": "Row label on the Relay player page: how many minutes the relay prepares ahead, changed with Left and Right."

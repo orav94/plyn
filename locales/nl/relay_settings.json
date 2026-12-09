@@ -21,6 +21,9 @@
   "settings.relay.cache.window": "Venster",
   "settings.relay.cache.file": "Hele bestand",
   "settings.relay.cache.copy": "Venster bereidt enkele minuten rond het afspeelpunt voor. Hele bestand bereidt de hele video voor, zodat springen sneller gaat.",
+  "settings.relay.preset": "Preset",
+  "settings.relay.preset.auto": "Automatisch",
+  "settings.relay.preset.copy": "Automatisch kiest op de hoogte van de video: A+A vanaf ongeveer 1080p, B+B rond 720p, C+A daaronder. A, B en C zijn de enkele modi van Anime4K; A+A, B+B en C+A voegen een tweede stap toe. Een vaste preset geldt voor elke video.",
   "settings.relay.window": "Vensterlengte",
   "settings.relay.window.minutes": {
     "one": "{count} min",

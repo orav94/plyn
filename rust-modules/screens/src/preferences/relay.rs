@@ -29,7 +29,7 @@ use plx_machine::machine::{Canon, Cx, Delivery, Effects, EntryId, Fx, GroupId, H
 use plx_media::route::Choice;
 use plx_plex::plex::relay_address::{self, RelayAddressError};
 use plx_plex::plex::session::{RelayCache, RelayCachePref, RelayEngine, RelayEnginePref, RelayFallback, RelayFallbackPref,
-    RelayLibrary, RelayWindow, RelayWindowPref};
+    RelayLibrary, RelayPreset, RelayPresetPref, RelayWindow, RelayWindowPref};
 use plx_ui::form::{Activation, FormId, FormSection, FormTable, RowKey, RowKind, Steps};
 use plx_ui::frame::Budget;
 use plx_ui::route_screen::RouteLayout;
@@ -54,6 +54,11 @@ pub(super) fn cache_label(cache: RelayCache) -> &'static str {
         RelayCache::Window => plx_os::i18n::msg::settings_relay_cache_window(),
         RelayCache::File => plx_os::i18n::msg::settings_relay_cache_file(),
     }
+}
+/// A preset's name: Automatic is a message; the six modes are Anime4K's own names, the same in
+/// every language ([`RelayPreset::label`]).
+pub(super) fn preset_label(preset: RelayPreset) -> &'static str {
+    preset.label().unwrap_or_else(plx_os::i18n::msg::settings_relay_preset_auto)
 }
 pub(super) fn fallback_label(fallback: RelayFallback) -> &'static str {
     match fallback {
@@ -94,6 +99,8 @@ impl FormId for RowId {
             Self::Field(PickerKind::RelayCache) => 3,
             Self::Window => 4,
             Self::Field(PickerKind::RelayFallback) => 5,
+            // Added after the others: listed after Libraries, numbered after every older row.
+            Self::Field(PickerKind::RelayPreset) => 7,
             // No other field is listed here; the number only keeps the match total.
             Self::Field(_) => 6,
         })
@@ -106,6 +113,7 @@ impl FormId for RowId {
             Self::Field(PickerKind::RelayCache) => "cache",
             Self::Window => "window",
             Self::Field(PickerKind::RelayFallback) => "fallback",
+            Self::Field(PickerKind::RelayPreset) => "preset",
             Self::Field(_) => "field",
         })
     }
@@ -119,6 +127,7 @@ enum Action { Open, Address, Window }
 struct Values {
     engine: RelayEngine,
     cache: RelayCache,
+    preset: RelayPreset,
     window: RelayWindow,
     fallback: RelayFallback,
     /// The address as the row shows it (`host:port`), empty when none is set.
@@ -169,6 +178,9 @@ fn relay_form(v: &Values, draft: Option<&TextBuffer>) -> plx_ui::form::Form<RowI
         .disabled(off)
         .item(RowId::Libraries, RowKind::Nav(SettingsPage::RelayLibraries), Action::Open,
             Row::new(msg::settings_relay_libraries()).value(&v.libraries))
+        .disabled(off || v.read_only)
+        .item(RowId::Field(PickerKind::RelayPreset), RowKind::Nav(SettingsPage::Picker(PickerKind::RelayPreset)), Action::Open,
+            field(PickerKind::RelayPreset, preset_label(v.preset)))
         .disabled(off || v.read_only)
         .item(RowId::Field(PickerKind::RelayCache), RowKind::Nav(SettingsPage::Picker(PickerKind::RelayCache)), Action::Open,
             field(PickerKind::RelayCache, cache_label(v.cache)))
@@ -279,6 +291,7 @@ impl RelayPage {
         Values {
             engine: inputs.preference::<RelayEnginePref>(),
             cache: inputs.preference::<RelayCachePref>(),
+            preset: inputs.preference::<RelayPresetPref>(),
             window: window.unwrap_or_else(|| inputs.preference::<RelayWindowPref>()),
             fallback: inputs.preference::<RelayFallbackPref>(),
             address: match pending {

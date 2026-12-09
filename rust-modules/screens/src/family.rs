@@ -129,6 +129,9 @@ pub enum PickerKind {
     RelayCache,
     /// Settings > Video & playback > Relay player > If the relay is unavailable (Next player / Standard).
     RelayFallback,
+    /// Settings > Video & playback > Relay player > Preset (Automatic, then Anime4K's six modes).
+    /// After every older variant, so each existing one keeps its serialized discriminant.
+    RelayPreset,
 }
 
 impl SettingsPage {
@@ -204,7 +207,7 @@ impl PickerKind {
             PickerKind::Quality | PickerKind::DirectPlay | PickerKind::HdrOverlay | PickerKind::NextEpisode | PickerKind::DeckPress | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::UriEngine | PickerKind::DolbyVision | PickerKind::IntroSkip | PickerKind::CreditsSkip | PickerKind::RemoteControl => SettingsPage::Playback,
             PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::SubtitleColor | PickerKind::SubtitleTimingScope | PickerKind::SubtitleBackground => SettingsPage::AudioSubtitles,
             PickerKind::UiResolution | PickerKind::AnimationSpeed | PickerKind::DetailAutoplay | PickerKind::HideSpoilers => SettingsPage::Root,
-            PickerKind::RelayEngine | PickerKind::RelayCache | PickerKind::RelayFallback => SettingsPage::Relay,
+            PickerKind::RelayEngine | PickerKind::RelayCache | PickerKind::RelayFallback | PickerKind::RelayPreset => SettingsPage::Relay,
         }
     }
 }

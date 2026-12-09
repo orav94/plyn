@@ -2,5 +2,6 @@
   "player.relay.unavailable": "A shader-relé nem érhető el. Lejátszás nélküle.",
   "player.relay.busy": "A shader-relé foglalt. Lejátszás nélküle.",
   "player.relay.failed": "A shader-relé leállt. A lejátszás egy másik lejátszón folytatódik.",
-  "player.relay.toggle": "Shader-relé"
+  "player.relay.toggle": "Shader-relé",
+  "player.relay.preset": "Relé előbeállítás"
 }

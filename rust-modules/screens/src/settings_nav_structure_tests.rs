@@ -393,7 +393,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
         subtitle_timing_scope: ses::SubtitleTimingScope::LADDER.last().copied(),
         uri_engine: ses::UriEngine::LADDER.last().copied(), dolby_vision_mode: ses::DolbyVisionMode::LADDER.last().copied(),
         relay_engine: ses::RelayEngine::LADDER.last().copied(), relay_cache: ses::RelayCache::LADDER.last().copied(),
-        relay_fallback: ses::RelayFallback::LADDER.last().copied(),
+        relay_fallback: ses::RelayFallback::LADDER.last().copied(), relay_preset: ses::RelayPreset::LADDER.last().copied(),
         ..Default::default()
     };
     let lines = |kind: PickerKind| match kind {
@@ -415,6 +415,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
         PickerKind::RelayEngine => ladder_last(ses::RelayEngine::LADDER.len()),
         PickerKind::RelayCache => ladder_last(ses::RelayCache::LADDER.len()),
         PickerKind::RelayFallback => ladder_last(ses::RelayFallback::LADDER.len()),
+        PickerKind::RelayPreset => ladder_last(ses::RelayPreset::LADDER.len()),
         other => panic!("{other:?} is not a local picker"),
     };
     let playback = super::super::preferences::nav_items_for_test(super::super::preferences::Kind::Playback, None);
@@ -432,8 +433,9 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
     }
 
     // The Relay player page's pickers (its rows are live: the captured engine is On).
-    for kind in [PickerKind::RelayEngine, PickerKind::RelayCache, PickerKind::RelayFallback] {
-        let row = match kind { PickerKind::RelayEngine => 0, PickerKind::RelayCache => 3, _ => 5 };
+    // `row` is the row's KEY (`relay.rs` `RowId::key`); the Preset row's is 7.
+    for kind in [PickerKind::RelayEngine, PickerKind::RelayPreset, PickerKind::RelayCache, PickerKind::RelayFallback] {
+        let row = match kind { PickerKind::RelayEngine => 0, PickerKind::RelayPreset => 7, PickerKind::RelayCache => 3, _ => 5 };
         assert_a_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row(
             &format!("relay {kind:?}"), &|| {
                 let (d, mut rig, id) = consent_opened(SettingsPage::Relay);

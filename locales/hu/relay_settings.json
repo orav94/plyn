@@ -21,6 +21,9 @@
   "settings.relay.cache.window": "Ablak",
   "settings.relay.cache.file": "Teljes fájl",
   "settings.relay.cache.copy": "Az Ablak néhány percet készít elő a lejátszási pont körül. A Teljes fájl az egész videót, így az ugrások gyorsabbak.",
+  "settings.relay.preset": "Előbeállítás",
+  "settings.relay.preset.auto": "Automatikus",
+  "settings.relay.preset.copy": "Az Automatikus a videó magassága szerint választ: A+A kb. 1080p-től, B+B 720p körül, C+A az alatt. Az A, B és C az Anime4K egyszeres módjai; az A+A, B+B és C+A egy második menetet is futtat. A rögzített előbeállítás minden videóra érvényes.",
   "settings.relay.window": "Ablak hossza",
   "settings.relay.window.minutes": {
     "one": "{count} perc",

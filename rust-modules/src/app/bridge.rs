@@ -1880,6 +1880,7 @@ impl Bridge<'_> {
             relay_engine: Some(plx_media::route::relay_engine()),
             relay_fallback: Some(plx_media::route::relay_fallback()),
             relay_cache: Some(plx_media::route::relay_cache()),
+            relay_preset: Some(plx_media::route::relay_preset()),
             relay_window_min: Some(plx_media::route::relay_window()),
             ..Default::default()
         });
