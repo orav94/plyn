@@ -109,6 +109,7 @@ that reads them are separate:
 | `relay_window_min` | profile | whole minutes, 2 to 20 | 10 |
 | `relay_libraries` | profile | libraries, each `{machine_id, key}` (at most 2 KiB stored) | empty |
 | `relay_address` | install | `http://a.b.c.d:port`, a private IPv4 address; the port defaults to 8787 | empty |
+| `relay_choices` | profile, per show | entries `{machine_id, rating_key, relay}`, `relay` one of `relay`, `never` (at most 128 a profile, 20 KiB a household) | empty |
 
 The four scalars are per-profile rows like Playback engine: a profile's own pick, else the frozen
 top-level key, else the default; garbage and a window outside 2 to 20 read as the default, and a
@@ -119,6 +120,15 @@ public, `https://`, carries a path or a `@`, or is a hostname is refused unwritt
 clears it. A resolve captures all of it once (`route::RelayEnv`): Off unless the profile turned the
 relay on, and with it off nothing else is read. With it on, which titles go to the relay and what
 the resolve does with its answer are in `docs/pc-shader-relay.md`, "The route".
+
+`relay_choices` is not a setting but a memory list, like the track memory and `version_choices`
+(`plex/src/plex/session/prefs/relay_choices.rs`, through the memory door): the player menu's
+**Shader relay** switch writes it for the show playing (a movie's own item), keyed by the server's
+`machineIdentifier` and the show's `ratingKey`. A resolve reads the seated profile's entries on the
+play's server only; an entry outranks `relay_libraries` for its show in both directions
+(`docs/pc-shader-relay.md`, "The player menu's toggle"). The oldest entry is forgotten past the cap,
+and the list is shed after `version_choices` when the record is too large; an element that does not
+parse is dropped alone, and fields the app does not know are kept.
 
 ### The Relay player page
 
