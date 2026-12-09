@@ -11470,6 +11470,9 @@ impl ResolveEnv {
         self.preview = preview;
         if preview {
             self.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+            // A trailer or hero preview is never relayed (`docs/pc-shader-relay.md`): the relay is
+            // off for it, so nothing about the relay is decided or logged.
+            self.relay = super::RelayEnv::Off;
         }
     }
 

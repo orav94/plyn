@@ -356,6 +356,20 @@ fn a_relayed_play_declares_the_relays_output_raster() {
     assert_eq!(sink_max_raster(&ps), (0, 0));
 }
 
+/// A preview resolve turns the relay off, as it turns the audio enhancements off.
+#[test]
+fn a_preview_resolve_turns_the_relay_off() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let mut env = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(),
+        ServerId::from_raw(0), "rk");
+    env.relay = relay_on(RelayFallback::Next, SECTION);
+    env.set_preview(false);
+    assert!(env.relay.is_on(), "a film keeps the profile's relay");
+    env.set_preview(true);
+    assert_eq!(env.relay, RelayEnv::Off);
+}
+
 mod gates {
     use crate::route::plan::relay::{decide_relay, relay_gate, RelayFacts};
     use super::*;
