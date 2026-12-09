@@ -1401,6 +1401,14 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // A worker may publish a more specific terminal code immediately before this generic Release
     // flag. Acquire is the matching hand-off; the failure derivation can then report the transaction cause
     // instead of racing it into the generic producer bucket.
+    // A relayed play the relay starves is the relay's failure, after the same bound as its reader's
+    // silence: the hold would otherwise wait for it as long as it trickles.
+    if crate::route::relay_starved(ps, now) {
+        let loading = ps.readout().raw().load.loading();
+        let run = recover_failed_open(ps, loading, super::recovery::LoadRefusal::Stalled, None, "");
+        finish_open_recovery(ps, pa, run);
+        return;
+    }
     if ps.readout().raw().flags.demux_io_failed {
         if crate::route::preview_request(ps) {
             finish_preview_open_failure(ps, pa);

@@ -1646,6 +1646,17 @@ impl PlaybackSession {
             }
     }
 
+    /// The relayed play failed: the relay is spent for the rest of the request (and the
+    /// Experimental player too, when the viewer's fallback is "Standard"), and the viewer is owed
+    /// the failure notice, once a request.
+    fn note_relay_failure(&mut self) {
+        let skip_experimental = self.relay_request.skip_experimental();
+        if let Some(policy) = self.backend_policy.as_mut() {
+            policy.relay_failed(skip_experimental);
+        }
+        self.relay_request.owe(super::RelayNotice::Failed);
+    }
+
     /// The player's own readout (D2 v2, 3.1).
     pub fn readout(&self) -> &crate::player::readout::PlayerReadout { &self.readout }
 
@@ -12932,11 +12943,7 @@ fn retry_failed_relay_after_release(ps: &mut PlaybackSession,
         UriFailurePhase::Startup => ps.requested_resume_ns.max(0),
         UriFailurePhase::Runtime => known_position_ns.expect("prospect checked runtime position"),
     };
-    let skip_experimental = ps.relay_request.skip_experimental();
-    if let Some(policy) = ps.backend_policy.as_mut() {
-        policy.relay_failed(skip_experimental);
-    }
-    ps.relay_request.owe(super::RelayNotice::Failed);
+    ps.note_relay_failure();
     request_after_release(ps, meta, resume_ns, viewer_paused)
 }
 
@@ -12952,6 +12959,17 @@ fn request_after_release(ps: &mut PlaybackSession,
     request_play_with_queue(ps, meta, caps, request, Some(retry),
         Some(playback_trace_generation()), true,
         crate::player::report::AttemptOrigin::Recovery, None, true, None)
+}
+
+/// **A relayed play starved**: held Buffering after its first picture for longer than the relay's
+/// bound ([`super::relay_fallback::RELAY_STARVED_MS`]), on this frame (`now_ms`, the pump's tick).
+/// The Auto supervisor does not watch a relayed play (it is not an Auto Original), so the
+/// progressive hold would otherwise hold it for as long as the relay trickles; this bound, not an
+/// HLS exit, ends it, and the pump hands the play to the next player.
+pub fn relay_starved(ps: &mut PlaybackSession, now_ms: u32) -> bool {
+    let holding = is_relayed(ps) && ps.readout().raw().frames > 0
+        && crate::player::state(ps) == plx_playback_contract::readout::PlaybackState::Buffering;
+    ps.relay_request.starved(now_ms, holding)
 }
 
 /// **The relay notice the viewer is owed**, once: a relay that was unavailable or busy when this
@@ -16544,6 +16562,10 @@ mod refused_pick_tests;
 #[cfg(test)]
 #[path = "decision_refused_start_tests.rs"]
 mod refused_start_tests;
+
+#[cfg(test)]
+#[path = "decision_relay_fallback_tests.rs"]
+mod relay_fallback_tests;
 
 #[cfg(test)]
 #[path = "decision_write_back_tests.rs"]

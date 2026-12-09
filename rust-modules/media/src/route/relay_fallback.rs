@@ -55,11 +55,17 @@ pub(crate) struct RelayRequestState {
     owed: Option<RelayNotice>,
     /// A notice was already owed in this request: no second one, whatever happens next.
     noticed: bool,
+    /// The frame tick a relayed play's Buffering hold began at, while it lasts ([`Self::starved`]).
+    held_since: Option<u32>,
 }
+
+/// How long a relayed play may sit Buffering after its first picture before that is the relay's
+/// failure: the same bound as its reader's silence (`plx_play_feed::SourceBudget::RELAYED`).
+pub const RELAY_STARVED_MS: u32 = 8_000;
 
 impl RelayRequestState {
     /// A request that has not met the relay (the session's idle value).
-    pub(crate) const NONE: Self = Self { fallback: None, owed: None, noticed: false };
+    pub(crate) const NONE: Self = Self { fallback: None, owed: None, noticed: false, held_since: None };
 
     /// A resolve of this request captured the relay's settings (`None`: the relay is off).
     pub(crate) fn capture(&mut self, fallback: Option<RelayFallback>) {
@@ -77,6 +83,22 @@ impl RelayRequestState {
             self.noticed = true;
             self.owed = Some(notice);
         }
+    }
+
+    /// One frame of the starved-relay watch: `holding` says a relayed play is held Buffering after
+    /// its first picture at frame tick `now_ms`. `true` once the hold has lasted
+    /// [`RELAY_STARVED_MS`]; the watch then starts over, so the failure is raised once per hold.
+    pub(crate) fn starved(&mut self, now_ms: u32, holding: bool) -> bool {
+        if !holding {
+            self.held_since = None;
+            return false;
+        }
+        let since = *self.held_since.get_or_insert(now_ms);
+        if now_ms.wrapping_sub(since) >= RELAY_STARVED_MS {
+            self.held_since = None;
+            return true;
+        }
+        false
     }
 
     /// The owed notice, once.
@@ -120,6 +142,21 @@ mod tests {
         let mut fresh = RelayRequestState::default();
         fresh.owe(RelayNotice::Failed);
         assert_eq!(fresh.take(), Some(RelayNotice::Failed));
+    }
+
+    /// A hold shorter than the bound is left to the hold; a longer one fires once; a hold that
+    /// ends restarts the watch.
+    #[test]
+    fn a_starved_relay_fires_once_after_the_bound() {
+        let mut s = RelayRequestState::default();
+        assert!(!s.starved(1_000, true));
+        assert!(!s.starved(1_000 + RELAY_STARVED_MS - 1, true));
+        assert!(!s.starved(2_000 + RELAY_STARVED_MS, false), "the hold ended");
+        assert!(!s.starved(20_000, true));
+        assert!(s.starved(20_000 + RELAY_STARVED_MS, true));
+        assert!(!s.starved(20_001 + RELAY_STARVED_MS, true), "once per hold");
+        assert!(!s.starved(50_000, false) && !s.starved(u32::MAX - 10, true));
+        assert!(s.starved((u32::MAX - 10).wrapping_add(RELAY_STARVED_MS), true), "the tick wraps");
     }
 
     #[test]
