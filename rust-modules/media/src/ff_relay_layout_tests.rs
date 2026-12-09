@@ -764,7 +764,7 @@ fn keyframes(aus: &[Au]) -> Vec<i64> {
 
 /// Brief items 1 and 2: the open is ONE request from byte 0 with no Range, nothing near the end
 /// of the file is asked for, and reading on through every slot, past every run of 16 KiB Voids,
-/// opens no further connection.
+/// opens no further connection. The size and the duration are the file's own.
 #[test]
 #[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
 fn the_open_and_a_read_through_every_slot_is_one_request() {
@@ -781,6 +781,7 @@ fn the_open_and_a_read_through_every_slot_is_one_request() {
     assert_eq!(seen.len(), 1);
     assert_eq!(relay.log.conns.load(Ordering::Acquire), 1, "one connection");
     assert_eq!(FEED_SHARED.file_size.load(Ordering::Acquire), layout.bytes.len() as i64, "the size is the file's");
+    assert_eq!(FEED_SHARED.duration_ns.load(Ordering::Acquire), i64::from(SOURCE_S) * 1000 * NS_PER_MS, "the duration is the header's");
     let expected: Vec<i64> = (0..layout.groups as i64).map(|n| n * GROUP_MS).collect();
     assert_eq!(keyframes(&aus), expected, "every group's keyframe, in order");
     let frames = aus.iter().filter(|a| a.video).count() as i64;
