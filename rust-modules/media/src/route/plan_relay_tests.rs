@@ -202,6 +202,8 @@ fn an_accepted_open_plans_a_direct_play_of_the_relays_stream() {
     assert_eq!(plan.feed_audio_ordinal, direct.feed_audio_ordinal);
     assert_eq!((plan.sub_sid, plan.sub_render_ordinal), (direct.sub_sid, direct.sub_render_ordinal));
     assert!(!plan.auto_original_watched && plan.auto_original.is_none(), "no Auto supervisor");
+    assert_eq!((plan.src_measure, plan.transport_kbps), (direct.src_measure, direct.transport_kbps),
+        "a Quality pick judges the source, as on a direct play");
     match &plan.relay {
         Some(RelayOutcome::Relayed(play)) => {
             assert_eq!((play.preset.as_str(), play.height), ("A+A", 2160));
@@ -351,6 +353,11 @@ fn a_relayed_play_declares_the_relays_output_raster() {
     assert_eq!(sink_max_raster(&ps), (1920, 1080), "a direct play declares its source");
     ps.cur_relay = Some(RelayedPlay { session: "5f2c".into(), preset: "A+A".into(), width: 3840, height: 2160 });
     assert_eq!(sink_max_raster(&ps), (3840, 2160));
+    // A play that has since gained a server transcode is not relayed any more.
+    ps.tsession = "tsess".into();
+    assert!(!is_relayed(&ps) && relayed_play(&ps).is_none());
+    assert_eq!(sink_max_raster(&ps), (1920, 1080));
+    ps.tsession = String::new();
     // An answer that named no size declares nothing rather than the source's smaller picture.
     ps.cur_relay = Some(RelayedPlay { session: "5f2c".into(), preset: "A+A".into(), width: 0, height: 0 });
     assert_eq!(sink_max_raster(&ps), (0, 0));

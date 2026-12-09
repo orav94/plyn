@@ -2646,6 +2646,14 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 // The set decodes the relay's HEVC, whatever it would make of the source.
                 plan.source_decodable = true;
                 plan.write_back = write_back_of(env, rk, audio_memory.as_ref(), audio_sel.as_ref(), sub_decision.as_ref(), plan.playing.as_ref());
+                // The SOURCE's measure, as a direct play records it: a mid-play Quality pick judges the
+                // ceiling against the file the relay reads (`apply_quality_choice`).
+                let (src_w, src_h) = plan.playing.as_ref().map_or((0, 0), |p| (p.width, p.height));
+                plan.src_measure = (src_kbps, src_w, src_h);
+                plan.transport_kbps = plan.playing.as_ref().map(|p| p.bitrate).filter(|&v| v > 0).unwrap_or(src_kbps);
+                // A remembered sidecar the landing restores, as on the direct path (`sidecar_id` below).
+                plan.memory_sidecar = memory_sidecar
+                    .filter(|_| env.sub_sid == 0 && env.subtitle_override.is_none() && sub_pick.is_none());
                 let landed_sub = plan.sub_sid;
                 if let Some(ctx) = plan.track_ctx.as_mut() {
                     ctx.owe_rematch(consulted_memo, landed_sub);

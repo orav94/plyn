@@ -547,8 +547,9 @@ a dead source is **absent** from Home and states itself in its own library secti
   with frozen top-level fallbacks like `uri_engine`; the profile's library selection
   (`relay_libraries`, `(machine_id, key)` pairs) is a field of its `profile_prefs` record, bounded by
   `RELAY_LIBRARIES_BUDGET_BYTES` and written only through `persist_profile_relay_libraries`; and the
-  relay's address (`relay_address`, a `String`) is Install, never account-bound, kept by sign-out,
-  written only through `session::set_relay_address`, which stores what `plex::relay_address::parse`
+  relay's address (`relay_address`, a `String`) is Install, never account-bound, kept by sign-out
+  (it is in `install_preferences::Retained`, so a cleared tenure's next read and the file backend's
+  retained file carry it; a memory-only install's file does not), written only through `session::set_relay_address`, which stores what `plex::relay_address::parse`
   accepts in its normalized `http://a.b.c.d:port` form.
   `hold_hint_taught` is Install and never account-bound, so sign-out keeps it: which hold hints
   (`card`, `pill`) this television has been taught; the application seeds `plx_ui::hold_hint` from

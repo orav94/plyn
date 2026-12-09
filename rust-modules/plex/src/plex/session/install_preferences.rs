@@ -1,5 +1,5 @@
-//! Credential-free install-wide choices (the UI language, the Interface resolution and the Animation
-//! speed) retained by
+//! Credential-free install-wide choices (the UI language, the Interface resolution, the Animation
+//! speed and the PC shader relay's address) retained by
 //! file stores and explicitly supported file fallbacks.
 //! The storage helper (DB8) remains authoritative whenever the platform states one
 //! ([`Authority::Helper`]) and it answers; these files cannot authorize login.
@@ -14,25 +14,31 @@ use std::path::PathBuf;
 
 /// The install-wide choices a sign-out keeps, because the next launch reads them before anyone is
 /// signed in: the language, the window size `construct` asks `SDL_CreateWindow` for, and the
-/// Animation speed the frame loop runs the sign-in and profile screens at.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Animation speed the frame loop runs the sign-in and profile screens at; and the relay's address,
+/// which names a machine of the household's network, not of the account, so the next viewer to sign
+/// in finds it where it was set (`Preferences::relay_address`, scope `Install`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Retained {
     pub language: plx_os::i18n::Preference,
     pub ui_resolution: UiResolution,
     pub animation_speed: AnimationSpeed,
+    /// The normalized address [`super::set_relay_address`] stored, or empty.
+    pub relay_address: String,
 }
 
 impl Retained {
     /// The signed-out session: defaults, plus exactly what is retained. The one place a
     /// Cleared/Locked read becomes a [`Session`].
-    pub(super) fn into_session(self) -> Session {
+    pub(super) fn into_session(&self) -> Session {
         Session { language: self.language, prefs: Preferences { ui_resolution: self.ui_resolution,
-            animation_speed: self.animation_speed, ..Default::default() }, ..Default::default() }
+            animation_speed: self.animation_speed, relay_address: self.relay_address.clone(), ..Default::default() },
+            ..Default::default() }
     }
 
     /// What a session being signed out leaves behind.
     pub(super) fn of(session: &Session) -> Self {
-        Retained { language: session.language, ui_resolution: session.ui_resolution(), animation_speed: session.animation_speed() }
+        Retained { language: session.language, ui_resolution: session.ui_resolution(), animation_speed: session.animation_speed(),
+            relay_address: session.prefs.relay_address.clone() }
     }
 }
 
@@ -54,6 +60,13 @@ struct Saved {
     /// back to the defaults: that build has no such setting to keep.
     #[serde(default, deserialize_with = "prefs::de_soft_animation_speed", skip_serializing_if = "prefs::is_default_animation_speed")]
     animation_speed: AnimationSpeed,
+    /// The relay's address. Absent (every file written before the setting, and every install that never
+    /// set one) is empty, and empty is not written, so such a file is byte-identical to an older
+    /// build's. Soft: a value [`crate::plex::relay_address::parse`] refuses costs the address, never
+    /// the language. An older build refuses a file that carries it (`deny_unknown_fields`) and falls
+    /// back to the defaults, the language included, as with the Animation speed.
+    #[serde(default, deserialize_with = "de_soft_relay_address", skip_serializing_if = "String::is_empty")]
+    relay_address: String,
     /// The install's client id: present in a version 2 file and in no other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     client_id: Option<String>,
@@ -68,8 +81,15 @@ impl Saved {
             _ => false,
         };
         id_ok.then_some((Retained { language: self.language, ui_resolution: self.ui_resolution,
-            animation_speed: self.animation_speed }, self.client_id))
+            animation_speed: self.animation_speed, relay_address: self.relay_address }, self.client_id))
     }
+}
+
+/// The soft read of the retained address: what the relay parser accepts, normalized; anything else
+/// (a refused text, a non-string) is empty, so a bad address never costs the file's language.
+fn de_soft_relay_address<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(value.as_str().and_then(|text| crate::plex::relay_address::parse(text).ok()).map(|address| address.url()).unwrap_or_default())
 }
 
 /// Whether the install's own state root holds a `language.json`. webOS keeps these choices in DB8
@@ -120,28 +140,30 @@ fn write_first(bytes: &[u8]) -> bool {
 }
 
 /// Called under Session IO on the persistence worker, before credentials are cleared.
-pub(super) fn save(kept: Retained) -> bool {
-    // Absence already means System, Automatic and Normal, and need not create a file on a fresh installation.
-    if kept == Retained::default() && load().is_none() { return true; }
+pub(super) fn save(kept: &Retained) -> bool {
+    // Absence already means System, Automatic, Normal and no relay, and need not create a file on a fresh installation.
+    if *kept == Retained::default() && load().is_none() { return true; }
     let bytes = serde_json::to_vec(&Saved { version: 1, language: kept.language, ui_resolution: kept.ui_resolution,
-        animation_speed: kept.animation_speed, client_id: None })
+        animation_speed: kept.animation_speed, relay_address: kept.relay_address.clone(), client_id: None })
         .expect("install preference serialization");
     write_first(&bytes)
 }
 
 /// The [`StoreMode::MemoryOnly`] write: the install's client id, the language and the Interface
 /// resolution, version 2, and nothing else (owner Decision 7, `docs/platform-ports.md`): the
-/// Animation speed is not carried there, so on a memory-only platform it lasts the run, like every
-/// other preference. An empty id has nothing to carry yet and writes the version 1 file.
-pub(super) fn save_v2(kept: Retained, client_id: &str) -> bool {
-    let kept = Retained { animation_speed: AnimationSpeed::default(), ..kept };
-    if client_id.is_empty() { return save(kept); }
-    if read() == Some((kept, Some(client_id.to_owned()))) { return true; }
+/// Animation speed and the relay's address are not carried there, so on a memory-only platform they
+/// last the run, like every other preference. An empty id has nothing to carry yet and writes the
+/// version 1 file.
+pub(super) fn save_v2(kept: &Retained, client_id: &str) -> bool {
+    let kept = Retained { animation_speed: AnimationSpeed::default(), relay_address: String::new(), ..kept.clone() };
+    if client_id.is_empty() { return save(&kept); }
+    if read() == Some((kept.clone(), Some(client_id.to_owned()))) { return true; }
     let bytes = serde_json::to_vec(&Saved {
         version: 2,
         language: kept.language,
         ui_resolution: kept.ui_resolution,
         animation_speed: kept.animation_speed,
+        relay_address: kept.relay_address,
         client_id: Some(client_id.to_owned()),
     }).expect("install preference serialization");
     write_first(&bytes)
