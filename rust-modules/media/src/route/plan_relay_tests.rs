@@ -10,7 +10,7 @@ use super::*;
 use super::test_support::*;
 use crate::route::{
     RelayAccepted, RelayAnswer, RelayEnv, RelayNotOffered, RelayOn, RelayOpenRequest, RelayOpener, RelayOutcome,
-    RelayPort, RelayReason,
+    RelayPort, RelayReason, RelayedPlay,
 };
 use plx_plex::plex::session::{RelayCache, RelayFallback, RelayLibrary, RelayWindow};
 use std::sync::{Arc, Mutex};
@@ -339,6 +339,21 @@ fn auto_leaves_a_relayed_play_to_the_original_hold() {
     assert_eq!(r.plan.url, STREAM);
     assert!(!r.plan.auto_original_watched, "the Auto supervisor does not watch a relayed play");
     assert!(r.plan.auto_original.is_none());
+}
+
+/// The Load's raster ceiling is what is fed (issue #665): a relayed play is fed the relay's output,
+/// not the source the relay read, so a 1080p title relayed at 2160p declares 2160p.
+#[test]
+fn a_relayed_play_declares_the_relays_output_raster() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    ps.cur_src = (8_000, 1920, 1080);
+    assert_eq!(sink_max_raster(&ps), (1920, 1080), "a direct play declares its source");
+    ps.cur_relay = Some(RelayedPlay { session: "5f2c".into(), preset: "A+A".into(), width: 3840, height: 2160 });
+    assert_eq!(sink_max_raster(&ps), (3840, 2160));
+    // An answer that named no size declares nothing rather than the source's smaller picture.
+    ps.cur_relay = Some(RelayedPlay { session: "5f2c".into(), preset: "A+A".into(), width: 0, height: 0 });
+    assert_eq!(sink_max_raster(&ps), (0, 0));
 }
 
 mod gates {
