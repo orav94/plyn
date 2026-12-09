@@ -92,12 +92,13 @@ impl ScreenInputs {
     pub fn relay_address(&self) -> Option<plx_plex::plex::relay_address::RelayAddress> {
         plx_plex::plex::relay_address::parse(&self.session.prefs.relay_address).ok()
     }
-    /// The seated profile's relay library selection, from the retained profile record (it has no live
-    /// cell; its door writes the record and the host republishes it). Empty with nobody seated.
+    /// The seated profile's relay library selection, read from the captured session with the plex
+    /// layer's own reader (it has no live cell; its door writes the record and the host republishes
+    /// the session). Empty with nobody seated.
     pub fn relay_libraries(&self) -> &[plx_plex::plex::session::RelayLibrary] {
-        self.profile.user.as_ref()
-            .and_then(|user| plx_plex::plex::session::own_prefs(&self.session.prefs.profile_prefs, &user.uuid, &self.profile.stamp))
-            .map_or(&[], |p| p.relay_libraries.as_slice())
+        let Some(user) = self.profile.user.as_ref().filter(|_| !self.profile.stamp.is_empty()) else { return &[] };
+        let seat = plx_plex::plex::session::Seat::Seated { user: user.uuid.clone(), stamp: self.profile.stamp.clone() };
+        plx_plex::plex::session::stored_relay_libraries(&self.session, &seat)
     }
     /// Whether any playback driver is composed: with none, the Play control has nothing to start.
     pub fn can_play(&self) -> bool { self.backends.uri || self.backends.feed }
