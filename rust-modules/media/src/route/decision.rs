@@ -347,6 +347,14 @@ pub struct PlaybackSession {
     /// composition at boot. `None` in a session no composition wired — the resolve then measures
     /// nothing and the admission falls back, exactly as it did before the measurement existed.
     side_link_port: Option<super::link_probe::SideLinkPort>,
+    /// **This playback is relayed** ([`super::RelayedPlay`]): its bytes come from the PC shader
+    /// relay, with this preset and output size. Installed by `apply_plan` from the plan's
+    /// [`super::RelayOutcome::Relayed`]; read through [`is_relayed`] and [`relayed_play`].
+    cur_relay: Option<super::RelayedPlay>,
+    /// The typed effect that opens a title on the relay ([`super::RelayPort`]), installed by the
+    /// composition at boot. `None` in a session no composition wired: a relay that is on is then
+    /// never contacted.
+    relay_port: Option<super::RelayPort>,
     /// **Can this television decode the SOURCE video stream as it stands** — `video_direct_plays`
     /// evaluated by [`build_stream`], carried rather than re-derived.
     ///
@@ -1739,6 +1747,12 @@ impl PlaybackSession {
         self.side_link_port = port.into();
     }
 
+    /// Install the typed effect that opens a title on the PC shader relay ([`super::RelayPort`]).
+    /// The composition does this once at boot; a session without one never contacts a relay.
+    pub fn install_relay_port(&mut self, port: impl Into<Option<super::RelayPort>>) {
+        self.relay_port = port.into();
+    }
+
     /// The resolver the composition published, `None` when it published none.
     pub fn uri_preflight_port(&self) -> Option<&super::uri_preflight::ResolvePort> {
         self.uri_preflight_port.as_ref()
@@ -2127,6 +2141,8 @@ impl PlaybackSession {
         cur_transport_kbps: 0,
         cur_side_link_kbps: None,
         side_link_port: None,
+        cur_relay: None,
+        relay_port: None,
         cur_source_decodable: true,
         cur_auto_original_watched: false,
         auto_original: None,
@@ -2251,6 +2267,8 @@ impl PlaybackSession {
             cur_transport_kbps,
             cur_side_link_kbps,
             side_link_port: _,
+            cur_relay,
+            relay_port: _,
             cur_source_decodable,
             cur_auto_original_watched,
             auto_original,
@@ -2334,6 +2352,7 @@ impl PlaybackSession {
             backends: *backends,
             uri_preflight_port: None,
             side_link_port: None,
+            relay_port: None,
             direct_play_mode: *direct_play_mode,
             jail_load_blocked: *jail_load_blocked,
             native_start_refused: *native_start_refused,
@@ -2356,6 +2375,7 @@ impl PlaybackSession {
             cur_src: *cur_src,
             cur_transport_kbps: *cur_transport_kbps,
             cur_side_link_kbps: *cur_side_link_kbps,
+            cur_relay: cur_relay.clone(),
             cur_source_decodable: *cur_source_decodable,
             cur_auto_original_watched: *cur_auto_original_watched,
             auto_original: auto_original.clone(),
@@ -7620,6 +7640,16 @@ fn retire_hls_encoder_keep_source(ps: &PlaybackSession, encoder: String) {
         },
     );
 }
+/// **true while this playback is relayed**: its bytes come from the PC shader relay
+/// (`docs/pc-shader-relay.md`). A relayed play has no transcode session, so [`is_transcoding`] reads
+/// it as an Original; this is the one predicate that tells the two apart.
+pub fn is_relayed(ps: &PlaybackSession) -> bool {
+    ps.cur_relay.is_some()
+}
+/// The relayed play's facts (preset, output size, relay session), `None` unless [`is_relayed`].
+pub fn relayed_play(ps: &PlaybackSession) -> Option<&super::RelayedPlay> {
+    ps.cur_relay.as_ref()
+}
 /// true while this playback is a server transcode (a live transcode session exists). Cheap
 /// in-place check — the pump polls it every tick, so no String clone here.
 pub fn is_transcoding(ps: &PlaybackSession) -> bool {
@@ -11478,6 +11508,8 @@ impl ResolveEnv {
             backends: ps.backends,
             uri_preflight_port: ps.uri_preflight_port.clone(),
             side_link_port: ps.side_link_port.clone(),
+            relay_port: ps.relay_port.clone(),
+            relay_refused: false,
             uri_offers: super::uri_preflight::UriOfferEligibility::ALL,
             feed_original_eligible: ps.backends.feed,
             requested_rate_permille: ps.requested_rate_permille,
@@ -13428,6 +13460,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             backends: s.backends,
             uri_preflight_port: s.uri_preflight_port.clone(),
             side_link_port: s.side_link_port.clone(),
+            relay_port: s.relay_port.clone(),
             direct_play_mode: plan.direct_play_mode,
             jail_load_blocked: false,
             native_start_refused: None,
@@ -13459,6 +13492,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             cur_src: plan.src_measure,
             cur_transport_kbps: plan.transport_kbps,
             cur_side_link_kbps: plan.side_link_kbps,
+            cur_relay: plan.relay.as_ref().and_then(|outcome| outcome.relayed().cloned()),
             cur_source_decodable: plan.source_decodable,
             cur_auto_original_watched: plan.auto_original_watched,
             auto_original: plan.auto_original,

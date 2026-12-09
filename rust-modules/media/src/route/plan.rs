@@ -1448,6 +1448,14 @@ pub struct ResolveEnv {
     /// address, captured with the engine above for the same reason. [`super::RelayEnv::Off`] (the
     /// default) carries nothing else, and nothing may contact the relay or read its settings then.
     pub relay: super::RelayEnv,
+    /// The typed effect that opens a title on the relay ([`super::RelayPort`]), carried from the
+    /// session like [`Self::side_link_port`]. `None` = this composition cannot reach a relay: a
+    /// relay that is on is then not offered (`relay: not offered (no port)`).
+    pub relay_port: Option<super::RelayPort>,
+    /// **The relay was already refused for this play request**: a relayed play of it failed and
+    /// this resolve is its retry on the next player (`docs/pc-shader-relay.md`). The title is then
+    /// not offered again. `false` for every resolve but such a retry, which sets it.
+    pub relay_refused: bool,
     /// The set's Dolby Vision answer (`devcaps::dv::capability`), read once at the request beside
     /// the mode so the worker never reads the process cache. A regression sets it directly: no
     /// test mutates the production `OnceLock` or makes the whole host a DV set.
@@ -1712,6 +1720,10 @@ pub struct Plan {
     pub uri_decline: Option<super::uri_preflight::UriDecline>,
     /// A source was qualified without constructing a Feed URL or PMS encoder.
     pub uri_source_ready: bool,
+    /// **What this resolve made of the PC shader relay** ([`super::RelayOutcome`]): not offered and
+    /// why, a relayed play, or the refusal of an open that was sent (whose reason says whether the
+    /// viewer is owed a notice). `None` when the relay is off.
+    pub relay: Option<super::RelayOutcome>,
     pub tsession: String,
     pub sess: String,
     pub part_id: i64,
