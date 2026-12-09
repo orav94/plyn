@@ -2657,6 +2657,13 @@ mod folded_tests {
             form.set_or_open(root_form(&ps, &relayed, false, plx_media::route::Quality::Auto, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, Some(true), &presets, &folded), None);
             assert_eq!(form.table.measured_height(), formula + 2.0 * RELAY_ROW_H, "{n} folded rows, relayed: {relayed:?}");
             assert_eq!(root_need_h(n, 2), NEED_H.max(formula + 2.0 * RELAY_ROW_H), "{n}, relayed");
+            assert!(root_need_h(n, 2) >= form.table.measured_height(), "{n}, relayed: the panel holds the root");
+            // the switch alone (Off: the play is not relayed, so no preset row)
+            let mut form = FormTable::with_class(plx_ui::table_screen::BAND_BASE, Class::Action);
+            form.set_or_open(root_form(&ps, &relayed, false, plx_media::route::Quality::Auto, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, Some(false), &RelayPresets::default(), &folded), None);
+            assert_eq!(form.table.measured_height(), formula + RELAY_ROW_H, "{n} folded rows, the switch alone");
+            assert!(root_need_h(n, 1) >= form.table.measured_height(), "{n}, the switch alone: the panel holds the root");
+            assert_eq!(root_need_h(n, 0), need_h(n), "{n}: without the relay the ask is unchanged");
         }
     }
 }
