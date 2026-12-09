@@ -421,6 +421,7 @@ pub(super) fn fourk_item_with_subs(
     subs: Vec<plx_data::metadata::Stream>,
 ) -> plx_data::metadata::PlayingItem {
     plx_data::metadata::PlayingItem {
+        library_section_id: 0,
         sid,
         rk: "rk-4k".into(),
         show_rk: String::new(),

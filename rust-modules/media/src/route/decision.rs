@@ -16411,6 +16411,10 @@ mod carried_audio_tests;
 mod plan_audio_enhancement_tests;
 
 #[cfg(test)]
+#[path = "plan_relay_tests.rs"]
+mod plan_relay_tests;
+
+#[cfg(test)]
 #[path = "decision_audio_enhancement_tests.rs"]
 mod audio_enhancement_tests;
 
