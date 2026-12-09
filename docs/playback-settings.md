@@ -117,7 +117,8 @@ drops it with the other picks. The address describes the network, not a person: 
 every profile and kept by sign-out. It is stored only in its normalized form; an address that is
 public, `https://`, carries a path or a `@`, or is a hostname is refused unwritten, and an empty one
 clears it. A resolve captures all of it once (`route::RelayEnv`): Off unless the profile turned the
-relay on, and with it off nothing else is read.
+relay on, and with it off nothing else is read. With it on, which titles go to the relay and what
+the resolve does with its answer are in `docs/pc-shader-relay.md`, "The route".
 
 ## Plex account preferences
 
