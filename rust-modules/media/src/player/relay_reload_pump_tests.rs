@@ -121,6 +121,8 @@ struct Landing {
     /// `FEED_SHARED.seek_to_ns` straight after `begin_resume`: what the live demuxer could read.
     target_seen_by_old_engine: i64,
     outcome: BufferfeedStartOutcome,
+    /// The host sink's `Unload` count before the landing.
+    unloads_before: usize,
 }
 
 fn land(rig: &mut Rig) -> Landing {
@@ -132,7 +134,7 @@ fn land(rig: &mut Rig) -> Landing {
         std::thread::sleep(std::time::Duration::from_millis(5));
     };
     assert!(landed.uri_offer.is_none(), "premise: a Standard (Feed) re-plan");
-    let before = FEED_SHARED.seek_to_ns.load(Relaxed);
+    let unloads_before = plx_play_feed::ffi_host::unload_calls_for_test();
     let resumed = if landed.resume_ns <= 0 {
         ResumeStart::Settled(ResumeOutcome::Prepared)
     } else {
@@ -140,9 +142,8 @@ fn land(rig: &mut Rig) -> Landing {
     };
     assert_eq!(resumed, ResumeStart::Settled(ResumeOutcome::Prepared), "a direct play's resume settles at once");
     let target_seen_by_old_engine = FEED_SHARED.seek_to_ns.load(Relaxed);
-    let _ = before;
     let outcome = start_playback_tracked(&mut rig.ps, &mut rig.pa);
-    Landing { resume_ns: landed.resume_ns, target_seen_by_old_engine, outcome }
+    Landing { resume_ns: landed.resume_ns, target_seen_by_old_engine, outcome, unloads_before }
 }
 
 /// The checks every case makes after the landing.
@@ -154,6 +155,10 @@ fn the_new_player_replaced_the_old_one(rig: &mut Rig, landing: &Landing, paused:
     rig.frames_until("the new Load", |rig| rig.pa.active_feed_attempt().is_some_and(|a| a != old));
     let new = rig.pa.active_feed_attempt().expect("a live Engine");
     assert_ne!(new, old, "{how}: the outgoing Engine was released");
+    for _ in 0..3 { rig.frame(); }
+    assert_eq!(rig.pa.active_feed_attempt(), Some(new), "{how}: exactly one new Load: no second start followed");
+    assert_eq!(plx_play_feed::ffi_host::unload_calls_for_test() - landing.unloads_before, 1,
+        "{how}: the outgoing object was unloaded once");
     assert_eq!(crate::route::engine_failure(&rig.ps), None, "{how}: no failure");
     assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error, "{how}: no Error");
     assert_eq!(crate::player::intended_pos_ns(&rig.ps), PLAYHEAD_NS, "{how}: the position reads the playhead, not 0");
@@ -245,4 +250,56 @@ fn a_preset_pick_while_playing_replaces_the_player_at_the_playhead() {
 #[test]
 fn a_preset_pick_while_paused_replaces_the_player_at_the_playhead() {
     picking_a_preset(true);
+}
+
+/// **A re-plan that lands and is not started leaves the play as it was** (brief Part B, "a re-plan
+/// that lands with nothing to play"). The app's loop takes a landing whose resume is not `Prepared`
+/// through `finish_landed_play(app, false)`: it rejects the pending start and never asks the start
+/// door, for an Experimental play and a Standard one alike. Here the resume was prepared over the
+/// live Engine (its open held) and the start is then rejected the same way: the old Engine plays
+/// on, owned, and nothing the resume prepared reached its demuxer.
+#[test]
+fn a_landing_that_is_not_started_leaves_the_live_play_as_it_was() {
+    let (mut rig, relay) = pictured(true, false, false);
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    assert!(crate::route::request_viewer_reconfigure(&mut rig.ps, &mut meta,
+        crate::route::ViewerReconfigure::Relay(false), Some(PLAYHEAD_NS), Some(false)), "premise: the flip re-plans");
+    let since = std::time::Instant::now();
+    let landed = loop {
+        assert!(since.elapsed() < std::time::Duration::from_secs(15), "the re-plan never landed");
+        if let Some(r) = crate::route::pump_play(&mut rig.ps, &mut meta) { break r; }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let target_before = FEED_SHARED.seek_to_ns.load(Relaxed);
+    assert_eq!(begin_resume(&mut rig.ps, &mut rig.pa, landed.resume_ns), ResumeStart::Settled(ResumeOutcome::Prepared));
+    // `finish_landed_play(app, false)`: the start is rejected and never asked.
+    let ticket = crate::route::pending_route_start().expect("the landing's start transaction");
+    let _ = crate::route::reject_route_start_preparation(ticket);
+    for _ in 0..3 { rig.frame(); }
+    assert_eq!(rig.pa.active_feed_attempt(), Some(crate::route::RouteStartAttempt::fixture()), "the old Engine stays owned");
+    assert_eq!(FEED_SHARED.seek_to_ns.load(Relaxed), target_before, "no open target reached its demuxer");
+    assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error, "no Error");
+    // The held target is dropped by the next start (which takes it first) or by a stop.
+    crate::player::stop_bufferfeed(&mut rig.ps, &mut rig.pa);
+    assert!(rig.pa.take_owed_open().is_none(), "a stop drops the held open");
+    assert!(relay.opened_at_ms().is_empty());
+}
+
+/// **A transcode resume's Rebase over a live Engine is held, and sent once, after the replacement's
+/// teardown** (`rebase_resumed_transcode`, `send_held_open`): nothing reaches the live feed or the
+/// readout while the Engine lives; sending it moves both exactly as `rebase_transcode` would.
+#[test]
+fn a_transcode_resume_over_a_live_engine_is_held_for_its_successor() {
+    const OFFSET_NS: i64 = 600_000_000_000;
+    let (mut rig, _relay) = pictured(true, false, false);
+    let base_before = FEED_SHARED.disp_base.load(Relaxed);
+    let readout_before = rig.ps.readout().open_disp_base_ns();
+    crate::player::rebase_resumed_transcode(&mut rig.ps, &mut rig.pa, OFFSET_NS);
+    assert_eq!(FEED_SHARED.disp_base.load(Relaxed), base_before, "the live feed is not rebased");
+    assert_eq!(rig.ps.readout().open_disp_base_ns(), readout_before, "the readout is not stepped");
+    let held = rig.pa.take_owed_open().expect("held for the successor");
+    assert!(matches!(held, plx_playback_contract::feed::FeedCommand::Rebase { playpos_ns: OFFSET_NS, disp_base: OFFSET_NS }));
+    crate::player::send_held_open(&mut rig.ps, &mut rig.pa, held);
+    assert_eq!(FEED_SHARED.disp_base.load(Relaxed), OFFSET_NS, "sent, the feed is rebased");
+    assert_eq!(rig.ps.readout().open_disp_base_ns(), OFFSET_NS, "and the readout stepped once");
 }
