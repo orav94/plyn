@@ -9737,8 +9737,12 @@ pub fn scrobble_stop(
     // baseline for a finished worker is 0 ms.
     drain_scrobble();
     let works = match replaced {
-        Some(ReplacedPlay(replaced, _)) => vec![
-            scrobble_work(replaced, final_report, report_th, mark_watched, true),
+        Some(ReplacedPlay(replaced, duration_ns, position_ns)) => vec![{
+            // A URI play's own position was taken at the landing (its attempt view went with it), so a stop that found
+            // no report of its own reports it there.
+            let final_report = final_report.or_else(|| report_at(&replaced.rk, duration_ns, position_ns));
+            scrobble_work(replaced, final_report, report_th, mark_watched, true)
+        },
             scrobble_work(own.unreported(), None, None, false, false),
         ],
         None => vec![scrobble_work(own, final_report, report_th, mark_watched, true)],
@@ -9757,7 +9761,7 @@ pub(crate) fn retire_replaced_play(
     final_report: Option<(String, i64, i64)>,
     report_th: Option<std::thread::JoinHandle<()>>,
 ) -> bool {
-    let Some(ReplacedPlay(replaced, _)) = ps.replaced_play.take() else { return false };
+    let Some(ReplacedPlay(replaced, _, _)) = ps.replaced_play.take() else { return false };
     drain_scrobble();
     spawn_scrobble_work(vec![scrobble_work(replaced, final_report, report_th, false, false)]);
     true
@@ -9833,15 +9837,36 @@ fn take_playback_identities(ps: &mut PlaybackSession) -> PlaybackIdentities {
 /// Feed Engine overwrites the session's identities with the landed plan's, so the outgoing play's are
 /// taken here first ([`apply_plan`]). Whoever ends that Engine retires them: the replacement start
 /// ([`retire_replaced_play`], at the position the Engine reached) or, when the landing never started,
-/// the stop that ends it ([`scrobble_stop`]).
-pub(crate) struct ReplacedPlay(PlaybackIdentities, Option<i64>);
+/// the stop that ends it ([`scrobble_stop`]). A URI play is replaced the same way (an Experimental play's re-plan): its
+/// attempt view, the only record of the position it reached, goes with the landing, so that position is taken here too.
+/// Fields: the identities, the duration the attempt last had, and (a URI play only) its position at the landing.
+pub(crate) struct ReplacedPlay(PlaybackIdentities, Option<i64>, Option<i64>);
+
+/// Whether a re-plan's landing holds the play it replaced ([`ReplacedPlay`]).
+pub(crate) fn replaced_play_held(ps: &PlaybackSession) -> bool {
+    ps.replaced_play.is_some()
+}
+
+/// The final report of a replaced URI play, at the position it had when the re-plan landed (the attempt that carried it
+/// is gone with the landing; the URI start door replaces it in the same frame, [`crate::player::start_bufferfeed_tracked`]).
+/// `None` for a Feed play (its Engine's position is read at its teardown, [`replaced_play_report`]) or without a duration.
+pub(crate) fn replaced_play_landing_report(ps: &PlaybackSession) -> Option<(String, i64, i64)> {
+    let ReplacedPlay(ids, duration_ns, position_ns) = ps.replaced_play.as_ref()?;
+    report_at(&ids.rk, *duration_ns, *position_ns)
+}
+
+fn report_at(rk: &str, duration_ns: Option<i64>, position_ns: Option<i64>) -> Option<(String, i64, i64)> {
+    let dur = duration_ns.filter(|d| *d > 0)?;
+    let pos = position_ns?;
+    (!rk.is_empty()).then(|| (rk.to_owned(), pos / 1_000_000, dur / 1_000_000))
+}
 
 /// The final report of the play a re-plan replaced, at `position_ns` (where its Engine got to): its
 /// item and the duration its attempt last had, which the landing's fresh attempt view no longer
 /// carries. `None` when no play is held, or it never learned a duration (a stop cannot report then
 /// either).
 pub(crate) fn replaced_play_report(ps: &PlaybackSession, position_ns: i64) -> Option<(String, i64, i64)> {
-    let ReplacedPlay(ids, duration_ns) = ps.replaced_play.as_ref()?;
+    let ReplacedPlay(ids, duration_ns, _) = ps.replaced_play.as_ref()?;
     let dur = duration_ns.filter(|d| *d > 0)?;
     (!ids.rk.is_empty()).then(|| (ids.rk.clone(), position_ns / 1_000_000, dur / 1_000_000))
 }
@@ -13810,17 +13835,27 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
         // spends; what the previous landing merely held is superseded by this one (`None` below).
         let confirmed_pick_spends = std::mem::take(&mut s.confirmed_pick_spends);
         let reconfigure_pause_goal = s.reconfigure_pause_goal;
-        // **The reload door's landing over a live Feed play** (the player menu's Relay switch and
-        // preset): that play runs on until the landed start replaces its Engine, but its server
+        // **The reload door's landing over a live play** (the player menu's Relay switch and preset, a
+        // URI play's re-resolving track pick): that play runs on until the landed start replaces its Engine or URI attempt, but its server
         // identities are about to be overwritten by this plan's. Take them first, so the start that
         // replaces the Engine can retire them as every other replacement retires its predecessor
         // (`player::start_bufferfeed_tracked`). A play already held stays held (its Engine is still
         // the one running); the identities of the landing before this one, which never started, close.
+        let replacing_backend = s.attempt_view.backend();
+        // A Feed play is its installed URL; a URI play's locator went to its driver (`url` stays empty), so its attempt is the play.
         let replacing = attempt_origin == crate::player::attempt_metrics::Origin::ViewerReconfigure
-            && !s.url.is_empty()
-            && s.attempt_view.backend() == Some(crate::player::attempt_view::Backend::Feed);
+            && match replacing_backend {
+                Some(crate::player::attempt_view::Backend::Feed) => !s.url.is_empty(),
+                Some(crate::player::attempt_view::Backend::Uri) => true,
+                None => false,
+            };
         let replaced_play = match (replacing, s.replaced_play.take()) {
-            (true, None) => Some(ReplacedPlay(take_playback_identities(s), s.attempt_view.facts().duration_ns)),
+            (true, None) => {
+                let (duration_ns, position_ns) = (s.attempt_view.facts().duration_ns, s.attempt_view.facts().position_ns);
+                let at_landing = (replacing_backend == Some(crate::player::attempt_view::Backend::Uri))
+                    .then_some(position_ns).flatten();
+                Some(ReplacedPlay(take_playback_identities(s), duration_ns, at_landing))
+            }
             (true, Some(held)) => {
                 let unstarted = take_playback_identities(s).unreported();
                 drain_scrobble();

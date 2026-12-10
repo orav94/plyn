@@ -140,6 +140,16 @@ pub fn start_bufferfeed_tracked(ps: &mut crate::route::PlaybackSession, pa: &mut
                         ticket, crate::route::RouteStartResult::StartFailed);
                     return BufferfeedStartOutcome::Failed;
                 }
+                // **A viewer's re-plan replaced this play** (its landing took the play's identities,
+                // [`crate::route::ReplacedPlay`]): it gets its `stopped` at the position it had when the
+                // re-plan landed, after its reporter's last write, and its PMS resources close, as a
+                // Feed Engine's replacement retires it ([`Teardown::Replace`]). The landed play is untouched.
+                if crate::route::replaced_play_held(ps) {
+                    let report_th = pa.stop_timeline_for(existing, true);
+                    let report = crate::route::replaced_play_landing_report(ps);
+                    let _ = crate::route::retire_replaced_play(ps, report, report_th);
+                    pa.finalize_uri_once();
+                }
                 return start_bufferfeed_for(ps, pa, ticket);
             }
         }
