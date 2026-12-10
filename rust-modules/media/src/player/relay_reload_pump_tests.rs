@@ -733,6 +733,11 @@ fn a_second_flip_over_an_unstarted_landing_closes_that_landing() {
         crate::route::ViewerReconfigure::Relay(true), Some(PLAYHEAD_NS), Some(false)), "the second flip re-plans");
     let landing = land(&mut rig);
     the_new_player_replaced_the_old_one(&mut rig, &landing, false, "the second flip");
+    // The closes run off the frame, on the abandoned-plan worker: wait for the server to see them.
+    rig.flight.wait_for("the unstarted landing's closes", |flight| {
+        let closed = flight.stopped();
+        [first.as_str(), first_encoder.as_str()].into_iter().filter(|id| !id.is_empty()).all(|id| closed.iter().any(|s| s == id))
+    });
     let closed = rig.flight.stopped();
     for id in [first.as_str(), first_encoder.as_str()].into_iter().filter(|id| !id.is_empty()) {
         assert!(closed.iter().filter(|s| *s == id).count() >= 1, "the unstarted landing's {id} is closed, got {closed:?}");

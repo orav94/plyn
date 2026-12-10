@@ -12634,8 +12634,9 @@ pub fn viewer_reconfigure_refusal(ps: &PlaybackSession, change: &ViewerReconfigu
 /// `Teardown::Replace`: reload-shaped for the landed session, but a real stop for the outgoing play
 /// (its `stopped` at the position it reached and its PMS resources closed through
 /// [`retire_replaced_play`], nothing marked watched) and for its object, whose `Unload` runs off the
-/// frame with the new Load queued behind it. A reload does not release off the frame, and of the
-/// session's own play it ends nothing. The one play a reload does retire is this one: a suspend that
+/// frame with the new Load queued behind it. A seek reload or a suspend releases on the frame
+/// (only a server-stop release, which is reload-shaped too, goes off it), and of the session's own
+/// play a reload ends nothing. The one play a reload does retire is this one: a suspend that
 /// takes the outgoing Engine or URI attempt before the landed play starts sends its `stopped` and
 /// closes its resources exactly as the replacement would, so the held play is never left unreported.
 pub fn request_viewer_reconfigure(ps: &mut PlaybackSession,
