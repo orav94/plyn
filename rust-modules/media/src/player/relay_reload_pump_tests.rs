@@ -203,7 +203,12 @@ fn the_outgoing_play_was_retired(rig: &Rig, how: &str) {
     let closed = rig.flight.stopped();
     assert_eq!(closed.iter().filter(|s| *s == OUTGOING_SESSION).count(), 1,
         "{how}: the outgoing resource is closed once, got {closed:?}");
-    assert!(!closed.contains(&landed), "{how}: the landed play's resource stays, got {closed:?}");
+    // The landed play's resource is its CURRENT encoder's: a transcode's resume rebuild runs under a
+    // new physical key and retires the offset-0 encoder it replaced (`install_rebase`), whose key is
+    // the logical session's, exactly as every cold resume of a transcode does.
+    let current = crate::route::transcode_session(&rig.ps);
+    let current = if current.is_empty() { landed.clone() } else { current.to_string() };
+    assert!(!closed.contains(&current), "{how}: the landed play's resource stays, got {closed:?}");
     assert!(!requests.iter().any(|r| r.contains("/:/scrobble")), "{how}: nothing is marked watched");
 }
 
@@ -328,24 +333,6 @@ fn a_preset_pick_while_paused_replaces_the_player_at_the_playhead() {
     picking_a_preset(true);
 }
 
-/// The quality ceiling at 720p for the length of a case, Original again on drop: a Standard plan
-/// of the rig's 4K HEVC Part under it converts the video (a PMS transcode), the way a TrueHD or
-/// DTS title's Standard plan converts its audio.
-struct TranscodingCeiling;
-
-impl TranscodingCeiling {
-    fn install() -> TranscodingCeiling {
-        crate::route::restore_quality(crate::route::Quality::P720);
-        TranscodingCeiling
-    }
-}
-
-impl Drop for TranscodingCeiling {
-    fn drop(&mut self) {
-        crate::route::restore_quality(crate::route::Quality::Original);
-    }
-}
-
 /// What the app's loop does, frame after frame, while a re-plan whose landed resume is a
 /// transcode rebuild flies (`app::run`): the frame's player pump over the still-live Engine
 /// ([`app_frame`]), then the landing closure, which first drains a resume flight's landing
@@ -395,7 +382,9 @@ fn land_through_the_flight(rig: &mut Rig) -> Landing {
 /// playhead exactly as for a direct plan, the new open rebased there instead of seeking.
 fn turning_the_relay_off_onto_a_transcode(paused: bool) {
     let (mut rig, relay) = pictured(true, paused, false);
-    let _ceiling = TranscodingCeiling::install();
+    // A source video Standard cannot play on the set (the relay re-encodes it, so its row does not
+    // ask Standard's video verdict): the Standard re-plan has the server convert it.
+    rig.flight.request_the_part_of_video(&mut rig.ps, "vc1");
     let mut meta = plx_data::stores::metadata::MetadataStore::default();
     assert!(crate::route::request_viewer_reconfigure(&mut rig.ps, &mut meta,
         crate::route::ViewerReconfigure::Relay(false), Some(PLAYHEAD_NS), Some(paused)), "premise: the flip re-plans");
