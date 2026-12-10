@@ -142,7 +142,8 @@ fn app_frames_until(rig: &mut Rig, what: &str, done: impl Fn(&Rig) -> bool) {
 /// `finish_landed_play`): the landed resume is prepared, then the start door is asked.
 struct Landing {
     resume_ns: i64,
-    /// `FEED_SHARED.seek_to_ns` straight after `begin_resume`: what the live demuxer could read.
+    /// `FEED_SHARED.seek_to_ns` straight after `begin_resume` (a transcode's: `disp_base` on any
+    /// frame of the rebuild's flight, up to the start): what the live demuxer could read.
     target_seen_by_old_engine: i64,
     outcome: BufferfeedStartOutcome,
     /// The host sink's `Unload` count before the landing.
@@ -208,6 +209,15 @@ fn the_outgoing_play_was_retired(rig: &Rig, how: &str) {
 
 /// The checks every case makes after the landing.
 fn the_new_player_replaced_the_old_one(rig: &mut Rig, landing: &Landing, paused: bool, how: &str) {
+    the_new_player_replaced_the_old_one_at(rig, landing, paused, Armed::Seek, how);
+}
+
+/// How the new open reaches the playhead: a direct play's first open seeks the file there
+/// (`seek_to_ns`); a transcode's encode restarts there and the feed is rebased (`disp_base`).
+#[derive(Clone, Copy, PartialEq)]
+enum Armed { Seek, Rebase }
+
+fn the_new_player_replaced_the_old_one_at(rig: &mut Rig, landing: &Landing, paused: bool, armed: Armed, how: &str) {
     let old = crate::route::RouteStartAttempt::fixture();
     assert_eq!(landing.resume_ns, PLAYHEAD_NS, "{how}: the re-plan resumes at the playhead");
     assert_eq!(landing.outcome, BufferfeedStartOutcome::Deferred,
@@ -224,7 +234,11 @@ fn the_new_player_replaced_the_old_one(rig: &mut Rig, landing: &Landing, paused:
     assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error, "{how}: no Error");
     assert_eq!(crate::player::intended_pos_ns(&rig.ps), PLAYHEAD_NS, "{how}: the position reads the playhead, not 0");
     assert!(crate::player::duration_ns(&rig.ps).is_some_and(|d| d > 0), "{how}: a duration");
-    assert_eq!(FEED_SHARED.seek_to_ns.load(Relaxed), PLAYHEAD_NS, "{how}: the new open is armed at the playhead");
+    let armed_at = match armed {
+        Armed::Seek => FEED_SHARED.seek_to_ns.load(Relaxed),
+        Armed::Rebase => FEED_SHARED.disp_base.load(Relaxed),
+    };
+    assert_eq!(armed_at, PLAYHEAD_NS, "{how}: the new open is armed at the playhead");
     assert_eq!(rig.ps.readout().paused(), paused, "{how}: the pause goal reached the new start");
     assert_eq!(rig.ps.requested_rate_permille(), RATE_NORMAL, "{how}: the speed is the play's");
     assert!(rig.pa.take_released_uri_recovery().is_none(), "{how}: no fallback");
@@ -312,6 +326,95 @@ fn a_preset_pick_while_playing_replaces_the_player_at_the_playhead() {
 #[test]
 fn a_preset_pick_while_paused_replaces_the_player_at_the_playhead() {
     picking_a_preset(true);
+}
+
+/// The quality ceiling at 720p for the length of a case, Original again on drop: a Standard plan
+/// of the rig's 4K HEVC Part under it converts the video (a PMS transcode), the way a TrueHD or
+/// DTS title's Standard plan converts its audio.
+struct TranscodingCeiling;
+
+impl TranscodingCeiling {
+    fn install() -> TranscodingCeiling {
+        crate::route::restore_quality(crate::route::Quality::P720);
+        TranscodingCeiling
+    }
+}
+
+impl Drop for TranscodingCeiling {
+    fn drop(&mut self) {
+        crate::route::restore_quality(crate::route::Quality::Original);
+    }
+}
+
+/// What the app's loop does, frame after frame, while a re-plan whose landed resume is a
+/// transcode rebuild flies (`app::run`): the frame's player pump over the still-live Engine
+/// ([`app_frame`]), then the landing closure, which first drains a resume flight's landing
+/// (`land_resume`, the start door on `Prepared`) and then takes the re-plan's own landing
+/// (`pump_play`, then `begin_resume` at the landed resume, which answers `Pending`).
+fn land_through_the_flight(rig: &mut Rig) -> Landing {
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    let since = std::time::Instant::now();
+    let mut resume_ns = None;
+    let mut target_seen_by_old_engine = FEED_SHARED.disp_base.load(Relaxed);
+    loop {
+        assert!(since.elapsed() < std::time::Duration::from_secs(15),
+            "the re-plan's resume never landed through `land_resume` (resume {resume_ns:?}, phase {})",
+            crate::route::control_phase_label());
+        app_frame(rig);
+        // What the live demuxer was given on any frame of the flight (the playhead, if ever).
+        let base = FEED_SHARED.disp_base.load(Relaxed);
+        if target_seen_by_old_engine != PLAYHEAD_NS { target_seen_by_old_engine = base; }
+        if resume_ns.is_some() {
+            if let Some(outcome) = crate::player::land_resume(&mut rig.ps, &mut rig.pa) {
+                assert_eq!(outcome, ResumeOutcome::Prepared, "the rebuild at the playhead is installed");
+                break;
+            }
+        }
+        if let Some(landed) = crate::route::pump_play(&mut rig.ps, &mut meta) {
+            assert!(landed.uri_offer.is_none(), "premise: a Standard (Feed) re-plan");
+            assert!(crate::route::is_transcoding(&rig.ps), "premise: the Standard re-plan transcodes");
+            assert_eq!(begin_resume(&mut rig.ps, &mut rig.pa, landed.resume_ns), ResumeStart::Pending,
+                "a transcode's resume is a rebuild flight");
+            resume_ns = Some(landed.resume_ns);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    if target_seen_by_old_engine != PLAYHEAD_NS { target_seen_by_old_engine = FEED_SHARED.disp_base.load(Relaxed); }
+    let unloads_before = plx_play_feed::ffi_host::unload_calls_for_test();
+    plx_play_feed::ffi_host::delay_unload_for_test(UNLOAD_MS);
+    let started = std::time::Instant::now();
+    let outcome = start_playback_tracked(&mut rig.ps, &mut rig.pa);
+    let released_off_frame = rig.pa.release_busy()
+        && started.elapsed() < std::time::Duration::from_millis(UNLOAD_MS);
+    Landing { resume_ns: resume_ns.expect("landed"), target_seen_by_old_engine, outcome, unloads_before, released_off_frame }
+}
+
+/// **Turning the relay Off where the Standard plan is a transcode**: the landed resume is a
+/// rebuild at the playhead that flies while the relayed Engine still plays. Its landing is the
+/// start's (`land_resume`), never the live Engine's pump's, and the player is replaced at the
+/// playhead exactly as for a direct plan, the new open rebased there instead of seeking.
+fn turning_the_relay_off_onto_a_transcode(paused: bool) {
+    let (mut rig, relay) = pictured(true, paused, false);
+    let _ceiling = TranscodingCeiling::install();
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    assert!(crate::route::request_viewer_reconfigure(&mut rig.ps, &mut meta,
+        crate::route::ViewerReconfigure::Relay(false), Some(PLAYHEAD_NS), Some(paused)), "premise: the flip re-plans");
+    let landing = land_through_the_flight(&mut rig);
+    the_new_player_replaced_the_old_one_at(&mut rig, &landing, paused, Armed::Rebase, "the switch Off, transcoded");
+    assert!(crate::route::is_transcoding(&rig.ps), "the new play is the transcode");
+    assert!(crate::route::relayed_play(&rig.ps).is_none(), "the new play is not relayed");
+    assert_eq!(crate::route::relay_toggle(&rig.ps), Some(false), "the row is offered and reads Off");
+    assert!(relay.opened_at_ms().is_empty(), "the relay is not asked");
+}
+
+#[test]
+fn turning_the_relay_off_onto_a_transcode_while_playing_replaces_the_player_at_the_playhead() {
+    turning_the_relay_off_onto_a_transcode(false);
+}
+
+#[test]
+fn turning_the_relay_off_onto_a_transcode_while_paused_replaces_the_player_at_the_playhead() {
+    turning_the_relay_off_onto_a_transcode(true);
 }
 
 /// **A re-plan that lands and is not started leaves the play as it was** (brief Part B, "a re-plan
