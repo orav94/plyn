@@ -637,3 +637,124 @@ fn off_then_on_then_a_preset_pick_then_a_failing_source_ends_on_the_next_player_
     assert!(stopped_under(&rig, &last).is_empty(), "the next player's play is not stopped");
     assert!(!rig.flight.requests().iter().any(|r| r.contains("/:/scrobble")), "nothing is marked watched");
 }
+
+// ---- Integration (fix round 1, review r8b): the held replaced play ------------------------------
+
+/// The Off flip onto a transcode has landed and its resume flight is in the air: the landed
+/// session, with the relayed Engine still playing the outgoing play.
+fn an_off_flip_onto_a_transcode_has_landed(rig: &mut Rig, meta: &mut plx_data::stores::metadata::MetadataStore) -> String {
+    rig.flight.request_the_part_of_video(&mut rig.ps, "vc1");
+    assert!(crate::route::request_viewer_reconfigure(&mut rig.ps, meta,
+        crate::route::ViewerReconfigure::Relay(false), Some(PLAYHEAD_NS), Some(false)), "premise: the flip re-plans");
+    let since = std::time::Instant::now();
+    loop {
+        assert!(since.elapsed() < std::time::Duration::from_secs(15), "the re-plan never landed");
+        app_frame(rig);
+        if let Some(landed) = crate::route::pump_play(&mut rig.ps, meta) {
+            assert!(landed.uri_offer.is_none() && crate::route::is_transcoding(&rig.ps), "premise: a transcode");
+            assert_eq!(begin_resume(&mut rig.ps, &mut rig.pa, landed.resume_ns), ResumeStart::Pending,
+                "premise: the resume is a rebuild flight");
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(rig.pa.active_feed_attempt(), Some(crate::route::RouteStartAttempt::fixture()), "premise: the old Engine is live");
+    let landed = crate::route::sess(&rig.ps);
+    assert!(!landed.is_empty() && landed != OUTGOING_SESSION, "premise: the landing has its own session");
+    landed
+}
+
+/// **An app switch while the re-plan's resume flies ends the outgoing play there** (review r8b,
+/// finding 1). The suspend tears the relayed Engine down as a reload, and that Engine was the
+/// last thing playing the outgoing play: the play gets its one `stopped` at the position it
+/// reached and its resource closes. The landed play, restored and later stopped, then reports its
+/// own `stopped` under its own session; the outgoing play is not reported a second time.
+#[test]
+fn an_app_switch_during_the_re_plans_resume_flight_retires_the_outgoing_play() {
+    const AT_STOP: i64 = PLAYHEAD_NS + 30_000_000_000;
+    let (mut rig, _relay) = pictured(true, false, false);
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    let landed = an_off_flip_onto_a_transcode_has_landed(&mut rig, &mut meta);
+    crate::player::suspend_playback(&mut rig.ps, &mut rig.pa);
+    assert!(!rig.pa.is_live(), "premise: the suspend released the Engine");
+    let outgoing = stopped_under(&rig, OUTGOING_SESSION);
+    assert_eq!(outgoing.len(), 1, "the suspend ends the outgoing play: one `stopped`, got {outgoing:?}");
+    assert!(outgoing[0].contains(&format!("time={}&", PLAYHEAD_NS / 1_000_000)), "at the position it reached: {}", outgoing[0]);
+    assert!(stopped_under(&rig, &landed).is_empty(), "the landed play is not stopped by a suspend");
+    assert_eq!(rig.flight.stopped().iter().filter(|s| *s == OUTGOING_SESSION).count(), 1, "the outgoing resource closed once");
+    assert!(!crate::route::replaced_play_held(&rig.ps), "nothing is held for a later stop to mistake for the playing play");
+
+    // The foreground restore: the same item again at the playhead, with no Engine to replace.
+    assert_eq!(begin_resume(&mut rig.ps, &mut rig.pa, PLAYHEAD_NS), ResumeStart::Pending, "the restore rebuilds the transcode");
+    let since = std::time::Instant::now();
+    loop {
+        assert!(since.elapsed() < std::time::Duration::from_secs(15), "the restore's rebuild never landed");
+        app_frame(&mut rig);
+        if let Some(outcome) = crate::player::land_resume(&mut rig.ps, &mut rig.pa) {
+            assert_eq!(outcome, ResumeOutcome::Prepared);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let outcome = start_playback_tracked(&mut rig.ps, &mut rig.pa);
+    assert!(matches!(outcome, BufferfeedStartOutcome::Launched(_) | BufferfeedStartOutcome::Deferred), "the restore starts, got {outcome:?}");
+    app_frames_until(&mut rig, "the restored Load", |rig| rig.pa.active_feed_attempt().is_some());
+    show_a_picture_at(&mut rig, AT_STOP);
+    assert_eq!(crate::route::sess(&rig.ps), landed, "premise: the restored play is the landed one");
+    crate::player::stop_playback(&mut rig.ps, &mut rig.pa);
+    let own = stopped_under(&rig, &landed);
+    assert_eq!(own.len(), 1, "the landed play's stop reports the landed play, got {own:?}");
+    assert!(own[0].contains(&format!("time={}&", AT_STOP / 1_000_000)), "at its own position: {}", own[0]);
+    assert_eq!(stopped_under(&rig, OUTGOING_SESSION).len(), 1, "the outgoing play is not reported again");
+    assert_eq!(rig.flight.stopped().iter().filter(|s| *s == OUTGOING_SESSION).count(), 1, "nor closed again");
+}
+
+/// **A second flip over a landing that never started closes that landing** (review r8b, finding
+/// 1): the Off flip's transcode landing reserved a session and an encoder, the viewer flips On
+/// again before its resume lands, and the second landing replaces the still-playing relayed
+/// Engine. The outgoing play is retired once, at its position; the first landing's resources
+/// close once and it gets no `stopped`, because it never played.
+#[test]
+fn a_second_flip_over_an_unstarted_landing_closes_that_landing() {
+    let (mut rig, _relay) = pictured(true, false, false);
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    let first = an_off_flip_onto_a_transcode_has_landed(&mut rig, &mut meta);
+    let first_encoder = crate::route::transcode_session(&rig.ps).to_string();
+    rig.flight.request_the_part(&mut rig.ps);
+    assert!(crate::route::request_viewer_reconfigure(&mut rig.ps, &mut meta,
+        crate::route::ViewerReconfigure::Relay(true), Some(PLAYHEAD_NS), Some(false)), "the second flip re-plans");
+    let landing = land(&mut rig);
+    the_new_player_replaced_the_old_one(&mut rig, &landing, false, "the second flip");
+    let closed = rig.flight.stopped();
+    for id in [first.as_str(), first_encoder.as_str()].into_iter().filter(|id| !id.is_empty()) {
+        assert!(closed.iter().filter(|s| *s == id).count() >= 1, "the unstarted landing's {id} is closed, got {closed:?}");
+    }
+    assert!(stopped_under(&rig, &first).is_empty(), "the landing that never played gets no `stopped`");
+}
+
+/// **The re-plan's start replaces the live Engine whatever the landing's origin became** (review
+/// r8b, finding 2). When the IO composition declines the URI offer a re-plan landed, the app's
+/// loop hands the same request on (`route::retry_declined_uri_source`), and that retry's landing
+/// is a recovery's, not the viewer's. Its start still stands over the relayed Engine the viewer's
+/// flip set out to replace, and replaces it. The rig composes no URI driver, so the decline is
+/// made on the Feed landing's own start transaction, through the same door.
+#[test]
+fn a_declined_landing_s_retry_still_replaces_the_live_player() {
+    let (mut rig, _relay) = pictured(true, false, false);
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    assert!(crate::route::request_viewer_reconfigure(&mut rig.ps, &mut meta,
+        crate::route::ViewerReconfigure::Relay(false), Some(PLAYHEAD_NS), Some(false)), "premise: the flip re-plans");
+    let since = std::time::Instant::now();
+    let landed = loop {
+        assert!(since.elapsed() < std::time::Duration::from_secs(15), "the re-plan never landed");
+        if let Some(r) = crate::route::pump_play(&mut rig.ps, &mut meta) { break r; }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert!(crate::route::retry_declined_uri_source(&mut rig.ps, &mut meta,
+        landed.route_start.expect("the landing's start transaction"),
+        crate::route::backend_policy::OfferId::URI_ORIGINAL), "the declined landing's request goes on");
+    let landing = land(&mut rig);
+    assert_ne!(rig.ps.attempt_origin(), crate::player::attempt_metrics::Origin::ViewerReconfigure,
+        "premise: the retry's landing is not the viewer's");
+    the_new_player_replaced_the_old_one(&mut rig, &landing, false, "the declined landing's retry");
+}
