@@ -829,9 +829,28 @@ pub(super) fn arm_open(pa: &mut adapter::PlayerAdapter, target_ns: i64) {
 }
 
 /// [`arm_open`] for a resume (`begin_resume`): held back while a live Engine still plays, for the
-/// start that replaces it ([`adapter::PlayerAdapter::arm_next_open`]).
+/// start that replaces it ([`adapter::PlayerAdapter::hold_next_open`], [`send_held_open`]).
 pub(super) fn arm_resume_open(pa: &mut adapter::PlayerAdapter, target_ns: i64) {
-    pa.arm_next_open(open_at(target_ns));
+    if pa.is_live() { pa.hold_next_open(open_at(target_ns)) } else { arm_open(pa, target_ns) }
+}
+
+/// [`rebase_transcode`] for a resume's rebuild landing (`land_resume`): held back the same way
+/// while a live Engine still plays.
+pub(super) fn rebase_resumed_transcode(ps: &mut crate::route::PlaybackSession, pa: &mut adapter::PlayerAdapter, offset_ns: i64) {
+    if pa.is_live() {
+        pa.hold_next_open(FeedCommand::Rebase { playpos_ns: offset_ns, disp_base: offset_ns });
+    } else {
+        rebase_transcode(ps, pa, offset_ns);
+    }
+}
+
+/// **Send an open target a resume held back** ([`arm_resume_open`], [`rebase_resumed_transcode`]),
+/// once the outgoing Engine's teardown has reset the session: as the unheld call would have.
+pub(super) fn send_held_open(ps: &mut crate::route::PlaybackSession, pa: &mut adapter::PlayerAdapter, open: FeedCommand) {
+    if let FeedCommand::Rebase { disp_base, .. } = open {
+        ps.step_readout(readout::ReadoutEvent::OpenRebased { disp_base });
+    }
+    pa.feed_command(open);
 }
 
 fn open_at(target_ns: i64) -> FeedCommand {

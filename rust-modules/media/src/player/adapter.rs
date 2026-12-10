@@ -547,7 +547,7 @@ pub struct PlayerAdapter {
     /// A resume's open target (`ArmOpen`, or a transcode's `Rebase`) prepared while a live Engine
     /// still plays: the reload door's re-plan lands over the play it replaces. Held here, never in
     /// the live Engine's mailbox, until that Engine's teardown has reset the session
-    /// ([`Self::arm_next_open`], [`Self::take_owed_open`]).
+    /// ([`Self::hold_next_open`], [`Self::take_owed_open`]).
     owed_open: Option<plx_playback_contract::feed::FeedCommand>,
     uri_route_settled: bool,
     uri_stop_requested: bool,
@@ -2186,20 +2186,16 @@ impl PlayerAdapter {
     pub(super) fn feed_command(&mut self, command: plx_playback_contract::feed::FeedCommand) {
         if let Some(feed) = self.physical.feed() { feed.command(command); }
     }
-    /// **The next open's target**, from a resume (`begin_resume`). With no Engine it goes to the
-    /// feed now, as it always has. With one still live (a re-plan the reload door started has landed
-    /// over the play it replaces) it is held: the live demuxer reads the feed's open target, and the
-    /// replacement's teardown resets it. The start that replaces the Engine takes it
-    /// ([`Self::take_owed_open`]) and sends it once that teardown has run.
-    pub(super) fn arm_next_open(&mut self, command: plx_playback_contract::feed::FeedCommand) {
-        if self.is_live() {
-            self.owed_open = Some(command);
-        } else {
-            self.owed_open = None;
-            self.feed_command(command);
-        }
+    /// **Hold the next open's target** (a resume's `ArmOpen`, or a transcode's `Rebase`) while a live
+    /// Engine still plays: a re-plan the reload door started has landed over the play it replaces.
+    /// The live demuxer reads the feed's open target and the replacement's teardown resets it, so the
+    /// start that replaces the Engine takes it ([`Self::take_owed_open`]) and sends it once that
+    /// teardown has run. Called only with a live Engine (`player::arm_resume_open`).
+    pub(super) fn hold_next_open(&mut self, command: plx_playback_contract::feed::FeedCommand) {
+        debug_assert!(self.is_live(), "only a live Engine's successor holds its open");
+        self.owed_open = Some(command);
     }
-    /// The open target a resume held back from a live Engine, once ([`Self::arm_next_open`]).
+    /// The open target a resume held back from a live Engine, once ([`Self::hold_next_open`]).
     pub(super) fn take_owed_open(&mut self) -> Option<plx_playback_contract::feed::FeedCommand> {
         self.owed_open.take()
     }

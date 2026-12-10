@@ -50,6 +50,10 @@ pub fn start_playback_tracked(ps: &mut crate::route::PlaybackSession, pa: &mut P
 /// Foreground recovery uses this to wait for the media-thread result instead of treating thread
 /// creation as proof that the television accepted the payload.
 pub fn start_bufferfeed_tracked(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::PlayerAdapter) -> BufferfeedStartOutcome {
+    // An open target a resume held back from a live Engine is this start's alone: only the
+    // replacement below sends it, after the outgoing session's reset. Every other path drops it,
+    // so it never reaches a live Engine's demuxer.
+    let owed_open = pa.take_owed_open();
     if super::accept_server_stop(ps) {
         return BufferfeedStartOutcome::Failed;
     }
@@ -67,10 +71,6 @@ pub fn start_bufferfeed_tracked(ps: &mut crate::route::PlaybackSession, pa: &mut
     }
     ps.jail_load_blocked = false;
     ps.native_start_refused = None;
-    // An open target a resume held back from a live Engine is this start's alone: only the
-    // replacement below sends it, after the outgoing session's reset. Any other path drops it
-    // (it never reaches a live Engine's demuxer).
-    let owed_open = pa.take_owed_open();
     // A fresh play (not a `reload_at`, which reaches `start_bufferfeed_for` directly) is a new
     // playback: it gets to try the native Seek again.
     if !pa.is_live() {
@@ -164,7 +164,7 @@ pub fn start_bufferfeed_tracked(ps: &mut crate::route::PlaybackSession, pa: &mut
                 log("start_bufferfeed: the viewer's re-plan replaces the live Engine");
                 teardown(ps, pa, Teardown::Reload, plx_playback_contract::StopReason::Replace);
                 pa.feed_command(plx_playback_contract::feed::FeedCommand::BeginPlayback);
-                if let Some(open) = owed_open { pa.feed_command(open); }
+                if let Some(open) = owed_open { super::send_held_open(ps, pa, open); }
                 return start_bufferfeed_for(ps, pa, ticket);
             }
             crate::route::LiveEngineStartRelation::Conflict(ticket) => {
@@ -1000,7 +1000,7 @@ fn resume_prelude(
 /// The transcode half of a resume, once its encode restarts at the offset (0-based): `disp_base`
 /// carries the offset so the HUD reads content time.
 fn note_transcode_resumed(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::PlayerAdapter, resume_ns: i64) {
-    super::rebase_transcode(ps, pa, resume_ns);
+    super::rebase_resumed_transcode(ps, pa, resume_ns);
     log(&format!(
         "resume(transcode): restart at offset {}s",
         resume_ns / 1_000_000_000
@@ -1414,7 +1414,11 @@ pub(super) fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut PlayerAd
     engine::clear_failed_engine_release_arm();
     pa.cancel_uri_recovery(ps);
     // A stop that is not a park ends a restore owed to a parked URI original (a Back while it re-resolves).
-    if !for_reload { pa.clear_uri_restore(); }
+    if !for_reload {
+        pa.clear_uri_restore();
+        // ...and an open target held for a successor that will now never start.
+        let _ = pa.take_owed_open();
+    }
     if let Some(route_attempt) = pa.active_uri_attempt() {
         let at = pa.backend_tick();
         let _ = pa.backend_send_at(ps, plx_playback_contract::Intent::Stop {
