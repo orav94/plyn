@@ -1350,8 +1350,7 @@ mod uri_boot_tests {
                 r#"{"id":2,"streamType":2,"codec":"aac","selected":true},{"id":3,"streamType":2,"codec":"ac3","channels":6}"#)
         }) else { return };
         let bus = compose_self_certified(&mut rig);
-        rig.request();
-        assert!(plx_media::route::arm_play_resume(&mut rig.app.player.session, 12_000_000_000));
+        rig.request_at(12_000_000_000);
         launch_uri(&mut rig);
         for _ in 0..3 { window_frame(&mut rig); }
         assert_eq!(bus.shapes().len(), 1, "the first open");
