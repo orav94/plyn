@@ -12414,7 +12414,10 @@ pub fn viewer_reconfigure_refusal(ps: &PlaybackSession, change: &ViewerReconfigu
 
 /// Re-resolve the same source and selected tracks at a proven viewer position. This is one new
 /// finite policy episode, whereas automatic failures continue within their existing episode.
-/// The old executor remains owned until the normal resolved-start/release queue replaces it.
+/// The old executor remains owned until the normal resolved-start/release queue replaces it: when
+/// the plan lands, the start (`player::start_bufferfeed_tracked`, which reads this episode's
+/// `Origin::ViewerReconfigure`) stops a live URI attempt for replacement, or tears a live Feed Engine
+/// down as a reload does, and queues the new Load behind that release.
 pub fn request_viewer_reconfigure(ps: &mut PlaybackSession,
     meta: &mut plx_data::stores::metadata::MetadataStore,
     change: ViewerReconfigure, position_ns: Option<i64>, paused: Option<bool>) -> bool {

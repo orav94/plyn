@@ -49,6 +49,11 @@ pub fn start_playback_tracked(ps: &mut crate::route::PlaybackSession, pa: &mut P
 /// Start the native Engine while retaining the identity of the exact asynchronous `sf_load`.
 /// Foreground recovery uses this to wait for the media-thread result instead of treating thread
 /// creation as proof that the television accepted the payload.
+///
+/// A live Engine is followed when it is this start's own Load, and refused when it belongs to
+/// another, except under the reload door's re-plan (`Origin::ViewerReconfigure`): that one replaces
+/// it, as a newly resolved route replaces a live URI attempt (a reload-shaped teardown, then the
+/// start queued behind its release, with the open target a resume held for it).
 pub fn start_bufferfeed_tracked(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::PlayerAdapter) -> BufferfeedStartOutcome {
     // An open target a resume held back from a live Engine is this start's alone: only the
     // replacement below sends it, after the outgoing session's reset. Every other path drops it,
@@ -1011,7 +1016,10 @@ fn note_transcode_resumed(ps: &mut crate::route::PlaybackSession, pa: &mut super
 /// restore (the parked session's start transaction is `Stable`/`Prepared`/`Failed`, or an Original
 /// trial's own `Prepared` one for a session suspended mid-trial, which the flight flies over without
 /// touching the trial's rollback; an `Idle` one has no URL and answers `NoRoute` here, never
-/// reaching the rebuild). No Engine exists. Everything but a transcode and a parked URI original settles on the spot. A transcode's
+/// reaching the rebuild). No Engine exists, except under a re-plan the player menu's reload door
+/// started (`route::request_viewer_reconfigure`): its plan lands over the play it replaces, so the
+/// open target is held for the start that replaces that Engine (`PlayerAdapter::hold_next_open`)
+/// and never reaches the live demuxer. Everything but a transcode and a parked URI original settles on the spot. A transcode's
 /// rebuild at the saved position is a FLIGHT — planned here on the frame thread, the PMS half on a
 /// worker — and answers [`ResumeStart::Pending`]; so does a parked URI original (it has no URL to resume), whose
 /// restore is a re-resolve of the same item at the saved position through `route::restore_uri_original`, performed by the frame
