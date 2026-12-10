@@ -75,6 +75,15 @@ belonging to the play being replaced (`route::relayed_play_replaced`: the play i
 play request is pending) and holds the connecting state, so the viewer sees no relay notice, no
 fallback to the next player and no error; the re-plan's own outcome decides what plays.
 
+**The re-plan replaces the player when it lands.** A relayed play, and the Standard play an On
+flip starts from, is a Feed (Standard) play, so the reload door lands its re-plan over a live
+Engine. The start (`player::start_bufferfeed_tracked`) recognises the door's own request
+(`Origin::ViewerReconfigure`) and replaces that Engine the way it replaces a live Experimental
+attempt: the old one is torn down as a reload is (no `stopped` report, nothing read as watched),
+and the new Load starts behind its release at the viewer's position. The position is held for the
+new Engine until the old one's session is reset (`PlayerAdapter::hold_next_open`), so the outgoing
+demuxer never seeks there. Any other start over a live Engine is still refused.
+
 ### What is relayed, and what is sent
 
 Only titles from the selected libraries, and shows the viewer turned the relay on for with the

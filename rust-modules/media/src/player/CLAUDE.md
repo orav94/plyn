@@ -59,7 +59,11 @@ qualifying title to the relay before the Experimental offer (`route/plan_relay.r
 per resolve), and an accepted open plans a Feed direct play of the relay's `.mkv` URL declared `hevc`
 (`fill_direct_plan`, no server decision; `route::is_relayed`). It seeks in place with a 4000 ms watchdog
 budget instead of 1200 ms (`pump::seek_stuck_budget_ms`), declares the relay's output raster
-(`sink_max_raster`), and is never watched by Auto's Original supervisor.
+(`sink_max_raster`), and is never watched by Auto's Original supervisor. The player menu's Relay switch and
+preset re-plan it through the reload door (`route::request_viewer_reconfigure`), whose plan lands over the live
+Engine: `start_bufferfeed_tracked` replaces that Engine for the door's request only (`Origin::ViewerReconfigure`)
+with a reload-shaped teardown and the start queued behind its release, and `begin_resume`'s open target waits in
+`PlayerAdapter::hold_next_open` until that teardown has reset the session.
 The one exception is a viewer who turned on Settings > Video & playback > Playback engine > Experimental
 (`UriEngine::On`, per profile, off by default): the route snapshots it into `ResolveEnv::uri_engine`,
 `OriginalRequest::uri_opt_in` carries it to the worker, `ProductQualifier` then answers the original

@@ -132,12 +132,18 @@ impl FlightRig {
         fallback: plx_plex::plex::session::RelayFallback) -> FlightRig {
         let rig = Self::start_shaped(ps, delay, Shape::Relayed);
         ps.relay_request.capture(Some(fallback));
+        rig.request_the_part(ps);
+        rig
+    }
+
+    /// The play request for the rig's Part (`960001` on the loopback server), as a re-plan of the
+    /// playing title (the player menu's reload door) reads it.
+    pub(crate) fn request_the_part(&self, ps: &mut PlaybackSession) {
         ps.request = Some(PlaybackRequest {
-            sid: rig.sid, rk: "960001".into(), part: "/library/parts/960001/1/file.mkv".into(),
+            sid: self.sid, rk: "960001".into(), part: "/library/parts/960001/1/file.mkv".into(),
             vcodec: "hevc".into(), acodec: "ac3".into(), title: "Film".into(), ctx: String::new(),
             preview: false, live: None, version: None, show_rk: String::new(), adopted_play_queue: None,
         });
-        rig
     }
 
     fn start_shaped(ps: &mut PlaybackSession, delay: std::time::Duration, shape: Shape) -> FlightRig {
@@ -456,6 +462,9 @@ impl FlightRig {
     pub(crate) fn refuse_decisions(&self, n: usize) {
         self.refusals.store(n, Ordering::SeqCst);
     }
+
+    /// The loopback server's port, for a test that stands a relay beside it.
+    pub(crate) fn port(&self) -> i32 { self.port }
 
     /// From now until [`FlightRig::release_answers`] the server LOGS each request (but an encoder
     /// stop) and does not answer it. A frame that returns while no answer was written cannot have

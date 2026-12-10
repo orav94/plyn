@@ -7723,6 +7723,11 @@ pub fn relay_toggle(ps: &PlaybackSession) -> Option<bool> {
 pub fn set_relay_toggle_for_test(ps: &mut PlaybackSession, rating_key: Option<&str>) {
     ps.relay_toggle = rating_key.map(|rk| super::RelayToggle { rating_key: rk.to_owned() });
 }
+/// Test-only: the request's catalog has spent the relay (`BackendPolicy::relay_spent`).
+#[cfg(test)]
+pub(crate) fn relay_spent_for_test(ps: &PlaybackSession) -> bool {
+    ps.backend_policy.as_ref().is_some_and(|p| p.relay_spent())
+}
 /// The relayed play's facts (preset, output size, relay session), `None` unless [`is_relayed`].
 ///
 /// A relayed play has no transcode session; one that has gained one (a Quality pick that moved the
@@ -12409,7 +12414,10 @@ pub fn viewer_reconfigure_refusal(ps: &PlaybackSession, change: &ViewerReconfigu
 
 /// Re-resolve the same source and selected tracks at a proven viewer position. This is one new
 /// finite policy episode, whereas automatic failures continue within their existing episode.
-/// The old executor remains owned until the normal resolved-start/release queue replaces it.
+/// The old executor remains owned until the normal resolved-start/release queue replaces it: when
+/// the plan lands, the start (`player::start_bufferfeed_tracked`, which reads this episode's
+/// `Origin::ViewerReconfigure`) stops a live URI attempt for replacement, or tears a live Feed Engine
+/// down as a reload does, and queues the new Load behind that release.
 pub fn request_viewer_reconfigure(ps: &mut PlaybackSession,
     meta: &mut plx_data::stores::metadata::MetadataStore,
     change: ViewerReconfigure, position_ns: Option<i64>, paused: Option<bool>) -> bool {
