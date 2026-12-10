@@ -89,7 +89,7 @@ fn start_channel(app: &mut App, now: &mut u32) {
     let mut bridge = app.runtime.bridge(&mut app.bridge);
     let ch = &bridge.livetv_view().channels[0];
     let intent = PlayIntent::Live { sid: ch.sid, dvr: ch.dvr.clone(), channel: ch.channel.clone(), title: ch.name.clone() };
-    assert!(crate::app::content::request_play_intent(&mut app.player.session, bridge.metadata_mut(), &intent));
+    assert!(crate::app::content::request_play_intent(&mut app.player.session, bridge.metadata_mut(), &intent, 0));
     assert!(crate::app::playback::start_playback(&mut app.player.session, &mut app.adapters.player,
         0, crate::app::playback::Origin::Here, 4_500, None, &mut app.pages, &mut bridge));
     settle(app, now);

@@ -1197,7 +1197,7 @@ impl<R: super::playback::PlaybackResources> LiveItemPlayback<'_, R> {
         };
         let prior_cur = plx_media::route::cur_sid(ps);
         let prior_req = plx_media::route::request_sid(ps);
-        if self.0.request_episode(ps, bridge.metadata_mut(), rk, version) {
+        if self.0.request_episode(ps, bridge.metadata_mut(), rk, version, resume_ns) {
             let keep = plx_media::route::request_sid(ps).unwrap_or_else(|| plx_media::route::cur_sid(ps));
             super::playback::retire_overwritten_request_ephemeral(prior_req, keep, prior_cur);
             super::playback::start_playback_with(ps, pa, resume_ns, Origin::Here, HUD_LINGER_MS,
@@ -1462,7 +1462,7 @@ pub(super) unsafe fn apply_item_action<R: super::playback::PlaybackResources>(
                 super::content::hold_feature(intent, 0, None);
                 return;
             }
-            if !super::content::request_play_intent(ps, bridge.metadata_mut(), &intent) {
+            if !super::content::request_play_intent(ps, bridge.metadata_mut(), &intent, 0) {
                 return;
             }
             super::playback::start_playback_with(

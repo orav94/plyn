@@ -40,6 +40,7 @@ impl playback::PlaybackResources for Resources {
         _: &mut plx_data::stores::metadata::MetadataStore,
         item: &plx_data::pms::PmsMovie,
         _: Option<plx_plex::plex::MediaId>,
+        _: i64,
     ) -> bool {
         self.calls.push(ResourceCall::Movie {
             sid: item.sid,
@@ -49,7 +50,7 @@ impl playback::PlaybackResources for Resources {
         });
         self.accept_request
     }
-    fn request_episode(&mut self, _: &mut plx_media::route::PlaybackSession, _: &mut plx_data::stores::metadata::MetadataStore, rk: &str, _: Option<plx_plex::plex::MediaId>) -> bool {
+    fn request_episode(&mut self, _: &mut plx_media::route::PlaybackSession, _: &mut plx_data::stores::metadata::MetadataStore, rk: &str, _: Option<plx_plex::plex::MediaId>, _: i64) -> bool {
         self.calls.push(ResourceCall::Episode(rk.into()));
         self.accept_request
     }

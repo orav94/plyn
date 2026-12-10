@@ -180,7 +180,7 @@ fn a_request_carries_the_remembered_version_and_remembers_a_named_one() {
     let mut meta = plx_data::stores::metadata::MetadataStore::default();
     let asked = |ps: &PlaybackSession| ps.request.as_ref().map(|r| r.version);
     let play = |ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore, rk: &str, version| {
-        let started = request_play(ps, meta, plx_os::devcaps::caps(), sid, rk, "/library/parts/1/file.mkv", "h264", "aac", "T", "", version, "");
+        let started = request_play(ps, meta, plx_os::devcaps::caps(), sid, rk, "/library/parts/1/file.mkv", "h264", "aac", "T", "", version, "", 0);
         let seen = asked(ps);
         cancel_play(ps);
         assert!(wait_resolve_workers_for_test(std::time::Duration::from_secs(15)), "the resolve worker ended");
