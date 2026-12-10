@@ -303,3 +303,135 @@ fn a_transcode_resume_over_a_live_engine_is_held_for_its_successor() {
     assert_eq!(FEED_SHARED.disp_base.load(Relaxed), OFFSET_NS, "sent, the feed is rebased");
     assert_eq!(rig.ps.readout().open_disp_base_ns(), OFFSET_NS, "and the readout stepped once");
 }
+
+// ---- Integration (fix round 1): the lanes together ---------------------------------------------
+
+/// The play on screen has shown a picture at `playhead_ns` (a new Load starts a new session, so
+/// the facts the lanes' `pictured` publishes are published again).
+fn show_a_picture_at(rig: &mut Rig, playhead_ns: i64) {
+    FEED_SHARED.frames.store(10, Relaxed);
+    FEED_SHARED.seen_frame.store(true, Release);
+    FEED_SHARED.playpos_ns.store(playhead_ns, Relaxed);
+    FEED_SHARED.duration_ns.store(DURATION_NS, Relaxed);
+    rig.pa.publish_feed_attempt_view(&mut rig.ps);
+    rig.frame();
+    // The start's own transaction settles when its Load returns (the Load thread's time, not the
+    // frame's). Until then the request door refuses a second press, as it does on the television.
+    rig.frames_until("the start's transaction settles", |_| crate::route::control_phase_label() == "Stable");
+    assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error, "premise: the play shows a picture");
+}
+
+/// One reload of the chain replaced the player `old` at `playhead_ns`, and left nothing behind.
+fn one_reload_replaced(rig: &mut Rig, landing: &Landing, old: crate::route::RouteStartAttempt,
+    playhead_ns: i64, paused: bool, how: &str) -> crate::route::RouteStartAttempt {
+    assert_eq!(landing.resume_ns, playhead_ns, "{how}: the re-plan resumes at the playhead");
+    assert!(matches!(landing.outcome, BufferfeedStartOutcome::Launched(_) | BufferfeedStartOutcome::Deferred),
+        "{how}: the start replaced the live Engine, got {:?}", landing.outcome);
+    rig.frames_until("the new Load", |rig| rig.pa.active_feed_attempt().is_some_and(|a| a != old));
+    let new = rig.pa.active_feed_attempt().expect("a live Engine");
+    for _ in 0..3 { rig.frame(); }
+    assert_eq!(rig.pa.active_feed_attempt(), Some(new), "{how}: exactly one new Load");
+    assert_eq!(plx_play_feed::ffi_host::unload_calls_for_test() - landing.unloads_before, 1,
+        "{how}: the outgoing object was unloaded once");
+    assert_eq!(FEED_SHARED.seek_to_ns.load(Relaxed), playhead_ns, "{how}: the new open is armed at the playhead");
+    assert_ne!(landing.target_seen_by_old_engine, playhead_ns, "{how}: the old demuxer never saw the new target");
+    assert!(rig.pa.take_owed_open().is_none(), "{how}: no held open is left over");
+    assert_eq!(crate::player::intended_pos_ns(&rig.ps), playhead_ns, "{how}: the position reads the playhead");
+    assert_eq!(rig.ps.readout().paused(), paused, "{how}: the pause goal reached the new start");
+    assert_eq!(crate::route::engine_failure(&rig.ps), None, "{how}: no failure");
+    assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error, "{how}: no Error");
+    assert!(rig.pa.take_released_uri_recovery().is_none(), "{how}: no fallback");
+    assert_eq!(crate::route::take_relay_notice(&mut rig.ps), None, "{how}: no relay notice");
+    assert!(!crate::route::relay_spent_for_test(&rig.ps), "{how}: nothing spent from the request's catalog");
+    new
+}
+
+/// **The switch, the preset pick and the fallback, in one play** (integration, fix round 1; lanes
+/// `relay-reload`, `relay-toggle`, `relay-preset`, `relay-fallback`). A relayed play is turned Off,
+/// turned On again, paused, given another preset (its old source cut while the re-plan flies), and
+/// then its source fails. Each reload replaces exactly one player at the viewer's position of that
+/// moment; the preset pick made while paused lands paused; the failure then goes to the next
+/// player once, at the playhead, still paused, with the one notice a request owes, the relay
+/// spent and not asked again, and nothing held over from the three reloads before it.
+#[test]
+fn off_then_on_then_a_preset_pick_then_a_failing_source_ends_on_the_next_player_with_one_notice() {
+    const AT_OFF: i64 = PLAYHEAD_NS;
+    const AT_ON: i64 = PLAYHEAD_NS + 61_000_000_000;
+    const AT_PICK: i64 = PLAYHEAD_NS + 125_000_000_000;
+    const AT_FAILURE: i64 = PLAYHEAD_NS + 190_000_000_000;
+    let (mut rig, relay) = pictured(true, false, false);
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    let unloads_at_start = plx_play_feed::ffi_host::unload_calls_for_test();
+    let first = crate::route::RouteStartAttempt::fixture();
+
+    // 1. Off.
+    assert!(crate::route::request_viewer_reconfigure(&mut rig.ps, &mut meta,
+        crate::route::ViewerReconfigure::Relay(false), Some(AT_OFF), Some(false)), "the flip Off re-plans");
+    let landing = land(&mut rig);
+    let second = one_reload_replaced(&mut rig, &landing, first, AT_OFF, false, "Off");
+    assert!(crate::route::relayed_play(&rig.ps).is_none(), "Off: not relayed");
+    assert_eq!(crate::route::relay_toggle(&rig.ps), Some(false), "Off: the row is offered and reads Off");
+    assert!(relay.opened_at_ms().is_empty(), "Off: the relay is not asked");
+
+    // 2. On again, a minute later.
+    show_a_picture_at(&mut rig, AT_ON);
+    assert!(crate::route::request_viewer_reconfigure(&mut rig.ps, &mut meta,
+        crate::route::ViewerReconfigure::Relay(true), Some(AT_ON), Some(false)), "the flip On re-plans");
+    let landing = land(&mut rig);
+    let third = one_reload_replaced(&mut rig, &landing, second, AT_ON, false, "On");
+    assert!(crate::route::relayed_play(&rig.ps).is_some(), "On: relayed");
+    assert_eq!(crate::route::relay_toggle(&rig.ps), Some(true), "On: the row reads On");
+    assert_eq!(relay.opened_at_ms(), vec![(AT_ON / 1_000_000) as u64], "On: one open, at the playhead");
+
+    // 3. Paused, then a preset pick; the relay cuts the old source while the re-plan flies.
+    show_a_picture_at(&mut rig, AT_PICK);
+    crate::player::commit_paused(&mut rig.ps, &mut rig.pa, true);
+    rig.frame();
+    assert!(rig.ps.readout().paused(), "premise: paused before the pick");
+    rig.flight.hold_answers();
+    assert!(crate::route::set_relay_preset(&mut rig.ps, &mut meta, RelayPreset::BB,
+        Some(AT_PICK), Some(true)), "the pick re-plans");
+    FEED_SHARED.demux_io_failed.store(true, Release);
+    rig.frame();
+    assert!(rig.pa.is_live(), "the pick: the old Engine stays owned while the re-plan flies");
+    rig.flight.release_answers();
+    let landing = land(&mut rig);
+    let fourth = one_reload_replaced(&mut rig, &landing, third, AT_PICK, true, "the preset pick while paused");
+    assert!(crate::route::relayed_play(&rig.ps).is_some(), "the pick: still relayed");
+    assert_eq!(relay.opened_at_ms(), vec![(AT_ON / 1_000_000) as u64, (AT_PICK / 1_000_000) as u64],
+        "the pick: a second open, at its own playhead");
+
+    // 4. The relayed source fails: the next player, once.
+    show_a_picture_at(&mut rig, AT_FAILURE);
+    assert!(rig.ps.readout().paused(), "premise: still paused");
+    FEED_SHARED.demux_io_failed.store(true, Release);
+    rig.frame();
+    let notice = rig.pa.take_released_uri_recovery().expect("the failure is handed to the next player");
+    assert_eq!(notice.attempt, fourth, "the failure is the fourth player's, not an earlier one's");
+    assert_eq!(notice.offer_id, crate::route::backend_policy::OfferId::FEED_RELAY);
+    assert_eq!(notice.phase, crate::route::UriFailurePhase::Runtime);
+    assert_eq!(notice.known_position_ns, Some(AT_FAILURE));
+    assert!(notice.viewer_paused, "the handoff keeps the viewer's pause");
+    assert!(!rig.pa.is_live(), "the failed relayed Engine is released");
+    assert!(rig.pa.take_released_uri_recovery().is_none(), "one handoff");
+    assert!(crate::route::retry_failed_uri_after_release(&mut rig.ps, &mut meta, notice.attempt,
+        notice.offer_id, notice.phase, notice.known_position_ns, notice.viewer_paused), "the same request goes on");
+    let landing = land(&mut rig);
+    assert_eq!(landing.resume_ns, AT_FAILURE, "the next player resumes at the playhead");
+    assert!(matches!(landing.outcome, BufferfeedStartOutcome::Launched(_) | BufferfeedStartOutcome::Deferred),
+        "the next player starts, got {:?}", landing.outcome);
+    rig.frames_until("the next player's Load", |rig| rig.pa.active_feed_attempt().is_some_and(|a| a != fourth));
+    for _ in 0..3 { rig.frame(); }
+    assert!(crate::route::relayed_play(&rig.ps).is_none(), "the next player is not the relay");
+    assert!(crate::route::relay_spent_for_test(&rig.ps), "the relay is spent for the request");
+    assert_eq!(crate::route::take_relay_notice(&mut rig.ps), Some(crate::route::RelayNotice::Failed), "the one notice");
+    assert_eq!(crate::route::take_relay_notice(&mut rig.ps), None, "and only one");
+    assert_eq!(relay.opened_at_ms().len(), 2, "the spent relay is not asked again");
+    assert_eq!(FEED_SHARED.seek_to_ns.load(Relaxed), AT_FAILURE, "the next player's open is armed at the playhead");
+    assert!(rig.pa.take_owed_open().is_none(), "nothing held over from the reloads");
+    assert!(rig.ps.readout().paused(), "the next player starts paused");
+    assert_eq!(rig.ps.requested_rate_permille(), RATE_NORMAL, "the speed is the play's");
+    assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error, "no Error");
+    assert_eq!(plx_play_feed::ffi_host::unload_calls_for_test() - unloads_at_start, 4,
+        "four players were released, each once: three reloads and the failed relayed one");
+}
