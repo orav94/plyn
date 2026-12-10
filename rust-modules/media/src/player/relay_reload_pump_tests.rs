@@ -123,6 +123,9 @@ struct Landing {
     outcome: BufferfeedStartOutcome,
     /// The host sink's `Unload` count before the landing.
     unloads_before: usize,
+    /// Whether the release machine held a parked release straight after the start returned: the
+    /// outgoing object's `Unload` was handed off the frame (a synchronous one parks nothing).
+    released_off_frame: bool,
 }
 
 fn land(rig: &mut Rig) -> Landing {
@@ -143,15 +146,45 @@ fn land(rig: &mut Rig) -> Landing {
     assert_eq!(resumed, ResumeStart::Settled(ResumeOutcome::Prepared), "a direct play's resume settles at once");
     let target_seen_by_old_engine = FEED_SHARED.seek_to_ns.load(Relaxed);
     let outcome = start_playback_tracked(&mut rig.ps, &mut rig.pa);
-    Landing { resume_ns: landed.resume_ns, target_seen_by_old_engine, outcome, unloads_before }
+    let released_off_frame = rig.pa.release_busy();
+    Landing { resume_ns: landed.resume_ns, target_seen_by_old_engine, outcome, unloads_before, released_off_frame }
+}
+
+/// The outgoing play's server identities (the rig's route: the Part under `rig-logical`, which is
+/// also its resource owner) and the position it had reached.
+const OUTGOING_SESSION: &str = "rig-logical";
+
+/// **The outgoing play is retired as every replacement retires its predecessor**: one `stopped`
+/// timeline under its own session at the position it reached, its resource closed once, nothing
+/// marked watched; the landed play's session is neither stopped nor closed.
+fn the_outgoing_play_was_retired(rig: &Rig, how: &str) {
+    crate::route::drain_scrobble();
+    let landed = crate::route::sess(&rig.ps);
+    assert!(!landed.is_empty() && landed != OUTGOING_SESSION, "{how}: premise: the landing has its own session, got {landed:?}");
+    let requests = rig.flight.requests();
+    let stopped = |session: &str| requests.iter()
+        .filter(|r| r.contains("/:/timeline?") && r.contains("state=stopped")
+            && r.contains(&format!("X-Plex-Session-Identifier={session}&")))
+        .cloned().collect::<Vec<_>>();
+    let outgoing = stopped(OUTGOING_SESSION);
+    assert_eq!(outgoing.len(), 1, "{how}: one `stopped` for the outgoing play, got {outgoing:?}");
+    assert!(outgoing[0].contains(&format!("time={}&", PLAYHEAD_NS / 1_000_000)),
+        "{how}: at the position it reached: {}", outgoing[0]);
+    assert!(stopped(&landed).is_empty(), "{how}: the landed play is not stopped");
+    let closed = rig.flight.stopped();
+    assert_eq!(closed.iter().filter(|s| *s == OUTGOING_SESSION).count(), 1,
+        "{how}: the outgoing resource is closed once, got {closed:?}");
+    assert!(!closed.contains(&landed), "{how}: the landed play's resource stays, got {closed:?}");
+    assert!(!requests.iter().any(|r| r.contains("/:/scrobble")), "{how}: nothing is marked watched");
 }
 
 /// The checks every case makes after the landing.
 fn the_new_player_replaced_the_old_one(rig: &mut Rig, landing: &Landing, paused: bool, how: &str) {
     let old = crate::route::RouteStartAttempt::fixture();
     assert_eq!(landing.resume_ns, PLAYHEAD_NS, "{how}: the re-plan resumes at the playhead");
-    assert!(matches!(landing.outcome, BufferfeedStartOutcome::Launched(_) | BufferfeedStartOutcome::Deferred),
-        "{how}: the start replaced the live Engine, got {:?}", landing.outcome);
+    assert_eq!(landing.outcome, BufferfeedStartOutcome::Deferred,
+        "{how}: the start queued behind the outgoing release");
+    assert!(landing.released_off_frame, "{how}: the outgoing object's `Unload` runs off the frame");
     rig.frames_until("the new Load", |rig| rig.pa.active_feed_attempt().is_some_and(|a| a != old));
     let new = rig.pa.active_feed_attempt().expect("a live Engine");
     assert_ne!(new, old, "{how}: the outgoing Engine was released");
@@ -171,6 +204,7 @@ fn the_new_player_replaced_the_old_one(rig: &mut Rig, landing: &Landing, paused:
     assert!(!crate::route::relay_spent_for_test(&rig.ps), "{how}: nothing spent from the request's catalog");
     assert_ne!(landing.target_seen_by_old_engine, PLAYHEAD_NS,
         "{how}: the old Engine's demuxer was never given the new open's target");
+    the_outgoing_play_was_retired(rig, how);
 }
 
 /// **Turning the relay Off on a relayed play** reloads it, not relayed, at the playhead; the relay
@@ -280,9 +314,21 @@ fn a_landing_that_is_not_started_leaves_the_live_play_as_it_was() {
     assert_eq!(FEED_SHARED.seek_to_ns.load(Relaxed), target_before, "no open target reached its demuxer");
     assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error, "no Error");
     // The held target is dropped by the next start (which takes it first) or by a stop.
+    let landed = crate::route::sess(&rig.ps);
     crate::player::stop_bufferfeed(&mut rig.ps, &mut rig.pa);
     assert!(rig.pa.take_owed_open().is_none(), "a stop drops the held open");
     assert!(relay.opened_at_ms().is_empty());
+    // The Engine that stopped played the outgoing play: its `stopped` goes out under its own session,
+    // at its position, and the landing that never started has its resource closed with it.
+    crate::route::drain_scrobble();
+    let requests = rig.flight.requests();
+    let stopped_under = |session: &str| requests.iter().filter(|r| r.contains("/:/timeline?")
+        && r.contains("state=stopped") && r.contains(&format!("X-Plex-Session-Identifier={session}&"))).count();
+    assert_eq!(stopped_under(OUTGOING_SESSION), 1, "the playing Engine's play gets its `stopped`");
+    assert_eq!(stopped_under(&landed), 0, "the landing that never played gets none");
+    let closed = rig.flight.stopped();
+    assert_eq!(closed.iter().filter(|s| *s == OUTGOING_SESSION).count(), 1, "the outgoing resource closed once, got {closed:?}");
+    assert_eq!(closed.iter().filter(|s| **s == landed).count(), 1, "the unstarted landing's resource closed once, got {closed:?}");
 }
 
 /// **A transcode resume's Rebase over a live Engine is held, and sent once, after the replacement's
