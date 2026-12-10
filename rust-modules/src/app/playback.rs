@@ -379,10 +379,14 @@ pub(crate) fn enter_player(
 }
 
 /// The ONE start-playback ritual (detail OK, home episode OK, and the plxnative-autoplay/
-/// -detailplay/-play dev triggers all share it): arm the resume point BEFORE the first
-/// Load (direct-play av_seek / transcode &offset restart), start the engine, record the
+/// -detailplay/-play dev triggers all share it): start the engine, record the
 /// Stop/BACK/EOS return target, reset the HUD focus cursor, and show the HUD. A missed step
 /// here used to silently fork behavior between the interactive and headless paths.
+/// The position is the REQUEST's: pass it to `request_play*` (the door hands it to the
+/// resolve, so the relay opens there and the landing resumes there) and give this function
+/// the same value. With a resolve pending, the ordinary case, nothing is armed here, so a
+/// position given only here is dropped; with the route already prepared, the resume point
+/// is armed BEFORE the first Load (direct-play av_seek / transcode &offset restart).
 pub(crate) fn start_playback(
     ps: &mut plx_media::route::PlaybackSession,
     pa: &mut plx_media::player::adapter::PlayerAdapter,
