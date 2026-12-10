@@ -160,14 +160,16 @@ pub fn start_bufferfeed_tracked(ps: &mut crate::route::PlaybackSession, pa: &mut
             }
             // **The reload door's re-plan replaces the live Engine** (the player menu's Relay switch
             // and preset over a Standard play): the outgoing play runs until its re-plan lands, then
-            // is torn down as a reload is (the same title continues, so no `stopped` and nothing read
-            // as watched), and the landed route starts behind that release as `reload_at`'s does,
-            // deferred in the release machine while the old object's `Unload` runs off the frame.
-            // Every other start over a live Engine is still refused below.
+            // its Engine is torn down by a replacement ([`Teardown::Replace`]): the landed session
+            // stays, the outgoing play gets its `stopped` at the position it reached and its PMS
+            // resources close (nothing is read as watched), and the old object's `Unload` runs off
+            // the frame, so the landed route's start is deferred in the release machine behind it. It
+            // is a new play, so the native Seek may be tried again (`BeginPlayback`). Every other
+            // start over a live Engine is still refused below.
             crate::route::LiveEngineStartRelation::Conflict(ticket)
                 if ps.attempt_origin() == super::attempt_metrics::Origin::ViewerReconfigure => {
                 log("start_bufferfeed: the viewer's re-plan replaces the live Engine");
-                teardown(ps, pa, Teardown::Reload, plx_playback_contract::StopReason::Replace);
+                teardown(ps, pa, Teardown::Replace, plx_playback_contract::StopReason::Replace);
                 pa.feed_command(plx_playback_contract::feed::FeedCommand::BeginPlayback);
                 if let Some(open) = owed_open { super::send_held_open(ps, pa, open); }
                 return start_bufferfeed_for(ps, pa, ticket);
@@ -1396,26 +1398,36 @@ pub fn foreground_follows_load(pa: &mut super::adapter::PlayerAdapter, attempt: 
     pa.mark_foreground_follows_feed_load(attempt)
 }
 
-/// What a [`teardown`] is for: the three real states, so the impossible fourth (a reload that names
-/// a stop kind) cannot be written.
+/// What a [`teardown`] is for: the real states, so an impossible one (a reload that names a stop
+/// kind) cannot be written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Teardown {
     /// Destroys the ENGINE and keeps the playback: a seek or quality reload, a rollback, an app-switch
     /// suspend, a server-stop release. The session, the transcode and the viewer transport stay.
     Reload,
+    /// Destroys the ENGINE and ends the play it was playing, keeping the session a re-plan landed for
+    /// its successor: the reload door's replacement of a live Engine. Reload-shaped for the session
+    /// (nothing the landed plan holds is reset), stop-shaped for the outgoing play: its timeline gets
+    /// its final report at the position it reached and its PMS resources close
+    /// ([`crate::route::retire_replaced_play`], the identities the landing took), nothing is marked
+    /// watched, and the native object is released off the frame as a real stop's is, so the
+    /// successor's start queues behind that release.
+    Replace,
     /// Ends the playback: a full stop, which says whether it ends the player visit or replaces the
     /// playback inside it ([`StopKind`]).
     Stop(StopKind),
 }
 
 impl Teardown {
-    fn is_reload(self) -> bool { matches!(self, Teardown::Reload) }
+    /// Whether the SESSION stays (a reload, or a replacement whose session is the landed plan's).
+    fn is_reload(self) -> bool { matches!(self, Teardown::Reload | Teardown::Replace) }
 }
 
 /// Common teardown owns the route fence, final report and scrobble ordering. The opaque native
 /// stop owns the Engine, worker joins, transport close, native release and AU destruction.
-/// `how` is a [`Teardown::Reload`] (seven reload and suspend sites) or a [`Teardown::Stop`]
-/// (`stop_bufferfeed` and the replacement stop), the only one that carries a [`StopKind`].
+/// `how` is a [`Teardown::Reload`] (the reload and suspend sites: `git grep 'Teardown::Reload'`), the
+/// reload door's [`Teardown::Replace`], or a [`Teardown::Stop`] (`stop_bufferfeed` and the
+/// replacement stop), the only one that carries a [`StopKind`].
 pub(super) fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut PlayerAdapter,
     how: Teardown, reason: plx_playback_contract::StopReason) {
     let for_reload = how.is_reload();
@@ -1466,7 +1478,7 @@ pub(super) fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut PlayerAd
     // The outgoing attempt's last position, sampled while it is still the addressed one: the stop
     // retires the address and the reset after it idles the readout.
     pa.stop_begin(ps, server_stopped);
-    let final_report = final_report(ps, for_reload);
+    let final_report = final_report(ps, how);
     pa.stop_side_reader(for_reload);
     let mut report_th = stop_feed_timeline(pa, route_attempt, for_reload);
     let unblocked = pa.stop_unblock();
@@ -1483,9 +1495,12 @@ pub(super) fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut PlayerAd
     // readout does not. A reload refused for that Load reads it from here (`pump::settle_reload`).
     terminal_facts.load_abandoned = Some(unblocked.load_abandoned);
     let _ = ps.ingest_attempt_facts(route_attempt, crate::player::attempt_view::Backend::Feed, terminal_facts);
-    after_physical_close(ps, for_reload, final_report, &mut report_th);
+    after_physical_close(ps, how, final_report, &mut report_th);
     pa.stop_report_dispatched();
-    pa.stop_release(for_reload);
+    // A replacement releases the outgoing object as a real stop does, off the frame, so the landed
+    // start queues behind it; a Load still in the native call was joined above, as a reload's is
+    // (parking it would refuse the successor's native start until it returned).
+    pa.stop_release(for_reload && how != Teardown::Replace);
     // A reload preserves the file's duration and viewer transport, then restarts the same item.
     // A real stop retires both along with the current claim hold.
     // Every reset of the Feed's session also retires the readout's view of it (`SessionReset`). A
@@ -1628,7 +1643,7 @@ fn parked_final_report(ps: &crate::route::PlaybackSession) -> Option<(String, i6
 }
 
 /// Capture final reporting facts before native teardown resets position and duration.
-pub(super) fn final_report(ps: &mut crate::route::PlaybackSession, for_reload: bool) -> Option<(String, i64, i64)> {
+pub(super) fn final_report(ps: &mut crate::route::PlaybackSession, how: Teardown) -> Option<(String, i64, i64)> {
     // capture the final-position report BEFORE teardown zeroes playpos/duration (a reload is
     // not a stop — don't scrobble "stopped", it would falsely pause/mark-watched the item)
     // **The one place a playback really ENDS.** `for_reload` covers a direct-play seek reload, an
@@ -1641,10 +1656,19 @@ pub(super) fn final_report(ps: &mut crate::route::PlaybackSession, for_reload: b
     let dur = super::duration_ns(ps).unwrap_or(0);
     let readout = ps.readout();
     let pos_ns = final_position_ns(ps, readout.unconfirmed_seek_target().or(Some(readout.raw().playpos_ns)));
-    if !for_reload {
+    // A replacement's report is the outgoing play's last one, at the position it reached; the title
+    // plays on, so the playback did not end.
+    if let Teardown::Stop(_) = how {
         crate::player::report::ended(ps, pos_ns, dur);
     }
-    if for_reload {
+    if how == Teardown::Reload {
+        None
+    } else if let Some(replaced) = crate::route::replaced_play_report(ps, pos_ns) {
+        // The Engine plays a play a re-plan replaced (its replacement, or a stop of a landing that
+        // never started): the landing reset the attempt view, so the item and duration are that
+        // play's own.
+        Some(replaced)
+    } else if how == Teardown::Replace {
         None
     } else {
         let rk = crate::route::cur_rk(ps);
@@ -1661,15 +1685,18 @@ pub(super) fn final_report(ps: &mut crate::route::PlaybackSession, for_reload: b
 }
 
 /// Finish the route's final report after the demux reader has joined and its transport is closed.
-/// The reporter handle stays owned until scrobble_stop orders its last playing write before stop.
+/// The reporter handle stays owned until scrobble_stop orders its last playing write before stop
+/// (a replacement's, until the replaced play's retirement does).
 pub(super) fn after_physical_close(
     ps: &mut crate::route::PlaybackSession,
-    for_reload: bool,
+    how: Teardown,
     final_report: Option<(String, i64, i64)>,
     report_th: &mut Option<std::thread::JoinHandle<()>>,
 ) {
-    if !for_reload {
-        crate::route::scrobble_stop(ps, final_report, report_th.take());
+    match how {
+        Teardown::Stop(_) => crate::route::scrobble_stop(ps, final_report, report_th.take()),
+        Teardown::Replace => { let _ = crate::route::retire_replaced_play(ps, final_report, report_th.take()); }
+        Teardown::Reload => {}
     }
 }
 

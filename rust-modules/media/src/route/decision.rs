@@ -209,6 +209,9 @@ pub struct PlaybackSession {
     /// Viewer pause goal captured for an explicit same-item reconfiguration. The physical Feed
     /// hold is executor state and cannot describe a URI attempt's viewer intent.
     reconfigure_pause_goal: Option<bool>,
+    /// The play a reload-door landing replaced while its Feed Engine still runs, until that Engine
+    /// ends ([`ReplacedPlay`]). Main-thread machine state, never published.
+    replaced_play: Option<ReplacedPlay>,
     /// Frozen for one logical playback, including its retries and track changes.
     direct_play_mode: DirectPlayMode,
     /// This playback was refused by the cached device sandbox preflight. No Engine exists.
@@ -2156,6 +2159,7 @@ impl PlaybackSession {
         pick_spend_on_start: None,
         confirmed_pick_spends: Vec::new(),
         reconfigure_pause_goal: None,
+        replaced_play: None,
         backends: plx_playback_contract::BackendSet::FEED,
         uri_preflight_port: None,
         direct_play_mode: DirectPlayMode::Auto,
@@ -2282,6 +2286,7 @@ impl PlaybackSession {
             pick_spend_on_start: _,
             confirmed_pick_spends: _,
             reconfigure_pause_goal,
+            replaced_play: _,
             backends,
             uri_preflight_port: _,
             direct_play_mode,
@@ -2393,6 +2398,7 @@ impl PlaybackSession {
             pick_spend_on_start: None,
             confirmed_pick_spends: Vec::new(),
             reconfigure_pause_goal: *reconfigure_pause_goal,
+            replaced_play: None,
             backends: *backends,
             uri_preflight_port: None,
             side_link_port: None,
@@ -9460,8 +9466,9 @@ struct ScrobbleWork {
     /// server it was reported to. The take is the worker's, after the reporter is joined: a tick
     /// in flight when the stop began still writes the record, and a take on the main thread
     /// before that join would miss it.
-    reported_sid: ServerId,
-    reported_rk: String,
+    /// `None` for identities retired beside the playback that owns the record (the landed, never
+    /// started plan of [`scrobble_stop`]'s replaced-play arm): the record is the other work's.
+    reported: Option<(ServerId, String)>,
     timeline_stop: Option<TimelineStopCompletion>,
     /// Mark the item watched once the `stopped` report is in, if it landed below the server's own
     /// watched threshold (`PlaybackSession::finished`).
@@ -9573,7 +9580,7 @@ impl ScrobbleWork {
             // it samples (it sends and records nothing). Lock order is the lane, then
             // `PLAYER_CONTROL`, as in [`report_timeline`]; no POST runs under `PLAYER_CONTROL`.
             let _effect = TIMELINE_EFFECT.lock().unwrap_or_else(|e| e.into_inner());
-            let reported = take_reported_session(self.reported_sid, &self.reported_rk);
+            let reported = self.reported.as_ref().and_then(|(sid, rk)| take_reported_session(*sid, rk));
             if let Some((rk, t_ms, d_ms)) = final_report.as_ref() {
                 let stopped = |session: &str, continuing: bool| {
                     self.client.is_some_and(|c| {
@@ -9696,83 +9703,181 @@ pub fn scrobble_stop(
         }
         return;
     }
-    let (logical_session, pq, pqi) = (sess(ps), pq_id(ps), pq_item_id(ps));
     let mark_watched = std::mem::take(&mut ps.finished);
-    let (aud, sub) = (cur_audio_sid(ps), cur_sub_sid(ps)); // the selection this playback reported under
-    let tsession = take_active_encoder();
-    let session = if tsession.is_empty() {
-        logical_session.clone()
-    } else {
-        tsession.clone()
-    };
-    // The id the periodic reporter last reported under is NOT read here: a tick may still be in
-    // flight (`engine::teardown` only signals the reporter and hands its handle on unjoined), and
-    // it records its id when its POSTs return. Only the key is captured; the worker takes the
-    // record after the reporter is joined, inside the effect lane ([`ScrobbleWork::run`]).
-    let (reported_sid, reported_rk) = (cur_sid(ps), cur_rk(ps));
+    let own = take_playback_identities(ps);
     // The two fields THIS function retires (teardown clears the URL a few lines later, and that is
     // the whole of what a stop resets). A partial write rather than a whole-session reset because
     // the rest is still read after teardown returns — see `reset_session`'s doc for the reader that
     // would break.
-    let live = ps.cur_live.take();
-    // The id the decision reserved its Streaming Resource under, closed only when the playback had
-    // moved onto a DIFFERENT encoder id that this stop takes: an encoder under the same id (a direct
-    // play installs the logical id itself) is closed by its own stop, no encoder taken means an
-    // earlier stop or retirement already owned the close, and a live route's tune is ended by the
-    // timeline's `stopped`.
-    let logical_session =
-        if live.is_some() || tsession.is_empty() || logical_session == tsession { String::new() } else { logical_session };
     { let s = &mut *ps; {
         s.tsession.clear();
         s.cur_contract.remux = false;
     } };
-    if final_report.is_none() && tsession.is_empty() && report_th.is_none() && live.is_none() && logical_session.is_empty() {
+    // **A re-plan landed over this Engine and never started** ([`ReplacedPlay`]): the Engine this
+    // stop ends plays the REPLACED play, so the final report, the reporter and the watched mark are
+    // that play's, under its own identities; the landed plan only had its resources reserved, which
+    // close with it.
+    let replaced = ps.replaced_play.take();
+    if replaced.is_none() && final_report.is_none() && report_th.is_none() && own.is_idle() {
         // Nothing to post and nobody to wait for, so no worker. The record a reporter left must
         // still go with its playback, and a take is only ordered after the reporter's last POST
         // while the effect lane is free: a reporter cut loose by a reload may be mid-POST on it.
         // The lane is tried, never waited on, here on the main thread; a busy one falls through to
         // a worker, which waits for it off the frame.
         if let Some(_effect) = try_timeline_effect() {
-            drop(take_reported_session(reported_sid, &reported_rk));
+            drop(take_reported_session(own.sid, &own.rk));
             return;
         }
     }
-    // The server this playback came FROM, not whichever one is current — the resume point and the
-    // transcode session both live there, and by the time a stop runs the user may well have walked
-    // back to a different source's Home.
-    let client = cur_client(ps);
     // Serialise against a previous stop still in flight: these carry a position for a specific
     // item, and letting two race would let an older one land last. Normally free — the measured
     // baseline for a finished worker is 0 ms.
     drain_scrobble();
-    let stop_mail = final_report.as_ref().map(|(rk, pos_ms, dur_ms)| {
-        let sid = cur_sid(ps);
-        // The item's row in the play queue, fetched when the play began: its watched state is the
-        // "before" of this stop. A row that cannot be found reads as watched, so an unknown never
-        // fans out a scrobble nobody asked for.
-        let row = plx_plex::plex::queue_index_of(&ps.queue, ps.pq_item_id.parse().unwrap_or(0), sid, rk)
-            .map(|i| &ps.queue[i]);
+    let works = match replaced {
+        Some(ReplacedPlay(replaced, _)) => vec![
+            scrobble_work(replaced, final_report, report_th, mark_watched, true),
+            scrobble_work(own.unreported(), None, None, false, false),
+        ],
+        None => vec![scrobble_work(own, final_report, report_th, mark_watched, true)],
+    };
+    spawn_scrobble_work(works);
+}
+
+/// **Retire the play a re-plan replaced** ([`ReplacedPlay`], captured where the landing overwrote
+/// it): its `stopped` at `final_report` (the position its Engine reached), after its reporter
+/// `report_th`, then its encoder and logical resource close, on the ordered stop worker. The
+/// session's own (landed) identities are not touched: they are the play that continues. Nothing is
+/// marked watched and no stop record reaches the app, because the title plays on. `false` when no
+/// replaced play is held (its reporter is then simply detached, as a reload's is).
+pub(crate) fn retire_replaced_play(
+    ps: &mut PlaybackSession,
+    final_report: Option<(String, i64, i64)>,
+    report_th: Option<std::thread::JoinHandle<()>>,
+) -> bool {
+    let Some(ReplacedPlay(replaced, _)) = ps.replaced_play.take() else { return false };
+    drain_scrobble();
+    spawn_scrobble_work(vec![scrobble_work(replaced, final_report, report_th, false, false)]);
+    true
+}
+
+/// **The server identities one playback holds**, taken from the session (and the active resource
+/// owner) on the main thread, where they are still that playback's: by a stop, or by the landing
+/// that is about to overwrite them ([`ReplacedPlay`]).
+pub(crate) struct PlaybackIdentities {
+    client: Option<&'static plx_plex::plex::Client>,
+    sid: ServerId,
+    rk: String,
+    /// The id the decision reserved its Streaming Resource under.
+    logical_session: String,
+    /// The encoder (or, for a direct play, the logical resource) the active owner held.
+    encoder: String,
+    play_queue_id: String,
+    play_queue_item_id: String,
+    audio_stream_id: i64,
+    subtitle_stream_id: i64,
+    live: Option<plx_plex::plex::livetv::LiveSession>,
+    /// The item's row in the play queue, fetched when the play began: its watched state is the
+    /// "before" of a stop. A row that cannot be found reads as watched, so an unknown never fans
+    /// out a scrobble nobody asked for.
+    was_watched: bool,
+    /// Whether the worker takes the item's reported-session record (see [`ScrobbleWork::reported`]).
+    reported: bool,
+}
+
+impl PlaybackIdentities {
+    fn is_idle(&self) -> bool {
+        self.encoder.is_empty() && self.live.is_none() && self.closed_logical().is_empty()
+    }
+
+    fn unreported(self) -> Self { Self { reported: false, ..self } }
+
+    /// The logical id to close on its own: only when the playback had moved onto a DIFFERENT
+    /// encoder id that the stop takes. An encoder under the same id (a direct play installs the
+    /// logical id itself) is closed by its own stop, no encoder taken means an earlier stop or
+    /// retirement already owned the close, and a live route's tune is ended by the timeline's
+    /// `stopped`.
+    fn closed_logical(&self) -> String {
+        if self.live.is_some() || self.encoder.is_empty() || self.logical_session == self.encoder {
+            String::new()
+        } else {
+            self.logical_session.clone()
+        }
+    }
+}
+
+fn take_playback_identities(ps: &mut PlaybackSession) -> PlaybackIdentities {
+    let (sid, rk) = (cur_sid(ps), cur_rk(ps));
+    let was_watched = plx_plex::plex::queue_index_of(&ps.queue, ps.pq_item_id.parse().unwrap_or(0), sid, &rk)
+        .map(|i| &ps.queue[i])
+        .is_none_or(|r| r.watched);
+    PlaybackIdentities {
+        client: cur_client(ps),
+        sid,
+        rk,
+        logical_session: sess(ps),
+        encoder: take_active_encoder(),
+        play_queue_id: pq_id(ps),
+        play_queue_item_id: pq_item_id(ps),
+        audio_stream_id: cur_audio_sid(ps), // the selection this playback reported under
+        subtitle_stream_id: cur_sub_sid(ps),
+        live: ps.cur_live.take(),
+        was_watched,
+        reported: true,
+    }
+}
+
+/// **The play a re-plan replaced while its Engine still runs**: the reload door's landing over a live
+/// Feed Engine overwrites the session's identities with the landed plan's, so the outgoing play's are
+/// taken here first ([`apply_plan`]). Whoever ends that Engine retires them: the replacement start
+/// ([`retire_replaced_play`], at the position the Engine reached) or, when the landing never started,
+/// the stop that ends it ([`scrobble_stop`]).
+pub(crate) struct ReplacedPlay(PlaybackIdentities, Option<i64>);
+
+/// The final report of the play a re-plan replaced, at `position_ns` (where its Engine got to): its
+/// item and the duration its attempt last had, which the landing's fresh attempt view no longer
+/// carries. `None` when no play is held, or it never learned a duration (a stop cannot report then
+/// either).
+pub(crate) fn replaced_play_report(ps: &PlaybackSession, position_ns: i64) -> Option<(String, i64, i64)> {
+    let ReplacedPlay(ids, duration_ns) = ps.replaced_play.as_ref()?;
+    let dur = duration_ns.filter(|d| *d > 0)?;
+    (!ids.rk.is_empty()).then(|| (ids.rk.clone(), position_ns / 1_000_000, dur / 1_000_000))
+}
+
+/// One stop's work from its identities. `stop_mail`: the app hears of the stop (a real end of the
+/// playback; a replacement inside a play that continues posts none).
+fn scrobble_work(
+    ids: PlaybackIdentities,
+    final_report: Option<(String, i64, i64)>,
+    report_th: Option<std::thread::JoinHandle<()>>,
+    mark_watched: bool,
+    stop_mail: bool,
+) -> ScrobbleWork {
+    let logical_session = ids.closed_logical();
+    let session = if ids.encoder.is_empty() { ids.logical_session.clone() } else { ids.encoder.clone() };
+    let stop_mail = final_report.as_ref().filter(|_| stop_mail).map(|(rk, pos_ms, dur_ms)| {
         PendingStop::new(plx_data::viewstate::StopRecord {
-            sid,
+            sid: ids.sid,
             rk: rk.clone(),
             pos_ms: *pos_ms,
             dur_ms: *dur_ms,
             ok: false,
-            was_watched: row.is_none_or(|r| r.watched),
+            was_watched: ids.was_watched,
         })
     });
     let timeline_stop =
         (final_report.is_some() || report_th.is_some()).then(|| TIMELINE_STOP_FENCE.announce());
-    let work = std::sync::Arc::new(std::sync::Mutex::new(Some(ScrobbleWork {
+    let PlaybackIdentities { client, sid, rk, encoder, play_queue_id, play_queue_item_id,
+        audio_stream_id, subtitle_stream_id, live, reported, .. } = ids;
+    ScrobbleWork {
         client,
         _token_hold: client.map(|c| c.hold_token_for_teardown()),
         final_report,
         report_th,
         session,
-        play_queue_id: pq,
-        play_queue_item_id: pqi,
-        audio_stream_id: aud,
-        subtitle_stream_id: sub,
+        play_queue_id,
+        play_queue_item_id,
+        audio_stream_id,
+        subtitle_stream_id,
         transcode_session: if live.is_some() {
             // A live route's encoder id IS the session the tune recorded (`/livetv/sessions/…`),
             // which the timeline's `stopped` above already ended. Stopping it again as a transcode
@@ -9780,22 +9885,26 @@ pub fn scrobble_stop(
             // failure of an operation that should never have been sent.
             String::new()
         } else {
-            tsession
+            encoder
         },
         logical_session,
-        reported_sid,
-        reported_rk,
+        reported: reported.then_some((sid, rk)),
         timeline_stop,
         mark_watched,
         stop_mail,
         live_fence: live.as_ref().map(|_| ResolveWorker::enter()),
         live,
-    })));
+    }
+}
+
+/// Hand a stop's works, in order, to ONE ordered stop worker (the caller drained the previous one).
+fn spawn_scrobble_work(works: Vec<ScrobbleWork>) {
+    let work = std::sync::Arc::new(std::sync::Mutex::new(Some(works)));
     let worker = work.clone();
     let join_generation = SCROBBLE_JOIN.reserve();
     let h = plx_base::task::spawn_small_keeping("scrobble", move || {
-        let work = { worker.lock().unwrap_or_else(|e| e.into_inner()).take() };
-        if let Some(work) = work {
+        let works = { worker.lock().unwrap_or_else(|e| e.into_inner()).take() };
+        for work in works.into_iter().flatten() {
             work.run();
         }
     });
@@ -9808,8 +9917,8 @@ pub fn scrobble_stop(
         let _block = plx_base::task::allow_blocking(
             const { &plx_base::task::BlockingLabel::new("scrobble stop (worker thread refused)") },
         );
-        let work = { work.lock().unwrap_or_else(|e| e.into_inner()).take() };
-        if let Some(work) = work {
+        let works = { work.lock().unwrap_or_else(|e| e.into_inner()).take() };
+        for work in works.into_iter().flatten() {
             work.run();
         }
         SCROBBLE_JOIN.complete_spawn_refusal(join_generation);
@@ -13698,6 +13807,25 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
         // spends; what the previous landing merely held is superseded by this one (`None` below).
         let confirmed_pick_spends = std::mem::take(&mut s.confirmed_pick_spends);
         let reconfigure_pause_goal = s.reconfigure_pause_goal;
+        // **The reload door's landing over a live Feed play** (the player menu's Relay switch and
+        // preset): that play runs on until the landed start replaces its Engine, but its server
+        // identities are about to be overwritten by this plan's. Take them first, so the start that
+        // replaces the Engine can retire them as every other replacement retires its predecessor
+        // (`player::start_bufferfeed_tracked`). A play already held stays held (its Engine is still
+        // the one running); the identities of the landing before this one, which never started, close.
+        let replacing = attempt_origin == crate::player::attempt_metrics::Origin::ViewerReconfigure
+            && !s.url.is_empty()
+            && s.attempt_view.backend() == Some(crate::player::attempt_view::Backend::Feed);
+        let replaced_play = match (replacing, s.replaced_play.take()) {
+            (true, None) => Some(ReplacedPlay(take_playback_identities(s), s.attempt_view.facts().duration_ns)),
+            (true, Some(held)) => {
+                let unstarted = take_playback_identities(s).unreported();
+                drain_scrobble();
+                spawn_scrobble_work(vec![scrobble_work(unstarted, None, None, false, false)]);
+                Some(held)
+            }
+            (false, held) => held,
+        };
         *s = PlaybackSession {
             attempt_view: crate::player::attempt_view::AttemptView::EMPTY,
             // A new plan is not a new item or a torn-down engine: the readout's members live
@@ -13714,6 +13842,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             pick_spend_on_start: None,
             confirmed_pick_spends,
             reconfigure_pause_goal,
+            replaced_play,
             backends: s.backends,
             uri_preflight_port: s.uri_preflight_port.clone(),
             side_link_port: s.side_link_port.clone(),

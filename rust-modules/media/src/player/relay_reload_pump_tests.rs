@@ -84,6 +84,7 @@ impl RelayOn {
 
 impl Drop for RelayOn {
     fn drop(&mut self) {
+        plx_play_feed::ffi_host::delay_unload_for_test(0);
         crate::route::restore_relay_engine(RelayEngine::Off);
         crate::route::restore_relay_preset(RelayPreset::Auto);
         crate::route::unseed_memory_for_test::<RelayChoiceEntry>();
@@ -114,6 +115,29 @@ fn pictured(relayed: bool, paused: bool, chosen: bool) -> (Rig, RelayOn) {
     (rig, relay)
 }
 
+/// How long the host sink's `Unload` takes during a landing: long enough that an `Unload` on the
+/// frame would show in the start's own duration, and that the release is still parked when it returns.
+const UNLOAD_MS: u64 = 300;
+
+/// One app frame: the loop's release poll (`app::run`'s `poll_player_release`: a parked Load's
+/// reap, then the release machine, whose queued start launches once the off-frame `Unload` has
+/// returned), then the rig's pump frame.
+fn app_frame(rig: &mut Rig) {
+    let _ = crate::player::reap_abandoned_load(&mut rig.pa);
+    let _ = crate::player::poll_release_frame(&mut rig.ps, &mut rig.pa);
+    rig.frame();
+}
+
+/// [`app_frame`]s until `done`, bounded: the `Unload` returns on its own thread.
+fn app_frames_until(rig: &mut Rig, what: &str, done: impl Fn(&Rig) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !done(rig) {
+        assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+        app_frame(rig);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 /// What the app's loop does when the re-plan lands (`app::run`, the `pump_play` arm and
 /// `finish_landed_play`): the landed resume is prepared, then the start door is asked.
 struct Landing {
@@ -123,8 +147,9 @@ struct Landing {
     outcome: BufferfeedStartOutcome,
     /// The host sink's `Unload` count before the landing.
     unloads_before: usize,
-    /// Whether the release machine held a parked release straight after the start returned: the
-    /// outgoing object's `Unload` was handed off the frame (a synchronous one parks nothing).
+    /// Whether the release machine held a parked release straight after the start returned, and the
+    /// start returned before the host `Unload`'s [`UNLOAD_MS`] had passed: the outgoing object's
+    /// `Unload` was handed off the frame (a synchronous one parks nothing and blocks the start).
     released_off_frame: bool,
 }
 
@@ -145,8 +170,11 @@ fn land(rig: &mut Rig) -> Landing {
     };
     assert_eq!(resumed, ResumeStart::Settled(ResumeOutcome::Prepared), "a direct play's resume settles at once");
     let target_seen_by_old_engine = FEED_SHARED.seek_to_ns.load(Relaxed);
+    plx_play_feed::ffi_host::delay_unload_for_test(UNLOAD_MS);
+    let started = std::time::Instant::now();
     let outcome = start_playback_tracked(&mut rig.ps, &mut rig.pa);
-    let released_off_frame = rig.pa.release_busy();
+    let released_off_frame = rig.pa.release_busy()
+        && started.elapsed() < std::time::Duration::from_millis(UNLOAD_MS);
     Landing { resume_ns: landed.resume_ns, target_seen_by_old_engine, outcome, unloads_before, released_off_frame }
 }
 
@@ -185,10 +213,10 @@ fn the_new_player_replaced_the_old_one(rig: &mut Rig, landing: &Landing, paused:
     assert_eq!(landing.outcome, BufferfeedStartOutcome::Deferred,
         "{how}: the start queued behind the outgoing release");
     assert!(landing.released_off_frame, "{how}: the outgoing object's `Unload` runs off the frame");
-    rig.frames_until("the new Load", |rig| rig.pa.active_feed_attempt().is_some_and(|a| a != old));
+    app_frames_until(rig, "the new Load", |rig| rig.pa.active_feed_attempt().is_some_and(|a| a != old));
     let new = rig.pa.active_feed_attempt().expect("a live Engine");
     assert_ne!(new, old, "{how}: the outgoing Engine was released");
-    for _ in 0..3 { rig.frame(); }
+    for _ in 0..3 { app_frame(rig); }
     assert_eq!(rig.pa.active_feed_attempt(), Some(new), "{how}: exactly one new Load: no second start followed");
     assert_eq!(plx_play_feed::ffi_host::unload_calls_for_test() - landing.unloads_before, 1,
         "{how}: the outgoing object was unloaded once");
