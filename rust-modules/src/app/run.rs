@@ -9330,6 +9330,11 @@ pub(in crate::app) mod lifecycle_regression_tests {
         }
 
         fn request(&mut self) {
+            self.request_at(0);
+        }
+
+        /// The play request, resumed at `resume_ns` as the viewer's Resume asks for it.
+        fn request_at(&mut self, resume_ns: i64) {
             assert!(plx_media::route::request_play(
                 &mut self.app.player.session,
                 self.app.runtime.metadata_mut(),
@@ -9343,6 +9348,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
                 "",
                 None,
                 "",
+                resume_ns,
             ));
             self.entered.recv_timeout(Duration::from_secs(3)).unwrap();
         }
@@ -9599,6 +9605,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
                 "",
                 None,
                 "",
+                0,
             ));
             self.entered.recv_timeout(Duration::from_secs(3)).unwrap();
             self.resolve();
@@ -11177,6 +11184,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
             "",
             None,
             "",
+            0,
         ));
         rig.accept_start();
         assert!(plx_media::route::play_pending());
@@ -13652,6 +13660,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
             "",
             None,
             "50",
+            0,
         ));
         rig.entered.recv_timeout(Duration::from_secs(3)).unwrap();
         rig.release.send(()).unwrap();
@@ -14297,6 +14306,7 @@ mod companion_nav_tests {
             "",
             None,
             "",
+            0,
         ));
         assert!(plx_media::route::is_resolving_unstarted(&player.session));
         let mut companion_resolve_gen = Some(plx_media::route::resolve_gen());
@@ -14329,6 +14339,7 @@ mod companion_nav_tests {
             "",
             None,
             "",
+            0,
         ));
         assert_ne!(plx_media::route::resolve_gen(), stale_gen);
         let mut companion_resolve_gen = Some(stale_gen);
@@ -14361,6 +14372,7 @@ mod companion_nav_tests {
             "",
             None,
             "",
+            0,
         ));
         let started_gen = plx_media::route::resolve_gen();
         player.session.begin_attempt_view(

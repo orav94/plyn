@@ -67,15 +67,15 @@ struct CommandPlayback<'a> {
 impl super::playback::PlaybackResources for CommandPlayback<'_> {
     fn request_movie(&mut self, ps: &mut plx_media::route::PlaybackSession,
         meta: &mut plx_data::stores::metadata::MetadataStore, item: &plx_data::pms::PmsMovie,
-        version: Option<plx_plex::plex::MediaId>) -> bool {
-        let accepted = self.inner.request_movie(ps, meta, item, version);
+        version: Option<plx_plex::plex::MediaId>, resume_ns: i64) -> bool {
+        let accepted = self.inner.request_movie(ps, meta, item, version, resume_ns);
         self.refused |= !accepted;
         accepted
     }
     fn request_episode(&mut self, ps: &mut plx_media::route::PlaybackSession,
         meta: &mut plx_data::stores::metadata::MetadataStore, rk: &str,
-        version: Option<plx_plex::plex::MediaId>) -> bool {
-        let accepted = self.inner.request_episode(ps, meta, rk, version);
+        version: Option<plx_plex::plex::MediaId>, resume_ns: i64) -> bool {
+        let accepted = self.inner.request_episode(ps, meta, rk, version, resume_ns);
         self.refused |= !accepted;
         accepted
     }
@@ -250,6 +250,7 @@ pub(super) fn request_play_intent(
     session: &mut plx_media::route::PlaybackSession,
     meta: &mut plx_data::stores::metadata::MetadataStore,
     play: &plx_screens::registry::PlayIntent,
+    resume_ns: i64,
 ) -> bool {
     let prior_cur = plx_media::route::cur_sid(session);
     let prior_req = plx_media::route::request_sid(session);
@@ -259,7 +260,7 @@ pub(super) fn request_play_intent(
         } => {
             let ok = plx_media::route::request_play(
                 session, meta, super::playback::start_caps(), *sid, rk, part, vcodec, acodec, title, context, *version,
-                show_rk,
+                show_rk, resume_ns,
             );
             if ok {
                 super::playback::retire_overwritten_request_ephemeral(
@@ -272,7 +273,7 @@ pub(super) fn request_play_intent(
             ok
         }
         plx_screens::registry::PlayIntent::Movie { item, version } => {
-            let ok = plx_media::route::request_play_movie(session, meta, super::playback::start_caps(), item, &super::playback::movie_ctx(item), *version);
+            let ok = plx_media::route::request_play_movie(session, meta, super::playback::start_caps(), item, &super::playback::movie_ctx(item), *version, resume_ns);
             if ok {
                 super::playback::retire_overwritten_request_ephemeral(
                     prior_req,
@@ -365,7 +366,7 @@ fn drain_held_feature(app: &mut App) {
     let held = HELD_FEATURE.with(|slot| slot.borrow_mut().take());
     let Some(held) = held else { return };
     let mut bridge = app.runtime.bridge(&mut app.bridge);
-    if !request_play_intent(&mut app.player.session, bridge.metadata_mut(), &held.play) {
+    if !request_play_intent(&mut app.player.session, bridge.metadata_mut(), &held.play, held.resume_ns) {
         return;
     }
     start_playback(
@@ -750,7 +751,7 @@ fn content_command(app: &mut ScreenCommandApp<'_, '_>, source: MachineId, reques
                 // is what the page's own discarded `started` bool used to decide.
                 // Held-feature drain uses this same helper: a trailer Play pressed while a
                 // preview still occupies must install the Info-card descriptor too.
-                if !request_play_intent(&mut app.player.session, app.bridge.metadata_mut(), &play) { return AppCommandOutcome::Refused; }
+                if !request_play_intent(&mut app.player.session, app.bridge.metadata_mut(), &play, resume_ns) { return AppCommandOutcome::Refused; }
                 // The page's own `ReturnState` rides the push, so BACK out of the playback finds
                 // the spot the Play was pressed from. It was `Trail::set_top_spot` plus a
                 // second, hand-written `NavOp::Push` after the fact.

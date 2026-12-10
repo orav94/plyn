@@ -11967,21 +11967,6 @@ pub fn preview_request(ps: &PlaybackSession) -> bool {
     ps.preview || ps.resolved_as_preview
 }
 
-/// Attach the UI's resume point to the resolve currently in flight.
-///
-/// `request_play_*` is issued immediately before `app::start_playback`, so the latter knows the
-/// position one call later than the former knows the generation.  Tagging here closes that seam:
-/// a cancelled or superseded landing cannot consume a bare process-global resume value.
-pub fn arm_play_resume(ps: &mut PlaybackSession, resume_ns: i64) -> bool {
-    if resume_ns <= 0 || !play_pending() {
-        return false;
-    }
-    let gen = PLAY_GEN.load(Ordering::SeqCst);
-    *PLAY_RESUME.lock().unwrap_or_else(|e| e.into_inner()) = Some((gen, resume_ns));
-    { let s = &mut *ps; s.requested_resume_ns = resume_ns };
-    true
-}
-
 /// The server an item on a browsing surface came from. MAIN THREAD.
 ///
 /// Today every surface is drawn from the CURRENT server, so this is `plex::current_server()` — and
@@ -12015,6 +12000,7 @@ pub fn request_play(
     ctx: &str,
     version: Option<plx_plex::plex::MediaId>,
     show_rk: &str,
+    resume_ns: i64,
 ) -> bool {
     // The one place a viewer's version is read and written (the `version_choices` memory): a play
     // that names a version remembers it, one that names none takes the remembered one. (A preview
@@ -12023,7 +12009,7 @@ pub fn request_play(
         let known = meta.view().current().filter(|d| item_sid(d.sid) == sid).and_then(|d| d.versions_known(rk));
         settle_version(sid, rk, version, known)
     };
-    request_play_inner(
+    request_fresh(
         ps,
         meta,
         caps,
@@ -12042,9 +12028,7 @@ pub fn request_play(
             adopted_play_queue: None,
         },
         None,
-        None,
-        false,
-        crate::player::report::AttemptOrigin::Fresh,
+        resume_ns,
     )
 }
 
@@ -12057,6 +12041,7 @@ pub fn request_play_queue_item(
     caps: std::sync::Arc<plx_os::devcaps::Caps>,
     row: &plx_plex::plex::QueueRow,
     ctx: &str,
+    resume_ns: i64,
 ) -> bool {
     let title = if row.show_title.is_empty() {
         &row.title
@@ -12068,11 +12053,11 @@ pub fn request_play_queue_item(
     // is in too, so the next play stays in it as well.
     let adopted_play_queue = ps.request.as_ref().and_then(|r| r.adopted_play_queue)
         .filter(|id| queue.as_ref().is_some_and(|q| q.id() == id.to_string()));
-    request_play_with_queue(ps, meta, caps, PlaybackRequest {
+    request_fresh(ps, meta, caps, PlaybackRequest {
         sid: row.sid, rk: row.rk.clone(), part: row.part.clone(), vcodec: row.vcodec.clone(),
         acodec: row.acodec.clone(), title: title.clone(), ctx: ctx.into(), preview: false, live: None, version: None,
         show_rk: row.show_rk.clone(), adopted_play_queue,
-    }, None, None, false, crate::player::report::AttemptOrigin::Fresh, queue, false, None)
+    }, queue, resume_ns)
 }
 
 /// **Start a shuffled play**: the selected row of `queue`, the shuffled queue the viewer's Shuffle
@@ -12092,11 +12077,11 @@ pub fn request_play_shuffled(
     let Some(continuation) = super::queue_navigation::QueueContinuation::created(
         queue.id.to_string(), queue.version, queue.items.clone(), row) else { return false };
     let title = if row.show_title.is_empty() { &row.title } else { &row.show_title };
-    request_play_with_queue(ps, meta, caps, PlaybackRequest {
+    request_fresh(ps, meta, caps, PlaybackRequest {
         sid: row.sid, rk: row.rk.clone(), part: row.part.clone(), vcodec: row.vcodec.clone(),
         acodec: row.acodec.clone(), title: title.clone(), ctx: ctx.into(), preview: false, live: None, version: None,
         show_rk: row.show_rk.clone(), adopted_play_queue: (queue.id > 0).then_some(queue.id),
-    }, None, None, false, crate::player::report::AttemptOrigin::Fresh, Some(continuation), false, None)
+    }, Some(continuation), 0)
 }
 
 /// The queue a RE-RESOLVE of `request` stays in: when the play is in a queue it must keep
@@ -12136,8 +12121,9 @@ pub fn request_play_adopted_queue(
     ctx: &str,
     show_rk: &str,
     play_queue_id: i64,
+    resume_ns: i64,
 ) -> bool {
-    request_play_inner(
+    request_fresh(
         ps,
         meta,
         caps,
@@ -12156,9 +12142,7 @@ pub fn request_play_adopted_queue(
             adopted_play_queue: (play_queue_id > 0).then_some(play_queue_id),
         },
         None,
-        None,
-        false,
-        crate::player::report::AttemptOrigin::Fresh,
+        resume_ns,
     )
 }
 
@@ -12359,7 +12343,24 @@ fn request_play_inner(
     drain_previous: bool,
     origin: crate::player::report::AttemptOrigin,
 ) -> bool {
-    request_play_with_queue(ps, meta, caps, request, retry, trace_generation, drain_previous, origin, None, false, None)
+    request_play_with_queue(ps, meta, caps, request, retry, trace_generation, drain_previous, origin, None, false, None, 0)
+}
+
+/// **A viewer's new play** through the common door: no retry behind it, an attempt of its own, and
+/// the position it starts at. `resume_ns` arrives HERE, at the press, because the door snapshots the
+/// resolve's environment and hands it to the worker before it returns: the relay's open carries it
+/// as `start_ms` (`docs/pc-shader-relay.md`), and a position attached any later would reach only
+/// the landing. `0` (or less) plays from the beginning.
+fn request_fresh(
+    ps: &mut PlaybackSession,
+    meta: &mut plx_data::stores::metadata::MetadataStore,
+    caps: std::sync::Arc<plx_os::devcaps::Caps>,
+    request: PlaybackRequest,
+    queue: Option<super::queue_navigation::QueueContinuation>,
+    resume_ns: i64,
+) -> bool {
+    request_play_with_queue(ps, meta, caps, request, None, None, false,
+        crate::player::report::AttemptOrigin::Fresh, queue, false, None, resume_ns)
 }
 
 /// An explicit viewer edit that needs a new physical executor. Its desired value is installed
@@ -12499,7 +12500,7 @@ pub fn request_viewer_reconfigure(ps: &mut PlaybackSession,
     let caps = ps.attempt_caps();
     request_play_with_queue(ps, meta, caps, request, Some(retry), None, false,
         crate::player::report::AttemptOrigin::ViewerReconfigure, None, false,
-        Some((change, paused)))
+        Some((change, paused)), 0)
 }
 
 fn local_attempt_origin(origin: crate::player::report::AttemptOrigin)
@@ -12531,6 +12532,7 @@ fn request_play_with_queue(
     queue: Option<super::queue_navigation::QueueContinuation>,
     same_episode_feed_retry: bool,
     viewer_reconfigure: Option<(ViewerReconfigure, bool)>,
+    fresh_resume_ns: i64,
 ) -> bool {
     // Read before anything below retires the outgoing queue: a re-resolve stays in its queue.
     let queue = match queue {
@@ -12624,10 +12626,12 @@ fn request_play_with_queue(
         if !same_episode_feed_retry { s.begin_attempt(caps); }
         s.attempt_origin = local_attempt_origin(origin);
         s.request = Some(request.clone());
+        // A retry resumes where its context says; a new play where the viewer asked
+        // ([`request_fresh`]); a preview from the beginning.
         s.requested_resume_ns = if request.preview {
             0
         } else {
-            retry.map_or(0, |r| r.resume_ns.max(0))
+            retry.map_or(fresh_resume_ns, |r| r.resume_ns).max(0)
         };
         // SAFETY: `s.title`/`s.ctxline` are exactly the fixed C buffers `set_c` is given the length
         // of, taken from the arrays themselves so the two can never disagree.
@@ -12723,7 +12727,13 @@ fn request_play_with_queue(
     }
     env.queue_continuation = queue;
     let gen = PLAY_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    if let Some(resume_ns) = retry.map(|r| r.resume_ns).filter(|ns| *ns > 0) {
+    // The landing's resume: a retry's own (a preview's included, as ever), a new play's from its press.
+    let landing_resume = match retry {
+        Some(r) => r.resume_ns,
+        None if !request.preview => fresh_resume_ns,
+        None => 0,
+    };
+    if let Some(resume_ns) = Some(landing_resume).filter(|ns| *ns > 0) {
         *PLAY_RESUME.lock().unwrap_or_else(|e| e.into_inner()) = Some((gen, resume_ns));
     }
     PLAY_BUSY.store(true, Ordering::SeqCst);
@@ -12961,7 +12971,7 @@ pub fn retry_declined_uri_source(ps: &mut PlaybackSession,
     let caps = ps.attempt_caps();
     request_play_with_queue(ps, meta, caps, request, Some(retry),
         Some(playback_trace_generation()), false,
-        crate::player::report::AttemptOrigin::Recovery, None, true, None)
+        crate::player::report::AttemptOrigin::Recovery, None, true, None, 0)
 }
 
 /// **A foreground restore of a parked URI original**: re-resolve the SAME item at the saved position. The park
@@ -13012,7 +13022,7 @@ pub fn restore_uri_original(ps: &mut PlaybackSession,
     // `drain_previous` B's `/playQueues` could reach the server before A's `stopped` (a user Retry's wait, for the same reason).
     answer.started = request_play_with_queue(ps, meta, caps, request, Some(retry),
         Some(playback_trace_generation()), answer.reported,
-        crate::player::report::AttemptOrigin::Resume, None, false, None);
+        crate::player::report::AttemptOrigin::Resume, None, false, None, 0);
     answer
 }
 
@@ -13091,7 +13101,7 @@ fn request_after_release(ps: &mut PlaybackSession,
     let caps = ps.attempt_caps();
     request_play_with_queue(ps, meta, caps, request, Some(retry),
         Some(playback_trace_generation()), true,
-        crate::player::report::AttemptOrigin::Recovery, None, true, None)
+        crate::player::report::AttemptOrigin::Recovery, None, true, None, 0)
 }
 
 /// **A relayed play starved**: held Buffering after its first picture for longer than the relay's
@@ -13240,6 +13250,7 @@ pub fn request_play_movie(
     m: &PmsMovie,
     ctx: &str,
     version: Option<plx_plex::plex::MediaId>,
+    resume_ns: i64,
 ) -> bool {
     if m.part.is_empty() {
         return false;
@@ -13267,6 +13278,7 @@ pub fn request_play_movie(
         ctx,
         version,
         episode_show_rk(m),
+        resume_ns,
     )
 }
 
@@ -16738,6 +16750,10 @@ mod relay_preset_tests;
 #[cfg(test)]
 #[path = "decision_relay_toggle_tests.rs"]
 mod relay_toggle_tests;
+
+#[cfg(test)]
+#[path = "decision_relay_start_tests.rs"]
+mod relay_start_tests;
 
 #[cfg(test)]
 #[path = "decision_write_back_tests.rs"]

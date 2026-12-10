@@ -498,6 +498,7 @@ fn a_film_request_retires_the_previous_trailers_preview_mark() {
 
     assert!(request_play(
         &mut ps, &mut meta, plx_os::devcaps::caps(), ServerId::from_raw(0), "film", "/library/parts/2/file.mkv", "h264", "aac", "Film", "", None, "",
+        0,
     ));
     assert!(!preview_request(&ps), "a film request is not a preview, whatever the last landing was");
 
@@ -720,6 +721,7 @@ fn a_playback_request_clears_a_finished_flag_no_stop_took() {
 
     assert!(request_play(
         &mut ps, &mut meta, plx_os::devcaps::caps(), ServerId::from_raw(0), "film", "/library/parts/2/file.mkv", "h264", "aac", "Film", "", None, "",
+        0,
     ));
     assert!(!ps.finished, "the request retired the flag");
 

@@ -45,7 +45,7 @@ pub(super) fn play(
         return false;
     }
     retire_outgoing_ephemerals(prior, Some(row.sid));
-    let requested = plx_media::route::request_play_queue_item(ps, bridge.metadata_mut(), start_caps(), &row, &context);
+    let requested = plx_media::route::request_play_queue_item(ps, bridge.metadata_mut(), start_caps(), &row, &context, resume);
     bridge.start_store_jobs();
     if !requested {
         retire_session_ephemerals(ps, None);

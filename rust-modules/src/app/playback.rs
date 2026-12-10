@@ -399,12 +399,14 @@ pub(crate) fn start_playback(
 /// Resource effects below launch policy. Implementations receive no navigation, origin, or
 /// return state: acceptance cannot invent where a session returns to.
 pub(super) trait PlaybackResources {
+    /// `resume_ns` is where the play starts, handed to the request door itself (the relay's open
+    /// carries it); `prepare_start` is then given the same value.
     fn request_movie(&mut self, ps: &mut plx_media::route::PlaybackSession,
         meta: &mut plx_data::stores::metadata::MetadataStore, item: &plx_data::pms::PmsMovie,
-        version: Option<plx_plex::plex::MediaId>) -> bool;
+        version: Option<plx_plex::plex::MediaId>, resume_ns: i64) -> bool;
     fn request_episode(&mut self, ps: &mut plx_media::route::PlaybackSession,
         meta: &mut plx_data::stores::metadata::MetadataStore, rk: &str,
-        version: Option<plx_plex::plex::MediaId>) -> bool;
+        version: Option<plx_plex::plex::MediaId>, resume_ns: i64) -> bool;
     fn describe_movie(&mut self, meta: &mut plx_data::stores::metadata::MetadataStore,
         sid: plx_plex::plex::ServerId, rk: &str);
     fn prepare_start(&mut self, ps: &mut plx_media::route::PlaybackSession,
@@ -464,15 +466,15 @@ pub(super) struct LivePlaybackResources;
 impl PlaybackResources for LivePlaybackResources {
     fn request_movie(&mut self, ps: &mut plx_media::route::PlaybackSession,
         meta: &mut plx_data::stores::metadata::MetadataStore, item: &plx_data::pms::PmsMovie,
-        version: Option<plx_plex::plex::MediaId>) -> bool {
+        version: Option<plx_plex::plex::MediaId>, resume_ns: i64) -> bool {
         // The play start is where the attempt's capability value is derived, once: route plans from
         // the value it is handed and reads no process-wide answer itself.
-        plx_media::route::request_play_movie(ps, meta, start_caps(), item, &movie_ctx(item), version)
+        plx_media::route::request_play_movie(ps, meta, start_caps(), item, &movie_ctx(item), version, resume_ns)
     }
     fn request_episode(&mut self, ps: &mut plx_media::route::PlaybackSession,
         meta: &mut plx_data::stores::metadata::MetadataStore, rk: &str,
-        version: Option<plx_plex::plex::MediaId>) -> bool {
-        request_loaded_episode(ps, meta, rk, version)
+        version: Option<plx_plex::plex::MediaId>, resume_ns: i64) -> bool {
+        request_loaded_episode(ps, meta, rk, version, resume_ns)
     }
     fn describe_movie(&mut self, meta: &mut plx_data::stores::metadata::MetadataStore,
         sid: plx_plex::plex::ServerId, rk: &str) {
@@ -511,11 +513,10 @@ impl PlaybackResources for LivePlaybackResources {
         }
         // Flip to the player NOW so the HUD draws its Resolving state this frame; `pump_play`
         // below starts the engine when the plan lands. With nothing pending this is the old
-        // synchronous behaviour, byte for byte.
-        if pending {
-            plx_media::route::arm_play_resume(ps, resume_ns);
-            true
-        } else if matches!(resume, plx_media::player::ResumeStart::Pending) {
+        // synchronous behaviour, byte for byte. A pending play's resume is already the resolve's:
+        // the request door took it at the press (`request_movie`/`request_episode`'s `resume_ns`).
+        // A rebuild flight (`ResumeStart::Pending`) likewise starts nothing here.
+        if pending || matches!(resume, plx_media::player::ResumeStart::Pending) {
             true
         } else if resume_prepared {
             plx_media::player::start_playback(ps, pa)
@@ -622,7 +623,7 @@ fn tune_live_channel(
     };
     stop_player_resources(player, pa, repause_at, pages);
     *repause_at = -1;
-    if super::content::request_play_intent(&mut player.session, bridge.metadata_mut(), &play) {
+    if super::content::request_play_intent(&mut player.session, bridge.metadata_mut(), &play, 0) {
         start_playback(&mut player.session, pa, 0, Origin::Here, HUD_LINGER_MS, None, pages, bridge);
     } else {
         // The retune took no request (a resolve still in flight, or a route that refused it): the
@@ -707,11 +708,14 @@ pub(crate) fn request_loaded_hero_with(
     let prior_cur = plx_media::route::cur_sid(ps);
     let prior_req = plx_media::route::request_sid(ps);
     let new_sid = plx_media::route::item_sid(d.sid);
-    let (started, default_resume) = if d.kind == "show" || !d.seasons.is_empty() {
+    // The position is the request's own (the door hands it to the resolve), so it is settled first.
+    let resume = |default_resume: i64| offset_ns.map_or(default_resume, |ns| ns.max(0));
+    let (started, resume_ns) = if d.kind == "show" || !d.seasons.is_empty() {
         let ep = d.play_episode()?;
-        let started = request_episode_with(ps, meta, &d, ep, None, play_queue_id);
-        (started, plx_data::metadata::resume_ns(ep.resume_ms, ep.dur_ms))
+        let resume_ns = resume(plx_data::metadata::resume_ns(ep.resume_ms, ep.dur_ms));
+        (request_episode_with(ps, meta, &d, ep, None, play_queue_id, resume_ns), resume_ns)
     } else {
+        let resume_ns = resume(plx_data::metadata::resume_ns(d.resume_ms, d.dur_ms));
         let started = if let Some(pq_id) = play_queue_id.filter(|&id| id > 0) {
             plx_media::route::request_play_adopted_queue(
                 ps,
@@ -726,6 +730,7 @@ pub(crate) fn request_loaded_hero_with(
                 "",
                 d.episodes_show_rk(),
                 pq_id,
+                resume_ns,
             )
         } else {
             plx_media::route::request_play(
@@ -741,37 +746,33 @@ pub(crate) fn request_loaded_hero_with(
                 "",
                 None,
                 d.episodes_show_rk(),
+                resume_ns,
             )
         };
-        (started, plx_data::metadata::resume_ns(d.resume_ms, d.dur_ms))
+        (started, resume_ns)
     };
     if !started {
         return None;
     }
     retire_overwritten_request_ephemeral(prior_req, new_sid, prior_cur);
-    Some(offset_ns.map_or(default_resume, |ns| ns.max(0)))
+    Some(resume_ns)
 }
 
 pub(crate) fn request_loaded_episode(ps: &mut plx_media::route::PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore, rk: &str,
-    version: Option<plx_plex::plex::MediaId>) -> bool {
+    version: Option<plx_plex::plex::MediaId>, resume_ns: i64) -> bool {
     let Some(d) = meta.view().current().cloned() else { return false };
     let Some(ep) = d.episodes.position(rk).and_then(|i| d.episodes.get(i)).cloned() else { return false };
     let prior_cur = plx_media::route::cur_sid(ps);
     let prior_req = plx_media::route::request_sid(ps);
-    let ok = request_episode(ps, meta, &d, &ep, version);
+    let ok = request_episode_with(ps, meta, &d, &ep, version, None, resume_ns);
     if ok {
         retire_overwritten_request_ephemeral(prior_req, plx_media::route::item_sid(d.sid), prior_cur);
     }
     ok
 }
 
-fn request_episode(ps: &mut plx_media::route::PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore, d: &plx_data::metadata::Detail, ep: &plx_data::metadata::Episode,
-    version: Option<plx_plex::plex::MediaId>) -> bool {
-    request_episode_with(ps, meta, d, ep, version, None)
-}
-
 fn request_episode_with(ps: &mut plx_media::route::PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore, d: &plx_data::metadata::Detail, ep: &plx_data::metadata::Episode,
-    version: Option<plx_plex::plex::MediaId>, play_queue_id: Option<i64>) -> bool {
+    version: Option<plx_plex::plex::MediaId>, play_queue_id: Option<i64>, resume_ns: i64) -> bool {
     meta.run(plx_data::stores::metadata::MetadataCmd::SetNowPlaying(Some(plx_data::metadata::NowPlaying {
         is_episode: true, is_real_episode: true, is_movie: false, title: d.title.clone(), ep_title: ep.title.clone(),
         season: ep.season, index: ep.index, summary: ep.summary.clone(),
@@ -796,6 +797,7 @@ fn request_episode_with(ps: &mut plx_media::route::PlaybackSession, meta: &mut p
             &context,
             d.episodes_show_rk(),
             pq_id,
+            resume_ns,
         )
     } else {
         plx_media::route::request_play(
@@ -811,6 +813,7 @@ fn request_episode_with(ps: &mut plx_media::route::PlaybackSession, meta: &mut p
             &context,
             version,
             d.episodes_show_rk(),
+            resume_ns,
         )
     }
 }
@@ -1754,7 +1757,8 @@ pub(super) fn play_item_now_with<R: PlaybackResources>(
     }
     let prior_cur = plx_media::route::cur_sid(ps);
     let prior_req = plx_media::route::request_sid(ps);
-    if !resources.request_movie(ps, bridge.metadata_mut(), mm, version) {
+    let resume_ns = if from_start { 0 } else { plx_data::metadata::resume_ns(mm.resume_ms, mm.dur_ns / 1_000_000) };
+    if !resources.request_movie(ps, bridge.metadata_mut(), mm, version, resume_ns) {
         return;
     }
     retire_overwritten_request_ephemeral(prior_req, plx_media::route::item_sid(mm.sid), prior_cur);
@@ -1778,11 +1782,7 @@ pub(super) fn play_item_now_with<R: PlaybackResources>(
     start_playback_with(
         ps,
         pa,
-        if from_start {
-            0
-        } else {
-            plx_data::metadata::resume_ns(mm.resume_ms, mm.dur_ns / 1_000_000)
-        },
+        resume_ns,
         from,
         hud_ms,
         ret,
@@ -3277,6 +3277,7 @@ mod commit_track_pair_tests {
             "",
             None,
             "",
+            0,
         ));
         let deadline = Instant::now() + Duration::from_secs(5);
         let resolved = loop {

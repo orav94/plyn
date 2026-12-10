@@ -83,7 +83,7 @@ fn compose_uri_only(ps: &mut PlaybackSession, pms: Option<Arc<Mutex<Vec<(String,
 fn play_ordinary(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore,
     sid: plx_plex::plex::ServerId, vcodec: &str, acodec: &str) -> Option<ResolvedStart> {
     assert!(request_play(ps, meta, plx_os::devcaps::caps(), sid,
-        "rk-v", "/library/parts/3134/1/file.mkv", vcodec, acodec, "Film", "", None, ""));
+        "rk-v", "/library/parts/3134/1/file.mkv", vcodec, acodec, "Film", "", None, "", 0));
     assert!(wait_resolve_workers_for_test(std::time::Duration::from_secs(15)));
     pump_play(ps, meta)
 }

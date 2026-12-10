@@ -635,9 +635,8 @@ mod uri_boot_tests {
             callable: caps, certified: caps, qualifier: Arc::new(QualifiedOriginal) };
         assert!(crate::app::adapters::backends::install_and_publish_uri_product(
             &mut rig.app.adapters.player, &mut rig.app.player.session, product, bus, display));
-        rig.request();
-        assert!(plx_media::route::arm_play_resume(&mut rig.app.player.session, 12_000_000_000),
-            "the viewer's resume point rides the resolve in flight");
+        // The viewer's resume point rides the request, and so the resolve in flight.
+        rig.request_at(12_000_000_000);
         rig.release.send(()).unwrap();
         let mut resolved = None;
         poll_until("qualified URI source did not resolve", || {
@@ -1801,7 +1800,7 @@ mod uri_boot_tests {
         // The viewer asks for the title again.
         assert!(plx_media::route::request_play(&mut rig.app.player.session,
             rig.app.runtime.metadata_mut(), plx_os::devcaps::caps(), rig.sid, "1",
-            "/library/parts/1/file.mkv", "h264", "aac", "First", "", None, ""));
+            "/library/parts/1/file.mkv", "h264", "aac", "First", "", None, "", 0));
         let mut resolved = None;
         poll_until("the new request did not resolve", || {
             resolved = plx_media::route::pump_play(&mut rig.app.player.session,
@@ -1949,7 +1948,7 @@ mod uri_boot_tests {
         assert_eq!(display.created_player_types(), [0]);
         assert!(plx_media::route::request_play(&mut rig.app.player.session,
             rig.app.runtime.metadata_mut(), plx_os::devcaps::caps(), rig.sid, "1",
-            "/library/parts/1/file.mkv", "h264", "aac", "First", "", None, ""));
+            "/library/parts/1/file.mkv", "h264", "aac", "First", "", None, "", 0));
         let resolved = resolve_pending(&mut rig);
         let (log, _) = decline_and_resolve_feed(&mut rig, resolved);
         assert!(log.contains("uri: original declined (the ACB handle for the URI engine could not be created)\n"),
@@ -1990,8 +1989,7 @@ mod uri_boot_tests {
         let _serial = plx_base::testlock::serial();
         let Some(mut rig) = Rig::serving(false) else { return };
         let bus = compose_self_certified(&mut rig);
-        rig.request();
-        assert!(plx_media::route::arm_play_resume(&mut rig.app.player.session, 12_000_000_000));
+        rig.request_at(12_000_000_000);
         launch_uri(&mut rig);
         for _ in 0..3 { window_frame(&mut rig); }
         assert_eq!(bus.shapes().len(), 1, "the first open");
@@ -2073,8 +2071,7 @@ mod uri_boot_tests {
         let _serial = plx_base::testlock::serial();
         let Some(mut rig) = Rig::serving(false) else { return };
         let bus = compose_self_certified(&mut rig);
-        rig.request();
-        assert!(plx_media::route::arm_play_resume(&mut rig.app.player.session, 12_000_000_000));
+        rig.request_at(12_000_000_000);
         launch_uri(&mut rig);
         for _ in 0..3 { window_frame(&mut rig); }
         assert_eq!(bus.shapes().len(), 1, "the first open");
@@ -2122,8 +2119,7 @@ mod uri_boot_tests {
         let _serial = plx_base::testlock::serial();
         let Some(mut rig) = Rig::serving(false) else { return };
         let bus = compose_self_certified(&mut rig);
-        rig.request();
-        assert!(plx_media::route::arm_play_resume(&mut rig.app.player.session, 12_000_000_000));
+        rig.request_at(12_000_000_000);
         launch_uri(&mut rig);
         for _ in 0..3 { window_frame(&mut rig); }
         play_uri_to_twelve_seconds(&mut rig, bus);
@@ -2152,8 +2148,7 @@ mod uri_boot_tests {
         let _serial = plx_base::testlock::serial();
         let Some(mut rig) = Rig::serving(false) else { return };
         let bus = compose_self_certified(&mut rig);
-        rig.request();
-        assert!(plx_media::route::arm_play_resume(&mut rig.app.player.session, 12_000_000_000));
+        rig.request_at(12_000_000_000);
         launch_uri(&mut rig);
         for _ in 0..3 { window_frame(&mut rig); }
         play_uri_to_twelve_seconds(&mut rig, bus);

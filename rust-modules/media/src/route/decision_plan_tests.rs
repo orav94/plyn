@@ -138,6 +138,7 @@ fn a_new_request_ends_the_standing_error_of_a_released_engine() {
 
     assert!(request_play(
         &mut ps, &mut meta, plx_os::devcaps::caps(), ServerId::from_raw(0), "film", "/library/parts/2/file.mkv", "h264", "aac", "Film", "", None, "",
+        0,
     ));
     assert!(engine_failure(&ps).is_none(), "the new attempt ends the standing error");
     assert_ne!(crate::player::state(&ps), crate::player::PlaybackState::Error);

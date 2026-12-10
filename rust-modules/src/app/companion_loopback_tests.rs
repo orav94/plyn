@@ -1163,6 +1163,7 @@ fn suite4_playback_playmedia_streams_volume_noop_and_refresh_playqueue() {
         "",
         "",
         11,
+        0,
     ));
     let mut resolved = false;
     for _ in 0..400 {
