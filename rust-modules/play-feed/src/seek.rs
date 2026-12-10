@@ -73,7 +73,8 @@ static SEEK_MODE: AtomicU8 = AtomicU8::new(seek_mode_to_u8(SeekMode::Segment));
 
 /// Set once a native `Seek` was REFUSED during the current playback, and preserved by `reload_at`
 /// (whose fresh session would otherwise re-select `NativeSeek` and pay a refused `Seek` plus a full
-/// `Load` on every seek). A fresh play (`start_bufferfeed_tracked` with no live Engine) clears it.
+/// `Load` on every seek). A new play clears it (`FeedCommand::BeginPlayback`): `start_bufferfeed_tracked`
+/// with no live Engine, and the reload door's replacement of one (`Origin::ViewerReconfigure`).
 static NATIVE_SEEK_REFUSED: AtomicBool = AtomicBool::new(false);
 
 /// Whether this playback's native `Seek` was refused (see `NATIVE_SEEK_REFUSED`).

@@ -1035,7 +1035,9 @@ something.
   watchdog goes straight to `reload_at` in `Reload` mode, and a flushed keyframe in a non-`Segment`
   mode anchors nothing: the private Segment offsets never run on webOS 5+), and latches
   `native_seek_refused` so the reload's fresh session stays `Reload` for the rest of THAT playback;
-  a fresh play (`start_bufferfeed_tracked` with no live Engine) clears the latch. `Reload`
+  a new play clears the latch (`FeedCommand::BeginPlayback`): `start_bufferfeed_tracked` with no live Engine,
+  and the reload door's replacement of one (`Origin::ViewerReconfigure`), whose route is new; only `reload_at`,
+  which reaches `start_bufferfeed_for` directly, keeps it. `Reload`
   (the fallback of both, every other layout-unknown library, and a set with no video plane) is a
   fresh `Load` per seek. Otherwise the mode is
   re-selected per session. The evidence is in `docs/webos5-port.md` ("The public `Seek`"). A transcode seek instead
