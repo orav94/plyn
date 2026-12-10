@@ -3242,8 +3242,9 @@ pub(super) struct PlayerControl {
     /// [`begin_recovery_flight`] beside `flight` and cleared with it ([`PlayerControl::clear_flight`]).
     flight_recovery: Option<u64>,
     /// The serial of the recovery flight that is a COLD RESUME's (`RebaseFor::Resume`): a resolved
-    /// transcode's route being rebuilt at the saved position before its first Load, with no Engine
-    /// anywhere. Set by [`begin_resume_flight`] beside `flight_recovery`, cleared with it. It is
+    /// transcode's route being rebuilt at the saved position before its first Load, owned by
+    /// that start (no Engine, except the one the reload door's re-plan replaces, whose pump never
+    /// takes the landing). Set by [`begin_resume_flight`] beside `flight_recovery`, cleared with it. It is
     /// the one fact the HUD (`player::state` answers `Resolving`) and the app loop's drain
     /// ([`resume_flight_open`]) need that a recovery's own marker does not say.
     flight_resume: Option<u64>,
@@ -4487,7 +4488,8 @@ pub(super) fn flight_phase_is(serial: u64) -> bool {
 
 /// Whether the flight that is outstanding is a recovery's ([`begin_recovery_flight`]): the pump's
 /// failure branches wait on it instead of failing the Engine it will replace. A cold resume's flight
-/// ([`begin_resume_flight`]) is one too by reducer phase, but it has no Engine, so no pump asks.
+/// ([`begin_resume_flight`]) is one too by reducer phase; a pump waits on it only under the reload
+/// door's re-plan (the Engine it replaces) and never takes its landing.
 pub(super) fn recovery_flight_open() -> bool {
     let control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
     control.phase.preparing_serial().is_some_and(|serial| {
@@ -6140,7 +6142,8 @@ pub fn dispatch_resume_rebase(ps: &mut PlaybackSession, offset_ns: i64) -> Recov
 /// The one dispatch of a rebuild that is owned by a start rather than by a claim or a seek: the
 /// rollback's and the cold resume's. Both hold a recovery flight (`Preparing(serial)`) and land
 /// through [`take_ready_recovery_flight`]; `owner` says which marker the reducer carries, and
-/// `engineless` whether no Engine waits on the flight (a resume never has one).
+/// `engineless` whether no Engine waits on the flight (a resume's start owns it; only the reload
+/// door's re-plan flies one over a live Engine, whose pump never takes its landing).
 fn dispatch_rebase_recovery(
     ps: &mut PlaybackSession,
     offset_ns: i64,

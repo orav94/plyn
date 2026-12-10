@@ -1048,7 +1048,11 @@ something.
   (its replacement stopped, the encoder on screen untouched) and the next flight flies at the
   newest target. The COLD RESUME of a freshly resolved transcode (a saved `viewOffset`) is a flight
   too, `begin_resume` / `land_resume`: it owns the start transaction the landing left `Prepared` (a
-  `FlightOwner::Recovery` — a start's route being rebuilt, with no Engine), the start stays owed
+  `FlightOwner::Recovery` — a start's route being rebuilt; ordinarily no Engine exists while it flies.
+  The exception is the reload door's re-plan landing as a transcode, which flies over the live Engine
+  it will replace: the Rebase is held for the successor (`rebase_resumed_transcode`), and that Engine's
+  pump still runs and waits on the flight but never takes a resume's landing, so do not read "resume
+  flight" as "no pump"), the start stays owed
   (`player::state` answers `Resolving` through `route::engineless_flight_outstanding`;
   `play_pending()` is already false by then), and the app loop's drain starts the Load when it lands
   (`finish_landed_play`). So is the FOREGROUND restore's resume of a parked transcode: the

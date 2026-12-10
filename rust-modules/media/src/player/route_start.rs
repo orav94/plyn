@@ -1048,7 +1048,7 @@ pub fn begin_resume(
 /// Drain a pending resume's landing, once a frame while [`crate::route::resume_flight_outstanding`].
 /// `None` while the worker is still running, or when the flight went stale (a Back, a teardown, a
 /// newer play request: the landing is discarded and its replacement stopped — here, by the stale
-/// reap this runs first, since a flight with no Engine has no pump to do it — and whoever ended the
+/// reap this runs first, since no pump drains a resume's flight — and whoever ended the
 /// flight owns what happens next). `Some` is the outcome of the rebuild: the
 /// route is installed and `Prepared` (the caller starts the Load), or the rebuild was refused and
 /// the transaction is `Failed`.
