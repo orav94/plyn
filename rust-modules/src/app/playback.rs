@@ -515,9 +515,8 @@ impl PlaybackResources for LivePlaybackResources {
         // below starts the engine when the plan lands. With nothing pending this is the old
         // synchronous behaviour, byte for byte. A pending play's resume is already the resolve's:
         // the request door took it at the press (`request_movie`/`request_episode`'s `resume_ns`).
-        if pending {
-            true
-        } else if matches!(resume, plx_media::player::ResumeStart::Pending) {
+        // A rebuild flight (`ResumeStart::Pending`) likewise starts nothing here.
+        if pending || matches!(resume, plx_media::player::ResumeStart::Pending) {
             true
         } else if resume_prepared {
             plx_media::player::start_playback(ps, pa)
