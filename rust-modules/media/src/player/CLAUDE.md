@@ -61,8 +61,9 @@ per resolve), and an accepted open plans a Feed direct play of the relay's `.mkv
 budget instead of 1200 ms (`pump::seek_stuck_budget_ms`), declares the relay's output raster
 (`sink_max_raster`), and is never watched by Auto's Original supervisor. The player menu's Relay switch and
 preset re-plan it through the reload door (`route::request_viewer_reconfigure`), whose plan lands over the live
-Engine: `start_bufferfeed_tracked` replaces that Engine for the door's request only (`Origin::ViewerReconfigure`)
-with `Teardown::Replace` (the landed session kept, the outgoing play's `stopped` at its position and its PMS
+Engine: `start_bufferfeed_tracked` replaces that Engine for the door's request only (a landing that still holds the
+play it replaced, `route::ReplacedPlay`, or `Origin::ViewerReconfigure`; a declined landing's retry is a
+recovery's and still replaces it) with `Teardown::Replace` (the landed session kept, the outgoing play's `stopped` at its position and its PMS
 resources closed through `route::retire_replaced_play`, its object's `Unload` off the frame) and the start
 queued behind that release, and `begin_resume`'s open target waits in
 `PlayerAdapter::hold_next_open` until that teardown has reset the session.
@@ -144,7 +145,7 @@ and seeks by time via `av_seek_frame` (libavformat's own Cues index).
   2026-10-15 (release build, mock, Guest): `StarfishMediaAPIs::Unload` alone held the frame that
   handled BACK for 113-150 ms on every return (`teardown spans:` line, `sf_unload:`); the sched
   trace put the main thread in D state in `ioctl` (~31 ms), then in `futex` (~74 ms), inside that
-  call. For a real stop or a Plex server termination, `teardown` moves the native phase to
+  call. For a real stop, a Plex server termination or the reload door's replacement, `teardown` moves the native phase to
   `Releasing`, hands the Unload to an `sf-unload` worker with an `UnloadTicket`, and parks the
   worker on the adapter. The rest of the release — callback gate, epoch retire, ACB
   `setState(UNLOADED)`, D1 or quarantine, `destroy_window` — stays on the main thread and runs in
@@ -162,8 +163,10 @@ and seeks by time via `av_seek_frame` (libavformat's own Cues index).
   When the exit finds a worker in firmware, `exit_native` leaks the parked release and any abandoned Load
   (`mem::forget`), so dropping the `App` cannot free memory the worker still reads. While
   `Releasing`, only that epoch's `UnloadCompleted` callback is admitted (it is D1's evidence) and no
-  native session can begin. Reloads, suspend and the decoder-release park (`for_reload == true`)
-  keep the synchronous release. The log reads `native lifecycle: off-frame Unload epoch=N released
+  native session can begin. Reloads, suspend and the decoder-release park keep the synchronous release. Do not read that as
+  `for_reload`: a server-stop release (`NativeStop::terminal`) and the reload door's replacement
+  (`Teardown::Replace`, which keeps the session but ends the play) both keep the session and still
+  release off the frame. The log reads `native lifecycle: off-frame Unload epoch=N released
   X ms after the stop`.
 - `pump.rs` — the **main-thread pump** (was `bufferfeed_pump`): each frame it drives bind → Play →
   feed and services seeks.

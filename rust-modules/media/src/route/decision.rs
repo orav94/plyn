@@ -3248,12 +3248,14 @@ pub(super) struct PlayerControl {
     /// the one fact the HUD (`player::state` answers `Resolving`) and the app loop's drain
     /// ([`resume_flight_open`]) need that a recovery's own marker does not say.
     flight_resume: Option<u64>,
-    /// The serial of the recovery flight that has NO ENGINE anywhere: the cold resume's
+    /// The serial of the recovery flight no Engine of its OWN waits on: the cold resume's
     /// ([`begin_resume_flight`]), the foreground restore's resume and the rollback of an Original
-    /// trial whose Load failed before an Engine existed ([`begin_engineless_flight`]). No pump
-    /// waits on such a flight, so the app loop drains it, the HUD reads `Resolving` through it
-    /// ([`engineless_flight_open`]) and an app-switch suspend drops it. Set beside
-    /// `flight_recovery`, cleared with it.
+    /// trial whose Load failed before an Engine existed ([`begin_engineless_flight`]). The app
+    /// loop drains it, never a pump; the HUD reads `Resolving` through it
+    /// ([`engineless_flight_open`]) and an app-switch suspend drops it. One Engine can still be
+    /// live under it, the one the reload door's re-plan replaces: that Engine's pump waits on the
+    /// flight ([`recovery_flight_outstanding`]) without landing it. "No Engine" means no Engine
+    /// that is this flight's, not an empty player. Set beside `flight_recovery`, cleared with it.
     flight_engineless: Option<u64>,
     /// The position, in nanoseconds, a RECOVERY flight rebuilds the route at: the offset the viewer
     /// is "at" while the flight is out. Set beside `flight_recovery` at the dispatch
@@ -3496,7 +3498,7 @@ fn begin_playback_request() -> Option<u64> {
         // A newer resolve may supersede an older worker, but it inherits the first resolve's
         // fallback. Re-snapshotting `Resolving` would lose the route hidden underneath it.
         ControlPhase::Resolving => None,
-        // A cold resume's flight (no Engine, nothing started) is superseded by the newer request:
+        // A cold resume's flight (no Engine of its own, nothing started) is superseded by the newer request:
         // its landing was discarded above (or is discarded at the worker's post, now that the phase
         // names no flight), stopping only the replacement it registered. The prepared route it was
         // rebuilding is the one left in `Failed`, exactly as a start that never got a Load.
@@ -4525,10 +4527,11 @@ pub(super) fn begin_engineless_flight(serial: u64, offset_ns: i64) {
     PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner()).flight_engineless = Some(serial);
 }
 
-/// Whether the outstanding flight is a recovery with NO Engine ([`begin_engineless_flight`]): a
-/// cold or foreground resume's rebuild, or the rollback of a trial whose Load never produced an
-/// Engine. The HUD reads `Resolving` through it, an app-switch suspend drops it, and the app loop
-/// (not a pump) drains it.
+/// Whether the outstanding flight is a recovery with no Engine of its own
+/// ([`begin_engineless_flight`]): a cold or foreground resume's rebuild, or the rollback of a trial
+/// whose Load never produced an Engine. The HUD reads `Resolving` through it, an app-switch
+/// suspend drops it, and the app loop (not a pump) drains it; the Engine the reload door's re-plan
+/// replaces can be live under it, and its pump only waits.
 pub(super) fn engineless_flight_open() -> bool {
     let control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
     control.phase.preparing_serial().is_some_and(|serial| {
@@ -4546,8 +4549,9 @@ pub(super) fn begin_recovery_flight(serial: u64, offset_ns: i64) {
 }
 
 /// The position the outstanding RECOVERY flight rebuilds the route at, while it is out; `None` with
-/// no such flight. A cold or foreground resume's flight has no Engine and no landing yet, so the
-/// published playhead is still zero: this is what the app snapshots when the OS takes the screen
+/// no such flight. A cold or foreground resume's flight has no Engine of its own and no landing
+/// yet, so the published playhead is still zero (or, under the reload door's re-plan, the outgoing
+/// Engine's): this is what the app snapshots when the OS takes the screen
 /// mid-flight (`player::intended_pos_ns`), so the foreground restore resumes where the viewer was
 /// rather than from the start.
 pub(super) fn recovery_flight_offset() -> Option<i64> {
@@ -9747,7 +9751,31 @@ pub fn scrobble_stop(
         ],
         None => vec![scrobble_work(own, final_report, report_th, mark_watched, true)],
     };
-    spawn_scrobble_work(works);
+    if let Some(refused) = spawn_scrobble_work(works) {
+        // Thread refusal is extraordinarily rare, but dropping the old reporter handle and
+        // opening the stop fence would recreate the exact new-before-old race. Pay the old
+        // synchronous cost on this failure path and preserve ordering.
+        let _block = plx_base::task::allow_blocking(
+            const { &plx_base::task::BlockingLabel::new("scrobble stop (worker thread refused)") },
+        );
+        refused.run();
+    }
+}
+
+/// **A retirement inside a play that continues** (the play a re-plan replaced, a landing that
+/// never started): its works go to the ordered stop worker like a stop's. When the OS refuses
+/// that thread they take the shared refused-worker fallback (`task::spawn_small_or_inline`: one
+/// more try, then inline under its own exception), never the stop's own inline exception, which
+/// stays a stop's alone. The join generation completes when the works have run, on whichever
+/// thread that is, so a later stop still drains behind them.
+fn spawn_retirement(works: Vec<ScrobbleWork>) {
+    if let Some(refused) = spawn_scrobble_work(works) {
+        plx_base::task::spawn_small_or_inline(
+            "replaced-stop",
+            const { &plx_base::task::BlockingLabel::new("replaced play stop (worker thread refused)") },
+            move || refused.run(),
+        );
+    }
 }
 
 /// **Retire the play a re-plan replaced** ([`ReplacedPlay`], captured where the landing overwrote
@@ -9763,7 +9791,7 @@ pub(crate) fn retire_replaced_play(
 ) -> bool {
     let Some(ReplacedPlay(replaced, _, _)) = ps.replaced_play.take() else { return false };
     drain_scrobble();
-    spawn_scrobble_work(vec![scrobble_work(replaced, final_report, report_th, false, false)]);
+    spawn_retirement(vec![scrobble_work(replaced, final_report, report_th, false, false)]);
     true
 }
 
@@ -9836,8 +9864,12 @@ fn take_playback_identities(ps: &mut PlaybackSession) -> PlaybackIdentities {
 /// **The play a re-plan replaced while its Engine still runs**: the reload door's landing over a live
 /// Feed Engine overwrites the session's identities with the landed plan's, so the outgoing play's are
 /// taken here first ([`apply_plan`]). Whoever ends that Engine retires them: the replacement start
-/// ([`retire_replaced_play`], at the position the Engine reached) or, when the landing never started,
-/// the stop that ends it ([`scrobble_stop`]). A URI play is replaced the same way (an Experimental play's re-plan): its
+/// ([`retire_replaced_play`], at the position the Engine reached), a reload that takes the Engine away
+/// before that start (an app-switch suspend while the landed resume flies; the same retirement) or,
+/// when the landing never started, the stop that ends it ([`scrobble_stop`]). While it is held, the
+/// landing stands unstarted: the start door reads it to know its start replaces a play, whatever the
+/// landing's origin became (a declined landing's retry is a recovery's), and a second re-plan's
+/// landing closes the identities of the one before it. A URI play is replaced the same way (an Experimental play's re-plan): its
 /// attempt view, the only record of the position it reached, goes with the landing, so that position is taken here too.
 /// Fields: the identities, the duration the attempt last had, and (a URI play only) its position at the landing.
 pub(crate) struct ReplacedPlay(PlaybackIdentities, Option<i64>, Option<i64>);
@@ -9925,8 +9957,27 @@ fn scrobble_work(
     }
 }
 
+/// The works of a stop worker the OS refused to start, still owed: [`RefusedScrobble::run`] runs
+/// them where the caller's fallback puts it and completes the join generation they reserved.
+#[must_use = "the refused works still have to run, or the next stop drains forever"]
+struct RefusedScrobble {
+    works: Vec<ScrobbleWork>,
+    join_generation: u64,
+}
+
+impl RefusedScrobble {
+    fn run(self) {
+        for work in self.works {
+            work.run();
+        }
+        SCROBBLE_JOIN.complete_spawn_refusal(self.join_generation);
+    }
+}
+
 /// Hand a stop's works, in order, to ONE ordered stop worker (the caller drained the previous one).
-fn spawn_scrobble_work(works: Vec<ScrobbleWork>) {
+/// `Some` when the OS refused the thread: the works are the caller's to run, by its own fallback
+/// ([`scrobble_stop`] inline under its exception, a retirement through [`spawn_retirement`]).
+fn spawn_scrobble_work(works: Vec<ScrobbleWork>) -> Option<RefusedScrobble> {
     let work = std::sync::Arc::new(std::sync::Mutex::new(Some(works)));
     let worker = work.clone();
     let join_generation = SCROBBLE_JOIN.reserve();
@@ -9936,20 +9987,15 @@ fn spawn_scrobble_work(works: Vec<ScrobbleWork>) {
             work.run();
         }
     });
-    if let Some(handle) = h {
-        SCROBBLE_JOIN.install(join_generation, handle);
-    } else {
-        // Thread refusal is extraordinarily rare, but dropping the old reporter handle and
-        // opening the stop fence would recreate the exact new-before-old race. Pay the old
-        // synchronous cost on this failure path and preserve ordering.
-        let _block = plx_base::task::allow_blocking(
-            const { &plx_base::task::BlockingLabel::new("scrobble stop (worker thread refused)") },
-        );
-        let works = { work.lock().unwrap_or_else(|e| e.into_inner()).take() };
-        for work in works.into_iter().flatten() {
-            work.run();
+    match h {
+        Some(handle) => {
+            SCROBBLE_JOIN.install(join_generation, handle);
+            None
         }
-        SCROBBLE_JOIN.complete_spawn_refusal(join_generation);
+        None => {
+            let works = { work.lock().unwrap_or_else(|e| e.into_inner()).take() };
+            Some(RefusedScrobble { works: works.unwrap_or_default(), join_generation })
+        }
     }
 }
 
@@ -12553,9 +12599,13 @@ pub fn viewer_reconfigure_refusal(ps: &PlaybackSession, change: &ViewerReconfigu
 /// Re-resolve the same source and selected tracks at a proven viewer position. This is one new
 /// finite policy episode, whereas automatic failures continue within their existing episode.
 /// The old executor remains owned until the normal resolved-start/release queue replaces it: when
-/// the plan lands, the start (`player::start_bufferfeed_tracked`, which reads this episode's
-/// `Origin::ViewerReconfigure`) stops a live URI attempt for replacement, or tears a live Feed Engine
-/// down as a reload does, and queues the new Load behind that release.
+/// the plan lands, the start (`player::start_bufferfeed_tracked`, which reads the play this landing
+/// set aside, [`ReplacedPlay`], or this episode's `Origin::ViewerReconfigure`) replaces what is
+/// playing. A live URI attempt is stopped for replacement. A live Feed Engine is torn down by
+/// `Teardown::Replace`: reload-shaped for the landed session, but a real stop for the outgoing play
+/// (its `stopped` at the position it reached and its PMS resources closed through
+/// [`retire_replaced_play`], nothing marked watched) and for its object, whose `Unload` runs off the
+/// frame with the new Load queued behind it. A reload does none of those three things.
 pub fn request_viewer_reconfigure(ps: &mut PlaybackSession,
     meta: &mut plx_data::stores::metadata::MetadataStore,
     change: ViewerReconfigure, position_ns: Option<i64>, paused: Option<bool>) -> bool {
@@ -13861,20 +13911,26 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
                 Some(crate::player::attempt_view::Backend::Uri) => true,
                 None => false,
             };
+        let viewer_re_plan = attempt_origin == crate::player::attempt_metrics::Origin::ViewerReconfigure;
+        // What is held says a landing stands unstarted over the play it replaced (every start and
+        // every teardown of that play's Engine retires it); the attempt view cannot, because a
+        // landing empties it.
         let replaced_play = match (replacing, s.replaced_play.take()) {
+            (_, Some(held)) if viewer_re_plan => {
+                let unstarted = take_playback_identities(s).unreported();
+                drain_scrobble();
+                spawn_retirement(vec![scrobble_work(unstarted, None, None, false, false)]);
+                Some(held)
+            }
             (true, None) => {
                 let (duration_ns, position_ns) = (s.attempt_view.facts().duration_ns, s.attempt_view.facts().position_ns);
                 let at_landing = (replacing_backend == Some(crate::player::attempt_view::Backend::Uri))
                     .then_some(position_ns).flatten();
                 Some(ReplacedPlay(take_playback_identities(s), duration_ns, at_landing))
             }
-            (true, Some(held)) => {
-                let unstarted = take_playback_identities(s).unreported();
-                drain_scrobble();
-                spawn_scrobble_work(vec![scrobble_work(unstarted, None, None, false, false)]);
-                Some(held)
-            }
-            (false, held) => held,
+            // Another origin's landing over a held play (a declined landing's retry) retired the
+            // landing before it at its own door (`retry_declined_uri_source`).
+            (_, held) => held,
         };
         *s = PlaybackSession {
             attempt_view: crate::player::attempt_view::AttemptView::EMPTY,

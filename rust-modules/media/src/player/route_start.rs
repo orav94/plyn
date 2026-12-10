@@ -51,9 +51,10 @@ pub fn start_playback_tracked(ps: &mut crate::route::PlaybackSession, pa: &mut P
 /// creation as proof that the television accepted the payload.
 ///
 /// A live Engine is followed when it is this start's own Load, and refused when it belongs to
-/// another, except under the reload door's re-plan (`Origin::ViewerReconfigure`): that one replaces
-/// it, as a newly resolved route replaces a live URI attempt (a reload-shaped teardown, then the
-/// start queued behind its release, with the open target a resume held for it).
+/// another, except under the reload door's re-plan (a landing that holds the play it replaced,
+/// `route::ReplacedPlay`, or `Origin::ViewerReconfigure`): that one replaces it, as a newly resolved
+/// route replaces a live URI attempt (a `Teardown::Replace`, then the start queued behind its
+/// release, with the open target a resume held for it).
 pub fn start_bufferfeed_tracked(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::PlayerAdapter) -> BufferfeedStartOutcome {
     // An open target a resume held back from a live Engine is this start's alone: only the
     // replacement below sends it, after the outgoing session's reset. Every other path drops it,
@@ -174,10 +175,13 @@ pub fn start_bufferfeed_tracked(ps: &mut crate::route::PlaybackSession, pa: &mut
             // stays, the outgoing play gets its `stopped` at the position it reached and its PMS
             // resources close (nothing is read as watched), and the old object's `Unload` runs off
             // the frame, so the landed route's start is deferred in the release machine behind it. It
-            // is a new play, so the native Seek may be tried again (`BeginPlayback`). Every other
-            // start over a live Engine is still refused below.
+            // is a new play, so the native Seek may be tried again (`BeginPlayback`). The door's start
+            // is known by the play its landing set aside (still held: nothing has started since), so a
+            // declined landing's retry, whose origin is a recovery's, replaces the Engine too. Every
+            // other start over a live Engine is still refused below.
             crate::route::LiveEngineStartRelation::Conflict(ticket)
-                if ps.attempt_origin() == super::attempt_metrics::Origin::ViewerReconfigure => {
+                if crate::route::replaced_play_held(ps)
+                    || ps.attempt_origin() == super::attempt_metrics::Origin::ViewerReconfigure => {
                 log("start_bufferfeed: the viewer's re-plan replaces the live Engine");
                 teardown(ps, pa, Teardown::Replace, plx_playback_contract::StopReason::Replace);
                 pa.feed_command(plx_playback_contract::feed::FeedCommand::BeginPlayback);
@@ -1413,7 +1417,9 @@ pub fn foreground_follows_load(pa: &mut super::adapter::PlayerAdapter, attempt: 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Teardown {
     /// Destroys the ENGINE and keeps the playback: a seek or quality reload, a rollback, an app-switch
-    /// suspend, a server-stop release. The session, the transcode and the viewer transport stay.
+    /// suspend, a server-stop release. The session, the transcode and the viewer transport stay. The
+    /// one play it ends is a play a re-plan replaced and still held (`route::ReplacedPlay`): the Engine
+    /// was the last thing playing it, so it is retired as a replacement retires it.
     Reload,
     /// Destroys the ENGINE and ends the play it was playing, keeping the session a re-plan landed for
     /// its successor: the reload door's replacement of a live Engine. Reload-shaped for the session
@@ -1671,14 +1677,13 @@ pub(super) fn final_report(ps: &mut crate::route::PlaybackSession, how: Teardown
     if let Teardown::Stop(_) = how {
         crate::player::report::ended(ps, pos_ns, dur);
     }
-    if how == Teardown::Reload {
-        None
-    } else if let Some(replaced) = crate::route::replaced_play_report(ps, pos_ns) {
-        // The Engine plays a play a re-plan replaced (its replacement, or a stop of a landing that
-        // never started): the landing reset the attempt view, so the item and duration are that
-        // play's own.
+    if let Some(replaced) = crate::route::replaced_play_report(ps, pos_ns) {
+        // The Engine plays a play a re-plan replaced (its replacement, a stop of a landing that
+        // never started, or a reload that takes the Engine away under such a landing: an
+        // app-switch suspend while the landed resume flies): the landing reset the attempt view,
+        // so the item and duration are that play's own.
         Some(replaced)
-    } else if how == Teardown::Replace {
+    } else if how.is_reload() {
         None
     } else {
         let rk = crate::route::cur_rk(ps);
@@ -1706,7 +1711,13 @@ pub(super) fn after_physical_close(
     match how {
         Teardown::Stop(_) => crate::route::scrobble_stop(ps, final_report, report_th.take()),
         Teardown::Replace => { let _ = crate::route::retire_replaced_play(ps, final_report, report_th.take()); }
-        Teardown::Reload => {}
+        // A reload ends no play, except the one a re-plan replaced and still held: this Engine
+        // was the last thing playing it, and whatever starts next is the landed play.
+        Teardown::Reload => {
+            if crate::route::replaced_play_held(ps) {
+                let _ = crate::route::retire_replaced_play(ps, final_report, report_th.take());
+            }
+        }
     }
 }
 

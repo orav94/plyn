@@ -701,8 +701,12 @@ fn an_app_switch_during_the_re_plans_resume_flight_retires_the_outgoing_play() {
     app_frames_until(&mut rig, "the restored Load", |rig| rig.pa.active_feed_attempt().is_some());
     show_a_picture_at(&mut rig, AT_STOP);
     assert_eq!(crate::route::sess(&rig.ps), landed, "premise: the restored play is the landed one");
+    // A transcode reports under its current encoder's id, which the resume's rebuild made from
+    // the landed session's.
+    let reporting = crate::route::transcode_session(&rig.ps).to_string();
+    assert!(reporting.starts_with(&landed), "premise: the landed play's encoder, got {reporting:?}");
     crate::player::stop_playback(&mut rig.ps, &mut rig.pa);
-    let own = stopped_under(&rig, &landed);
+    let own = stopped_under(&rig, &reporting);
     assert_eq!(own.len(), 1, "the landed play's stop reports the landed play, got {own:?}");
     assert!(own[0].contains(&format!("time={}&", AT_STOP / 1_000_000)), "at its own position: {}", own[0]);
     assert_eq!(stopped_under(&rig, OUTGOING_SESSION).len(), 1, "the outgoing play is not reported again");

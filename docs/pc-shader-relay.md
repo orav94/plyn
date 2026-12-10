@@ -77,15 +77,18 @@ fallback to the next player and no error; the re-plan's own outcome decides what
 
 **The re-plan replaces the player when it lands.** A relayed play, and the Standard play an On
 flip starts from, is a Feed (Standard) play, so the reload door lands its re-plan over a live
-Engine. The start (`player::start_bufferfeed_tracked`) recognises the door's own request
-(`Origin::ViewerReconfigure`) and replaces that Engine the way it replaces a live Experimental
+Engine. The start (`player::start_bufferfeed_tracked`) recognises the door's own request (its
+landing still holds the play it replaced, `route::ReplacedPlay`; a retry after a declined landing
+keeps it) and replaces that Engine the way it replaces a live Experimental
 attempt: the old Engine is torn down by a replacement (`Teardown::Replace`). The landed session
 stays; the outgoing play, whose server identities the landing set aside (`route::ReplacedPlay`),
 gets its `stopped` report at the position it reached and its PMS encoder or Streaming Resource is
 closed (nothing is marked watched); and the old object's `Unload` runs off the frame, so the new
 Load is deferred behind that release and starts at the viewer's position. The position is held for the
 new Engine until the old one's session is reset (`PlayerAdapter::hold_next_open`), so the outgoing
-demuxer never seeks there. Any other start over a live Engine is still refused.
+demuxer never seeks there. Any other start over a live Engine is still refused. If the app is
+switched away before the new player has started, the suspend that takes the old Engine retires
+the outgoing play the same way.
 
 ### What is relayed, and what is sent
 

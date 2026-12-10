@@ -102,7 +102,8 @@ pub(super) enum FlightOwner {
     /// the server convert audio the pipeline refused) — and the cold
     /// resume's rebuild at the saved position, which is the same debt before the first Load: the
     /// start transaction a landed plan left `Prepared`. A failed Engine is still the pump's and
-    /// waits for the landing; a cold resume has none. The transaction is `Preparing(serial)` like a
+    /// waits for the landing; a cold resume has no Engine of its own (the one the reload door's re-plan
+    /// replaces can be live under it, and only waits). The transaction is `Preparing(serial)` like a
     /// seek's, and the landing is drained ahead of every failure branch
     /// ([`take_ready_recovery_flight`]), never by the playing branch's [`take_ready_flight`].
     Recovery(RouteStartTransaction),
