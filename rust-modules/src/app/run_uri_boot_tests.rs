@@ -1335,6 +1335,72 @@ mod uri_boot_tests {
             plx_media::player::attempt_metrics::Origin::ViewerReconfigure);
     }
 
+    /// **A viewer's re-plan over a live URI play retires the outgoing play at the position it reached** (lead decision
+    /// 17(b)). The menu's re-plan door (`request_viewer_reconfigure`: an audio pick the native map cannot serve, the
+    /// Relay switch, a preset) re-resolves while the URI attempt plays; the landing replaces the play's server
+    /// identities. The outgoing play must get its own `stopped` timeline, at the 12 s it reached, and the landed play
+    /// must not be reported stopped.
+    #[cfg(feature = "play-feed")]
+    #[test]
+    fn a_viewer_re_plan_over_a_live_uri_play_retires_the_outgoing_play_at_its_position() {
+        let _serial = plx_base::testlock::serial();
+        let Some(mut rig) = Rig::serving_with(|request| {
+            queue_body(request, false).replace(
+                r#"{"id":2,"streamType":2,"codec":"aac","selected":true}"#,
+                r#"{"id":2,"streamType":2,"codec":"aac","selected":true},{"id":3,"streamType":2,"codec":"ac3","channels":6}"#)
+        }) else { return };
+        let bus = compose_self_certified(&mut rig);
+        rig.request();
+        assert!(plx_media::route::arm_play_resume(&mut rig.app.player.session, 12_000_000_000));
+        launch_uri(&mut rig);
+        for _ in 0..3 { window_frame(&mut rig); }
+        assert_eq!(bus.shapes().len(), 1, "the first open");
+        play_uri_to_twelve_seconds(&mut rig, bus);
+        let outgoing = plx_media::route::sess(&rig.app.player.session);
+        let stops = |rig: &Rig| rig.requests.lock().unwrap().iter()
+            .filter(|r| r.contains("/:/timeline") && r.contains("state=stopped")).cloned().collect::<Vec<_>>();
+        assert!(stops(&rig).is_empty(), "nothing stopped yet");
+        rig.pick_audio(3);
+        assert!(plx_media::route::play_pending(), "the pick re-plans through the request door");
+        // The landing as the app loop's `land_play_then_observe` takes it: the resolved URI offer is installed
+        // against the route ticket, then the common start door replaces the live URI attempt.
+        let mut resolved = None;
+        poll_until("the re-plan did not resolve", || {
+            resolved = plx_media::route::pump_play(&mut rig.app.player.session,
+                rig.app.runtime.metadata_mut());
+            resolved.is_some()
+        });
+        assert!(rig.app.adapters.player.offer_qualified_uri(&mut rig.app.player.session,
+            resolved.unwrap().uri_offer.expect("qualified original source")).is_ok());
+        assert_eq!(plx_media::player::start_playback_tracked(
+            &mut rig.app.player.session, &mut rig.app.adapters.player),
+            plx_media::player::BufferfeedStartOutcome::Deferred, "the successor waits behind the outgoing close");
+        let mut frames = 0;
+        while bus.shapes().len() != 2 {
+            if frames == 3 { bus.release(); } // the native close completes
+            plx_media::player::reap_abandoned_load(&mut rig.app.adapters.player);
+            plx_media::player::poll_release_frame(&mut rig.app.player.session, &mut rig.app.adapters.player);
+            window_frame(&mut rig);
+            frames += 1;
+            std::thread::sleep(Duration::from_millis(2));
+            assert!(frames < 1500, "the re-plan did not reopen the URI source");
+        }
+        for _ in 0..5 { window_frame(&mut rig); }
+        plx_media::route::drain_scrobble();
+        let landed = plx_media::route::sess(&rig.app.player.session);
+        assert_ne!(landed, outgoing, "the re-plan is a new play under a new session");
+        let stops = stops(&rig);
+        let all: Vec<String> = rig.requests.lock().unwrap().iter()
+            .filter(|r| r.contains("/:/timeline") || r.contains("/transcode/")).cloned().collect();
+        let outgoing_stops: Vec<&String> = stops.iter()
+            .filter(|r| r.contains(&format!("X-Plex-Session-Identifier={outgoing}"))).collect();
+        assert_eq!(outgoing_stops.len(), 1, "one stopped for the outgoing play: {all:#?}");
+        assert!(outgoing_stops[0].contains("time=12000"), "at its own position: {}", outgoing_stops[0]);
+        assert!(stops.iter().all(|r| !r.contains(&format!("X-Plex-Session-Identifier={landed}"))),
+            "the landed play is not stopped: {all:#?}");
+        plx_os::tv::plane::installed().reset_for_test();
+    }
+
     #[cfg(feature = "play-feed")]
     #[test]
     fn forced_only_audio_pick_with_native_index_still_re_resolves_the_source() {

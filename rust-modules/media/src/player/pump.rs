@@ -1272,7 +1272,19 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // fallback, the refused native audio's conversion): land it, or wait for it. Ahead of every
     // failure branch below, whose flags stay up
     // for the whole flight and which would otherwise fail the Engine the landing replaces.
-    if let Some(landing) = crate::route::take_ready_recovery_flight(ps) {
+    //
+    // A RESUME's flight is never this Engine's to land: its landing is the pending start's
+    // (`player::land_resume`, then the start door), and reloading this Engine onto it would play
+    // the replacement's route in the play it replaces. The one resume that flies over a live
+    // Engine is the reload door's re-plan landing as a transcode (`route::request_viewer_reconfigure`):
+    // this Engine still plays, so its failure branches wait as for any flight, and the app
+    // loop's drain takes the landing.
+    let landing = if crate::route::resume_flight_outstanding() {
+        None
+    } else {
+        crate::route::take_ready_recovery_flight(ps)
+    };
+    if let Some(landing) = landing {
         land_recovery_flight(ps, pa, landing);
         return;
     }

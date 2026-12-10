@@ -22,9 +22,13 @@
 //!    ([`take_ready_recovery_flight`]), taken ahead of the pump's failure branches because the
 //!    Engine it replaces has failed and the playing branch never runs for it. A COLD RESUME is a
 //!    recovery by reducer phase (the `Prepared` start transaction its plan landed becomes
-//!    `Preparing(serial)`) with NO Engine at all: the app loop drains it (`player::land_resume`),
-//!    the HUD reads `Resolving` through [`engineless_flight_outstanding`], and the same drain reaps a
-//!    landing a stale flight left ([`discard_stale_flight_landing`]) because no pump will. So is
+//!    `Preparing(serial)`) owned by a start, not by an Engine: the app loop drains it
+//!    (`player::land_resume`), the HUD reads `Resolving` through [`engineless_flight_outstanding`],
+//!    and the same drain reaps a landing a stale flight left ([`discard_stale_flight_landing`]).
+//!    Ordinarily no Engine exists while it flies. The exception is the reload door's re-plan landing
+//!    as a transcode (`route::request_viewer_reconfigure`), which flies over the live Engine it will
+//!    replace: that Engine's pump still runs and waits on the flight like any other, but never takes
+//!    a resume's landing (`player::pump`), so do not read "resume flight" as "no pump". So is
 //!    the FOREGROUND restore's resume (the foreground machine, `player::lifecycle`, waits on it the
 //!    way it waits on a pending Load, and its driver `player::foreground::poll_foreground_flight`
 //!    drains it with the same `land_resume`) and the rollback of an Original trial whose Load failed
@@ -474,8 +478,8 @@ pub(super) fn discard_retranscode_claim_slot() {
 }
 
 /// Discard the landing in the mailbox if its flight is no longer current, stopping what its worker
-/// registered. The pump's drains do this for an Engine's flights; a flight with no Engine (a cold
-/// resume, see [`resume_flight_outstanding`]) has no pump, so a Back, a suspend or a newer request
+/// registered. The pump's drains do this for an Engine's flights; a resume's flight (see
+/// [`resume_flight_outstanding`]) is never a pump's to drain, and usually has no Engine at all, so a Back, a suspend or a newer request
 /// that ended it while the worker ran would leave the late landing parked — and its replacement
 /// encoder running on the server — until some later flight replaced it. The app loop calls this
 /// once a frame (`player::land_resume`); the check is one atomic load when the mailbox is empty.
@@ -641,9 +645,10 @@ pub fn recovery_flight_outstanding() -> bool {
 }
 
 /// Whether the outstanding flight is a COLD RESUME's: a resolved transcode being rebuilt at the
-/// saved position before its first Load, with no Engine for a pump to wait on. The app loop drains
-/// it (`player::land_resume`) and the HUD reads `Resolving` through it; the pump's failure
-/// branches never see one, because they only run for an Engine.
+/// saved position before its first Load. The app loop drains it (`player::land_resume`) and the HUD
+/// reads `Resolving` through it. Ordinarily no Engine exists; under the reload door's re-plan the
+/// Engine it will replace still plays, and that Engine's pump waits on the flight without taking
+/// its landing.
 pub fn resume_flight_outstanding() -> bool {
     resume_flight_open()
 }
@@ -652,7 +657,8 @@ pub fn resume_flight_outstanding() -> bool {
 /// the foreground restore's) or the rollback of an Original trial whose Load failed while its
 /// Engine was being built. The app loop drains it ([`take_ready_recovery_flight`] through
 /// `player::land_resume` / `player::land_engineless_rollback`), the HUD reads `Resolving`, and an
-/// app-switch suspend drops it. A pump never sees one.
+/// app-switch suspend drops it. A pump never lands one; the one Engine that can be live under such a
+/// flight is the one the reload door's re-plan replaces, and its pump only waits.
 pub fn engineless_flight_outstanding() -> bool {
     engineless_flight_open()
 }

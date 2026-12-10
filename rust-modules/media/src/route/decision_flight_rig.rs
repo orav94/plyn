@@ -139,9 +139,15 @@ impl FlightRig {
     /// The play request for the rig's Part (`960001` on the loopback server), as a re-plan of the
     /// playing title (the player menu's reload door) reads it.
     pub(crate) fn request_the_part(&self, ps: &mut PlaybackSession) {
+        self.request_the_part_of_video(ps, "hevc");
+    }
+
+    /// [`FlightRig::request_the_part`] whose Part's video is `vcodec`: a codec the set cannot play
+    /// makes Standard's plan of it a server conversion.
+    pub(crate) fn request_the_part_of_video(&self, ps: &mut PlaybackSession, vcodec: &str) {
         ps.request = Some(PlaybackRequest {
             sid: self.sid, rk: "960001".into(), part: "/library/parts/960001/1/file.mkv".into(),
-            vcodec: "hevc".into(), acodec: "ac3".into(), title: "Film".into(), ctx: String::new(),
+            vcodec: vcodec.into(), acodec: "ac3".into(), title: "Film".into(), ctx: String::new(),
             preview: false, live: None, version: None, show_rk: String::new(), adopted_play_queue: None,
         });
     }

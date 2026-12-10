@@ -62,7 +62,9 @@ budget instead of 1200 ms (`pump::seek_stuck_budget_ms`), declares the relay's o
 (`sink_max_raster`), and is never watched by Auto's Original supervisor. The player menu's Relay switch and
 preset re-plan it through the reload door (`route::request_viewer_reconfigure`), whose plan lands over the live
 Engine: `start_bufferfeed_tracked` replaces that Engine for the door's request only (`Origin::ViewerReconfigure`)
-with a reload-shaped teardown and the start queued behind its release, and `begin_resume`'s open target waits in
+with `Teardown::Replace` (the landed session kept, the outgoing play's `stopped` at its position and its PMS
+resources closed through `route::retire_replaced_play`, its object's `Unload` off the frame) and the start
+queued behind that release, and `begin_resume`'s open target waits in
 `PlayerAdapter::hold_next_open` until that teardown has reset the session.
 The one exception is a viewer who turned on Settings > Video & playback > Playback engine > Experimental
 (`UriEngine::On`, per profile, off by default): the route snapshots it into `ResolveEnv::uri_engine`,
@@ -1033,7 +1035,9 @@ something.
   watchdog goes straight to `reload_at` in `Reload` mode, and a flushed keyframe in a non-`Segment`
   mode anchors nothing: the private Segment offsets never run on webOS 5+), and latches
   `native_seek_refused` so the reload's fresh session stays `Reload` for the rest of THAT playback;
-  a fresh play (`start_bufferfeed_tracked` with no live Engine) clears the latch. `Reload`
+  a new play clears the latch (`FeedCommand::BeginPlayback`): `start_bufferfeed_tracked` with no live Engine,
+  and the reload door's replacement of one (`Origin::ViewerReconfigure`), whose route is new; only `reload_at`,
+  which reaches `start_bufferfeed_for` directly, keeps it. `Reload`
   (the fallback of both, every other layout-unknown library, and a set with no video plane) is a
   fresh `Load` per seek. Otherwise the mode is
   re-selected per session. The evidence is in `docs/webos5-port.md` ("The public `Seek`"). A transcode seek instead
@@ -1044,7 +1048,11 @@ something.
   (its replacement stopped, the encoder on screen untouched) and the next flight flies at the
   newest target. The COLD RESUME of a freshly resolved transcode (a saved `viewOffset`) is a flight
   too, `begin_resume` / `land_resume`: it owns the start transaction the landing left `Prepared` (a
-  `FlightOwner::Recovery` — a start's route being rebuilt, with no Engine), the start stays owed
+  `FlightOwner::Recovery` — a start's route being rebuilt; ordinarily no Engine exists while it flies.
+  The exception is the reload door's re-plan landing as a transcode, which flies over the live Engine
+  it will replace: the Rebase is held for the successor (`rebase_resumed_transcode`), and that Engine's
+  pump still runs and waits on the flight but never takes a resume's landing, so do not read "resume
+  flight" as "no pump"), the start stays owed
   (`player::state` answers `Resolving` through `route::engineless_flight_outstanding`;
   `play_pending()` is already false by then), and the app loop's drain starts the Load when it lands
   (`finish_landed_play`). So is the FOREGROUND restore's resume of a parked transcode: the

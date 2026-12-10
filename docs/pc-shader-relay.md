@@ -79,8 +79,11 @@ fallback to the next player and no error; the re-plan's own outcome decides what
 flip starts from, is a Feed (Standard) play, so the reload door lands its re-plan over a live
 Engine. The start (`player::start_bufferfeed_tracked`) recognises the door's own request
 (`Origin::ViewerReconfigure`) and replaces that Engine the way it replaces a live Experimental
-attempt: the old one is torn down as a reload is (no `stopped` report, nothing read as watched),
-and the new Load starts behind its release at the viewer's position. The position is held for the
+attempt: the old Engine is torn down by a replacement (`Teardown::Replace`). The landed session
+stays; the outgoing play, whose server identities the landing set aside (`route::ReplacedPlay`),
+gets its `stopped` report at the position it reached and its PMS encoder or Streaming Resource is
+closed (nothing is marked watched); and the old object's `Unload` runs off the frame, so the new
+Load is deferred behind that release and starts at the viewer's position. The position is held for the
 new Engine until the old one's session is reset (`PlayerAdapter::hold_next_open`), so the outgoing
 demuxer never seeks there. Any other start over a live Engine is still refused.
 
