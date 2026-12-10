@@ -87,8 +87,10 @@ closed (nothing is marked watched); and the old object's `Unload` runs off the f
 Load is deferred behind that release and starts at the viewer's position. The position is held for the
 new Engine until the old one's session is reset (`PlayerAdapter::hold_next_open`), so the outgoing
 demuxer never seeks there. Any other start over a live Engine is still refused. If the app is
-switched away before the new player has started, the suspend that takes the old Engine retires
-the outgoing play the same way.
+switched away before the new player has started, the suspend that takes the old Engine (or the
+old Experimental attempt) retires the outgoing play the same way. A second flip that lands before
+the first one's player has started closes what the first landing reserved off the frame; it never
+played, so it gets no `stopped`.
 
 ### What is relayed, and what is sent
 

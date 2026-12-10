@@ -1039,7 +1039,9 @@ something.
   mode anchors nothing: the private Segment offsets never run on webOS 5+), and latches
   `native_seek_refused` so the reload's fresh session stays `Reload` for the rest of THAT playback;
   a new play clears the latch (`FeedCommand::BeginPlayback`): `start_bufferfeed_tracked` with no live Engine,
-  and the reload door's replacement of one (`Origin::ViewerReconfigure`), whose route is new; only `reload_at`,
+  and the reload door's replacement of one (the start that finds its landing still holding the play it
+  replaced, `route::ReplacedPlay`, whatever its origin: a declined landing's retry is a recovery's), whose
+  route is new; only `reload_at`,
   which reaches `start_bufferfeed_for` directly, keeps it. `Reload`
   (the fallback of both, every other layout-unknown library, and a set with no video plane) is a
   fresh `Load` per seek. Otherwise the mode is

@@ -145,12 +145,7 @@ pub fn start_bufferfeed_tracked(ps: &mut crate::route::PlaybackSession, pa: &mut
                 // [`crate::route::ReplacedPlay`]): it gets its `stopped` at the position it had when the
                 // re-plan landed, after its reporter's last write, and its PMS resources close, as a
                 // Feed Engine's replacement retires it ([`Teardown::Replace`]). The landed play is untouched.
-                if crate::route::replaced_play_held(ps) {
-                    let report_th = pa.stop_timeline_for(existing, true);
-                    let report = crate::route::replaced_play_landing_report(ps);
-                    let _ = crate::route::retire_replaced_play(ps, report, report_th);
-                    pa.finalize_uri_once();
-                }
+                retire_replaced_uri_play(ps, pa, existing);
                 return start_bufferfeed_for(ps, pa, ticket);
             }
         }
@@ -837,7 +832,7 @@ pub fn reload_at(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter
         target_ns / 1_000_000_000
     ));
     let reload_is_seek = ps.readout().unconfirmed_seek_target().is_some();
-    teardown(ps, pa, Teardown::Reload, plx_playback_contract::StopReason::Replace); // reload mode: preserve the session (no url-clear / stop-scrobble)
+    teardown(ps, pa, Teardown::Reload, plx_playback_contract::StopReason::Replace); // reload mode: preserve the session (no url-clear, no stop-scrobble of its own play)
     if reload_is_seek {
         ps.step_readout(super::readout::ReadoutEvent::ReloadSeek { target_ns });
     }
@@ -944,9 +939,13 @@ pub(super) fn release_server_stopped_engine(
 }
 
 /// Suspend for an app-switch: tear the pipeline down (webOS reclaims the video plane while we're
-/// backgrounded) but PRESERVE the playback session — keep the URL + transcode session, and
-/// don't scrobble "stopped". This makes the foreground restore a clean same-item reload
+/// backgrounded) but PRESERVE the playback session: keep the URL and the transcode session, and
+/// post no `stopped` for it. This makes the foreground restore a clean same-item reload
 /// (begin_resume + start_bufferfeed), the known-good path, instead of resurrecting a stopped session.
+/// The one play a suspend does end is a play a re-plan replaced and still holds
+/// (`route::ReplacedPlay`, an app switch while the landed resume flies). The Engine or URI attempt
+/// taken here was the last thing playing it, so it gets its `stopped` at the position it reached,
+/// and its resource closes, as a replacement would retire it.
 pub fn suspend_bufferfeed(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::PlayerAdapter) {
     teardown(ps, pa, Teardown::Reload, plx_playback_contract::StopReason::Suspend);
 }
@@ -1439,6 +1438,21 @@ impl Teardown {
     fn is_reload(self) -> bool { matches!(self, Teardown::Reload | Teardown::Replace) }
 }
 
+/// **Retire the play a re-plan replaced when its URI attempt is taken away** (the URI start door's
+/// replacement, or a reload-shaped teardown under a landing that has not started: an app-switch
+/// suspend, a server-stop release). Nothing when no play is held. The attempt view went with the
+/// landing, so the report is at the position the play had then
+/// ([`crate::route::replaced_play_landing_report`]), after its reporter's last write; its PMS
+/// resources close, and the attempt is finalized so no later stop or restore reports it again.
+fn retire_replaced_uri_play(ps: &mut crate::route::PlaybackSession, pa: &mut PlayerAdapter,
+    attempt: crate::route::RouteStartAttempt) {
+    if !crate::route::replaced_play_held(ps) { return; }
+    let report_th = pa.stop_timeline_for(attempt, true);
+    let report = crate::route::replaced_play_landing_report(ps);
+    let _ = crate::route::retire_replaced_play(ps, report, report_th);
+    pa.finalize_uri_once();
+}
+
 /// Common teardown owns the route fence, final report and scrobble ordering. The opaque native
 /// stop owns the Engine, worker joins, transport close, native release and AU destruction.
 /// `how` is a [`Teardown::Reload`] (the reload and suspend sites: `git grep 'Teardown::Reload'`), the
@@ -1461,6 +1475,10 @@ pub(super) fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut PlayerAd
             backend: plx_playback_contract::BackendKind::Uri,
             attempt: route_attempt.contract_id(), reason,
         }, super::attempt_metrics::Origin::Fresh, at);
+        // A reload ends no play, except the one a re-plan replaced and still held: this attempt
+        // was the last thing playing it (`after_physical_close` is the Feed Engine's half). The
+        // landing emptied the attempt view, so `begin_teardown` below sees no URI play to report.
+        if for_reload { retire_replaced_uri_play(ps, pa, route_attempt); }
         let _ = begin_teardown(ps, pa, how);
         let at = pa.backend_tick();
         let _ = pa.backend_poll_session_at(ps, at);
@@ -1661,7 +1679,8 @@ fn parked_final_report(ps: &crate::route::PlaybackSession) -> Option<(String, i6
 /// Capture final reporting facts before native teardown resets position and duration.
 pub(super) fn final_report(ps: &mut crate::route::PlaybackSession, how: Teardown) -> Option<(String, i64, i64)> {
     // capture the final-position report BEFORE teardown zeroes playpos/duration (a reload is
-    // not a stop — don't scrobble "stopped", it would falsely pause/mark-watched the item)
+    // not a stop of THIS session's play: no `stopped` for it, which would falsely
+    // pause/mark-watched the item; one held replaced play excepted, below)
     // **The one place a playback really ENDS.** `for_reload` covers a direct-play seek reload, an
     // ABR rung change and an app-switch suspend — each of which destroys an ENGINE and keeps the
     // playback — so reporting an ending on any of them would turn the completion rate into a

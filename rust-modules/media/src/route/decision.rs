@@ -209,8 +209,8 @@ pub struct PlaybackSession {
     /// Viewer pause goal captured for an explicit same-item reconfiguration. The physical Feed
     /// hold is executor state and cannot describe a URI attempt's viewer intent.
     reconfigure_pause_goal: Option<bool>,
-    /// The play a reload-door landing replaced while its Feed Engine still runs, until that Engine
-    /// ends ([`ReplacedPlay`]). Main-thread machine state, never published.
+    /// The play a reload-door landing replaced while its Feed Engine or URI attempt still runs,
+    /// until that one ends ([`ReplacedPlay`]). Main-thread machine state, never published.
     replaced_play: Option<ReplacedPlay>,
     /// Frozen for one logical playback, including its retries and track changes.
     direct_play_mode: DirectPlayMode,
@@ -9762,8 +9762,9 @@ pub fn scrobble_stop(
     }
 }
 
-/// **A retirement inside a play that continues** (the play a re-plan replaced, a landing that
-/// never started): its works go to the ordered stop worker like a stop's. When the OS refuses
+/// **A retirement inside a play that continues** (the play a re-plan replaced): its works go to
+/// the ordered stop worker like a stop's (a landing that never started posts no timeline and
+/// closes off that worker, [`retire_unstarted_landing`]). When the OS refuses
 /// that thread they take the shared refused-worker fallback (`task::spawn_small_or_inline`: one
 /// more try, then inline under its own exception), never the stop's own inline exception, which
 /// stays a stop's alone. The join generation completes when the works have run, on whichever
@@ -9861,6 +9862,33 @@ fn take_playback_identities(ps: &mut PlaybackSession) -> PlaybackIdentities {
     }
 }
 
+/// **Close what a landing that never started holds** (a second re-plan lands over it while the
+/// play the first one replaced still runs): its encoder, its logical resource when that is another
+/// id, and a tuned live session. It never played, so it posts no timeline and nothing has to order
+/// it behind the stop worker: it goes off the frame as an abandoned plan's resources do
+/// ([`retire_plan_resources`]), never onto the ordered worker, which the replacement start that
+/// follows in the same frame drains on the main thread ([`retire_replaced_play`]).
+fn retire_unstarted_landing(ps: &mut PlaybackSession) {
+    let logical = sess(ps);
+    let encoder = take_active_encoder();
+    let live = ps.cur_live.take();
+    // What a stop of it would close (`scrobble_work`): a live tune ends by its `stopped` alone.
+    let mut identities = Vec::with_capacity(2);
+    if live.is_none() && !encoder.is_empty() {
+        identities.push(encoder.clone());
+        if !logical.is_empty() && logical != encoder { identities.push(logical.clone()); }
+    }
+    if identities.is_empty() && live.is_none() { return; }
+    let client = cur_client(ps);
+    retire_plan_resources(AbandonedPlanResources {
+        sid: cur_sid(ps),
+        client,
+        token_hold: client.map(|c| c.hold_token_for_teardown()),
+        identities,
+        live: live.map(|live| (live, if encoder.is_empty() { logical } else { encoder })),
+    });
+}
+
 /// **The play a re-plan replaced while its Engine still runs**: the reload door's landing over a live
 /// Feed Engine overwrites the session's identities with the landed plan's, so the outgoing play's are
 /// taken here first ([`apply_plan`]). Whoever ends that Engine retires them: the replacement start
@@ -9880,7 +9908,8 @@ pub(crate) fn replaced_play_held(ps: &PlaybackSession) -> bool {
 }
 
 /// The final report of a replaced URI play, at the position it had when the re-plan landed (the attempt that carried it
-/// is gone with the landing; the URI start door replaces it in the same frame, [`crate::player::start_bufferfeed_tracked`]).
+/// is gone with the landing; the URI start door replaces it in the same frame, [`crate::player::start_bufferfeed_tracked`],
+/// and a reload-shaped teardown that takes the attempt away first, an app-switch suspend, retires it the same way).
 /// `None` for a Feed play (its Engine's position is read at its teardown, [`replaced_play_report`]) or without a duration.
 pub(crate) fn replaced_play_landing_report(ps: &PlaybackSession) -> Option<(String, i64, i64)> {
     let ReplacedPlay(ids, duration_ns, position_ns) = ps.replaced_play.as_ref()?;
@@ -12605,7 +12634,10 @@ pub fn viewer_reconfigure_refusal(ps: &PlaybackSession, change: &ViewerReconfigu
 /// `Teardown::Replace`: reload-shaped for the landed session, but a real stop for the outgoing play
 /// (its `stopped` at the position it reached and its PMS resources closed through
 /// [`retire_replaced_play`], nothing marked watched) and for its object, whose `Unload` runs off the
-/// frame with the new Load queued behind it. A reload does none of those three things.
+/// frame with the new Load queued behind it. A reload does not release off the frame, and of the
+/// session's own play it ends nothing. The one play a reload does retire is this one: a suspend that
+/// takes the outgoing Engine or URI attempt before the landed play starts sends its `stopped` and
+/// closes its resources exactly as the replacement would, so the held play is never left unreported.
 pub fn request_viewer_reconfigure(ps: &mut PlaybackSession,
     meta: &mut plx_data::stores::metadata::MetadataStore,
     change: ViewerReconfigure, position_ns: Option<i64>, paused: Option<bool>) -> bool {
@@ -13917,9 +13949,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
         // landing empties it.
         let replaced_play = match (replacing, s.replaced_play.take()) {
             (_, Some(held)) if viewer_re_plan => {
-                let unstarted = take_playback_identities(s).unreported();
-                drain_scrobble();
-                spawn_retirement(vec![scrobble_work(unstarted, None, None, false, false)]);
+                retire_unstarted_landing(s);
                 Some(held)
             }
             (true, None) => {
