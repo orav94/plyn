@@ -67,6 +67,10 @@ pub fn start_bufferfeed_tracked(ps: &mut crate::route::PlaybackSession, pa: &mut
     }
     ps.jail_load_blocked = false;
     ps.native_start_refused = None;
+    // An open target a resume held back from a live Engine is this start's alone: only the
+    // replacement below sends it, after the outgoing session's reset. Any other path drops it
+    // (it never reaches a live Engine's demuxer).
+    let owed_open = pa.take_owed_open();
     // A fresh play (not a `reload_at`, which reaches `start_bufferfeed_for` directly) is a new
     // playback: it gets to try the native Seek again.
     if !pa.is_live() {
@@ -148,6 +152,20 @@ pub fn start_bufferfeed_tracked(ps: &mut crate::route::PlaybackSession, pa: &mut
             crate::route::LiveEngineStartRelation::NoPendingRoute => {
                 log("start_bufferfeed: already running (no-op)");
                 return BufferfeedStartOutcome::AlreadyRunning;
+            }
+            // **The reload door's re-plan replaces the live Engine** (the player menu's Relay switch
+            // and preset over a Standard play): the outgoing play runs until its re-plan lands, then
+            // is torn down as a reload is (the same title continues, so no `stopped` and nothing read
+            // as watched), and the landed route starts behind that release as `reload_at`'s does,
+            // deferred in the release machine while the old object's `Unload` runs off the frame.
+            // Every other start over a live Engine is still refused below.
+            crate::route::LiveEngineStartRelation::Conflict(ticket)
+                if ps.attempt_origin() == super::attempt_metrics::Origin::ViewerReconfigure => {
+                log("start_bufferfeed: the viewer's re-plan replaces the live Engine");
+                teardown(ps, pa, Teardown::Reload, plx_playback_contract::StopReason::Replace);
+                pa.feed_command(plx_playback_contract::feed::FeedCommand::BeginPlayback);
+                if let Some(open) = owed_open { pa.feed_command(open); }
+                return start_bufferfeed_for(ps, pa, ticket);
             }
             crate::route::LiveEngineStartRelation::Conflict(ticket) => {
                 log("start_bufferfeed: live Engine belongs to another Load attempt");
@@ -973,7 +991,7 @@ fn resume_prelude(
         return ResumePrelude::Settled(ResumeOutcome::NoRoute);
     }
     if !crate::route::is_transcoding(ps) {
-        super::arm_open(pa, resume_ns); // direct-play: av_seek the file at the first open
+        super::arm_resume_open(pa, resume_ns); // direct-play: av_seek the file at the first open
         return ResumePrelude::Settled(ResumeOutcome::Prepared);
     }
     ResumePrelude::Rebuild

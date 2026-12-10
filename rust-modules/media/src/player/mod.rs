@@ -825,8 +825,18 @@ pub(super) fn requeue_seek(
 /// re-based to content time) and the HUD reads the target as the position until frames land. A
 /// negative target is the start (the clamp the Feed's old `arm_seek` applied itself).
 pub(super) fn arm_open(pa: &mut adapter::PlayerAdapter, target_ns: i64) {
+    pa.feed_command(open_at(target_ns));
+}
+
+/// [`arm_open`] for a resume (`begin_resume`): held back while a live Engine still plays, for the
+/// start that replaces it ([`adapter::PlayerAdapter::arm_next_open`]).
+pub(super) fn arm_resume_open(pa: &mut adapter::PlayerAdapter, target_ns: i64) {
+    pa.arm_next_open(open_at(target_ns));
+}
+
+fn open_at(target_ns: i64) -> FeedCommand {
     let at = target_ns.max(0);
-    pa.feed_command(FeedCommand::ArmOpen { target_ns: at, disp_base: 0, playpos_ns: at });
+    FeedCommand::ArmOpen { target_ns: at, disp_base: 0, playpos_ns: at }
 }
 
 /// **A transcode restarted at `offset_ns`** (`reload_transcode`, a resume's rebuild landing): the
