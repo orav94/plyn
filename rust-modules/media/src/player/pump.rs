@@ -6864,6 +6864,10 @@ mod progressive_rebuffer_pump_tests;
 #[path = "relay_handoff_pump_tests.rs"]
 mod relay_handoff_pump_tests;
 
+#[cfg(test)]
+#[path = "relay_reload_pump_tests.rs"]
+mod relay_reload_pump_tests;
+
 /// **A film whose audio outlasts its video ends on the host sink too (#865).** The pipeline stops
 /// its clock at the last video frame, so the playhead never comes within [`EOS_TAIL_NS`](crate::player::readout::EOS_TAIL_NS) of the
 /// container's duration (the longest track's) and only the pipeline's own end-of-stream can end

@@ -7723,6 +7723,11 @@ pub fn relay_toggle(ps: &PlaybackSession) -> Option<bool> {
 pub fn set_relay_toggle_for_test(ps: &mut PlaybackSession, rating_key: Option<&str>) {
     ps.relay_toggle = rating_key.map(|rk| super::RelayToggle { rating_key: rk.to_owned() });
 }
+/// Test-only: the request's catalog has spent the relay (`BackendPolicy::relay_spent`).
+#[cfg(test)]
+pub(crate) fn relay_spent_for_test(ps: &PlaybackSession) -> bool {
+    ps.backend_policy.as_ref().is_some_and(|p| p.relay_spent())
+}
 /// The relayed play's facts (preset, output size, relay session), `None` unless [`is_relayed`].
 ///
 /// A relayed play has no transcode session; one that has gained one (a Quality pick that moved the
