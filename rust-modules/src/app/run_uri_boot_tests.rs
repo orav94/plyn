@@ -1400,6 +1400,65 @@ mod uri_boot_tests {
         plx_os::tv::plane::installed().reset_for_test();
     }
 
+    /// **An app switch over a URI play a re-plan has replaced retires that play** (review r8c, finding 1). The menu's
+    /// re-plan (here a speed the URI executor cannot play, so the plan lands for Feed) has landed over the live URI
+    /// attempt: the landing took the play's identities and holds them (`route::ReplacedPlay`), and the landed start has
+    /// not replaced the attempt yet (on the television that is the landed resume's flight). The suspend takes the URI
+    /// attempt away, and that attempt was the last thing playing the outgoing play: it gets its one `stopped`, at the
+    /// 12 s it had, right there. Nothing is left held for the landed play's own stop to report in its place.
+    #[cfg(feature = "play-feed")]
+    #[test]
+    fn an_app_switch_over_a_uri_play_a_re_plan_replaced_retires_that_play() {
+        let _serial = plx_base::testlock::serial();
+        struct RestoreDecoder;
+        impl Drop for RestoreDecoder {
+            fn drop(&mut self) { plx_media_codecs::ffi::force_speed_decoder_for_test(false); }
+        }
+        let _decoder = RestoreDecoder;
+        plx_media_codecs::ffi::force_speed_decoder_for_test(true);
+        let Some(mut rig) = Rig::serving(false) else { return };
+        let bus = compose_self_certified(&mut rig);
+        rig.request_at(12_000_000_000);
+        launch_uri(&mut rig);
+        for _ in 0..3 { window_frame(&mut rig); }
+        assert_eq!(bus.shapes().len(), 1, "the first open");
+        play_uri_to_twelve_seconds(&mut rig, bus);
+        let outgoing = plx_media::route::sess(&rig.app.player.session);
+        let stops_under = |rig: &Rig, session: &str| rig.requests.lock().unwrap().iter()
+            .filter(|r| r.contains("/:/timeline") && r.contains("state=stopped")
+                && r.contains(&format!("X-Plex-Session-Identifier={session}"))).cloned().collect::<Vec<_>>();
+        assert!(plx_media::route::request_viewer_reconfigure(&mut rig.app.player.session,
+            rig.app.runtime.metadata_mut(), plx_media::route::ViewerReconfigure::Speed(1500),
+            Some(12_000_000_000), Some(false)), "premise: the speed edit re-plans through the reload door");
+        let mut landed = None;
+        poll_until("the re-plan did not resolve", || {
+            landed = plx_media::route::pump_play(&mut rig.app.player.session, rig.app.runtime.metadata_mut());
+            landed.is_some()
+        });
+        assert!(landed.unwrap().uri_offer.is_none(), "premise: the plan landed for Feed");
+        let landed = plx_media::route::sess(&rig.app.player.session);
+        assert_ne!(landed, outgoing, "premise: the landing is a new play under a new session");
+        assert!(stops_under(&rig, &outgoing).is_empty(), "premise: nothing stopped yet");
+
+        // The app switch, before the landed start has replaced the URI attempt.
+        plx_media::player::suspend_playback(&mut rig.app.player.session, &mut rig.app.adapters.player);
+        bus.release();
+        plx_media::route::drain_scrobble();
+        let all = |rig: &Rig| rig.requests.lock().unwrap().iter()
+            .filter(|r| r.contains("/:/timeline") || r.contains("/transcode/") || r.contains("/sessions/close"))
+            .cloned().collect::<Vec<_>>();
+        let outgoing_stops = stops_under(&rig, &outgoing);
+        assert_eq!(outgoing_stops.len(), 1, "the suspend ends the outgoing play: one `stopped`: {:#?}", all(&rig));
+        assert!(outgoing_stops[0].contains("time=12000"), "at the position it had: {}", outgoing_stops[0]);
+        assert!(stops_under(&rig, &landed).is_empty(), "the landed play is not stopped by a suspend: {:#?}", all(&rig));
+
+        // The landed play's own stop reports nothing more for the outgoing play.
+        plx_media::player::stop_playback(&mut rig.app.player.session, &mut rig.app.adapters.player);
+        plx_media::route::drain_scrobble();
+        assert_eq!(stops_under(&rig, &outgoing).len(), 1, "the outgoing play is not reported again: {:#?}", all(&rig));
+        plx_os::tv::plane::installed().reset_for_test();
+    }
+
     #[cfg(feature = "play-feed")]
     #[test]
     fn forced_only_audio_pick_with_native_index_still_re_resolves_the_source() {

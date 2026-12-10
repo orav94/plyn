@@ -67,6 +67,8 @@ pub(crate) struct FlightRig {
     held: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// How many answers (to anything but an encoder stop) the server has written.
     answered: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// How long (ms) the server takes to answer an encoder stop ([`FlightRig::slow_stops`]); 0 normally.
+    stop_delay_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// [`FlightRig::begin_attempt`] ran, so the drop gives the report its idle state back.
     attempt_begun: bool,
     /// The body a live `/decision` is answered with: video copied, audio transcoded, until
@@ -167,6 +169,8 @@ impl FlightRig {
         let hold = held.clone();
         let answered: std::sync::Arc<std::sync::atomic::AtomicUsize> = Default::default();
         let count_answers = answered.clone();
+        let stop_delay_ms: std::sync::Arc<std::sync::atomic::AtomicU64> = Default::default();
+        let slow_stop = stop_delay_ms.clone();
         let decision_body: std::sync::Arc<std::sync::Mutex<&'static [u8]>> = std::sync::Arc::new(std::sync::Mutex::new(MDE_TRANSCODE_COPY));
         let serve_body = decision_body.clone();
         let server = std::thread::spawn(move || loop {
@@ -179,7 +183,10 @@ impl FlightRig {
                     shared.lock().unwrap_or_else(|e| e.into_inner()).push(line.clone());
                     // A stop is instant housekeeping a frame is never graded on: it is neither held
                     // nor counted. Every other request waits here while the test holds answers.
-                    if !stop {
+                    if stop {
+                        // ...unless a test makes the server slow to answer one ([`FlightRig::slow_stops`]).
+                        std::thread::sleep(std::time::Duration::from_millis(slow_stop.load(Ordering::SeqCst)));
+                    } else {
                         let since = std::time::Instant::now();
                         while hold.load(Ordering::SeqCst) && since.elapsed() < HOLD_SAFETY {
                             std::thread::sleep(std::time::Duration::from_millis(2));
@@ -219,7 +226,7 @@ impl FlightRig {
         plx_plex::plex::client_for(sid).unwrap().set_link(plx_plex::plex::probe::Location::Local);
         plx_plex::plex::serverinfo::store_for_test(sid, Subscription::Yes, "1.43.4");
         install_plan(ps, shape, port, sid);
-        FlightRig { _serial: Some(serial), done, server: Some(server), log, refusals, held, answered, attempt_begun: false, decision_body, shape, port, sid }
+        FlightRig { _serial: Some(serial), done, server: Some(server), log, refusals, held, answered, stop_delay_ms, attempt_begun: false, decision_body, shape, port, sid }
     }
 
     /// A NEW play request for the rig's item, planned onto the same route again: what reopening the
@@ -489,6 +496,12 @@ impl FlightRig {
     /// Let the held answers go (each is written after `delay`, as usual).
     pub(crate) fn release_answers(&self) {
         self.held.store(false, Ordering::SeqCst);
+    }
+
+    /// Make the server take `each` to answer every later encoder stop (`/transcode/universal/stop`), as a
+    /// busy server does: a frame that waited for one would show it. `Duration::ZERO` restores the instant answer.
+    pub(crate) fn slow_stops(&self, each: std::time::Duration) {
+        self.stop_delay_ms.store(each.as_millis() as u64, Ordering::SeqCst);
     }
 
     /// How many answers (to anything but an encoder stop) the server has written.

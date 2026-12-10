@@ -152,6 +152,8 @@ struct Landing {
     /// start returned before the host `Unload`'s [`UNLOAD_MS`] had passed: the outgoing object's
     /// `Unload` was handed off the frame (a synchronous one parks nothing and blocks the start).
     released_off_frame: bool,
+    /// How long the start door's call took on the frame.
+    start_took: std::time::Duration,
 }
 
 fn land(rig: &mut Rig) -> Landing {
@@ -174,9 +176,10 @@ fn land(rig: &mut Rig) -> Landing {
     plx_play_feed::ffi_host::delay_unload_for_test(UNLOAD_MS);
     let started = std::time::Instant::now();
     let outcome = start_playback_tracked(&mut rig.ps, &mut rig.pa);
+    let start_took = started.elapsed();
     let released_off_frame = rig.pa.release_busy()
-        && started.elapsed() < std::time::Duration::from_millis(UNLOAD_MS);
-    Landing { resume_ns: landed.resume_ns, target_seen_by_old_engine, outcome, unloads_before, released_off_frame }
+        && start_took < std::time::Duration::from_millis(UNLOAD_MS);
+    Landing { resume_ns: landed.resume_ns, target_seen_by_old_engine, outcome, unloads_before, released_off_frame, start_took }
 }
 
 /// The outgoing play's server identities (the rig's route: the Part under `rig-logical`, which is
@@ -371,9 +374,10 @@ fn land_through_the_flight(rig: &mut Rig) -> Landing {
     plx_play_feed::ffi_host::delay_unload_for_test(UNLOAD_MS);
     let started = std::time::Instant::now();
     let outcome = start_playback_tracked(&mut rig.ps, &mut rig.pa);
+    let start_took = started.elapsed();
     let released_off_frame = rig.pa.release_busy()
-        && started.elapsed() < std::time::Duration::from_millis(UNLOAD_MS);
-    Landing { resume_ns: resume_ns.expect("landed"), target_seen_by_old_engine, outcome, unloads_before, released_off_frame }
+        && start_took < std::time::Duration::from_millis(UNLOAD_MS);
+    Landing { resume_ns: resume_ns.expect("landed"), target_seen_by_old_engine, outcome, unloads_before, released_off_frame, start_took }
 }
 
 /// **Turning the relay Off where the Standard plan is a transcode**: the landed resume is a
@@ -734,6 +738,34 @@ fn a_second_flip_over_an_unstarted_landing_closes_that_landing() {
         assert!(closed.iter().filter(|s| *s == id).count() >= 1, "the unstarted landing's {id} is closed, got {closed:?}");
     }
     assert!(stopped_under(&rig, &first).is_empty(), "the landing that never played gets no `stopped`");
+}
+
+/// **The second flip's start never waits for the unstarted landing's closes** (review r8c, finding
+/// 2). Closing the landing that never started is two server round trips (its encoder's stop and its
+/// resource's close) that post no timeline, so nothing has to order them behind the stop worker,
+/// and the replacement start that follows in the same frame drains that worker. With a server that
+/// takes its time over a stop, the start still returns at once: the closes ran off the frame, on
+/// the abandoned-plan worker.
+#[test]
+fn a_second_flip_s_start_does_not_wait_for_the_unstarted_landing_s_closes() {
+    const SLOW_STOP: std::time::Duration = std::time::Duration::from_millis(700);
+    let (mut rig, _relay) = pictured(true, false, false);
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    let first = an_off_flip_onto_a_transcode_has_landed(&mut rig, &mut meta);
+    let first_encoder = crate::route::transcode_session(&rig.ps).to_string();
+    assert!(!first_encoder.is_empty(), "premise: the unstarted landing holds an encoder to stop");
+    rig.flight.request_the_part(&mut rig.ps);
+    rig.flight.slow_stops(SLOW_STOP);
+    assert!(crate::route::request_viewer_reconfigure(&mut rig.ps, &mut meta,
+        crate::route::ViewerReconfigure::Relay(true), Some(PLAYHEAD_NS), Some(false)), "the second flip re-plans");
+    let landing = land(&mut rig);
+    rig.flight.slow_stops(std::time::Duration::ZERO);
+    assert!(landing.start_took < SLOW_STOP / 2,
+        "the start waited for the unstarted landing's server closes: it took {:?} against a {SLOW_STOP:?} stop", landing.start_took);
+    the_new_player_replaced_the_old_one(&mut rig, &landing, false, "the second flip, slow stops");
+    rig.flight.wait_for("the unstarted landing's encoder stop", |flight| flight.stopped().contains(&first_encoder));
+    assert!(stopped_under(&rig, &first).is_empty() && stopped_under(&rig, &first_encoder).is_empty(),
+        "the landing that never played gets no `stopped`");
 }
 
 /// **The re-plan's start replaces the live Engine whatever the landing's origin became** (review
