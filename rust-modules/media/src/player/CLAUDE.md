@@ -62,7 +62,9 @@ budget instead of 1200 ms (`pump::seek_stuck_budget_ms`), declares the relay's o
 (`sink_max_raster`), and is never watched by Auto's Original supervisor. The player menu's Relay switch and
 preset re-plan it through the reload door (`route::request_viewer_reconfigure`), whose plan lands over the live
 Engine: `start_bufferfeed_tracked` replaces that Engine for the door's request only (`Origin::ViewerReconfigure`)
-with a reload-shaped teardown and the start queued behind its release, and `begin_resume`'s open target waits in
+with `Teardown::Replace` (the landed session kept, the outgoing play's `stopped` at its position and its PMS
+resources closed through `route::retire_replaced_play`, its object's `Unload` off the frame) and the start
+queued behind that release, and `begin_resume`'s open target waits in
 `PlayerAdapter::hold_next_open` until that teardown has reset the session.
 The one exception is a viewer who turned on Settings > Video & playback > Playback engine > Experimental
 (`UriEngine::On`, per profile, off by default): the route snapshots it into `ResolveEnv::uri_engine`,
