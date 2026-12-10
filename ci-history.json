@@ -1,4 +1,4 @@
-{"updated":"2026-12-10T07:41:39Z",
+{"updated":"2026-12-10T07:44:56Z",
 "ci":[
 {"id":34584043937,"at":"2026-09-11T09:24:33Z","sha":"26b6a5961","title":"fix(package): use LG-compatible maintainer email","pr":null,"conclusion":"failure","attempt":1,"jobs":{"cross-build (armv7) + artifact assertions":165},"failed":["host checks (NOT a device gate)"]},
 {"id":34595106178,"at":"2026-09-11T11:39:43Z","sha":"f0dc0e49d","title":"Fix CI sibling-screen dependency gate","jobs":{"cross-build (armv7) + artifact assertions":188,"host checks (NOT a device gate)":356},"pr":null,"conclusion":"success","attempt":1},
@@ -6624,7 +6624,8 @@
 {"id":47963818013,"at":"2026-12-08T01:35:21Z","sha":"90ccc6595","title":"Use pure black ink (theme::scrim_black) for Home and Detail hero vignette","pr":1709,"event":"pull_request","conclusion":"success","attempt":1,"jobs":{"macOS tests against bundled FFmpeg and ASS":182,"Linux simulator build + launch":379,"macOS simulator build + launch":281,"Windows launcher syntax":18}},
 {"id":47965680121,"at":"2026-12-08T01:48:44Z","sha":"e83919b6f","title":"Use pure black ink (theme::scrim_black) for Home and Detail hero vignette","pr":1709,"conclusion":"success","attempt":1,"jobs":{"Linux simulator build + launch":415,"macOS tests against bundled FFmpeg and ASS":242,"macOS simulator build + launch":168,"Windows launcher syntax":18}},
 {"id":47975010856,"at":"2026-12-08T02:57:51Z","sha":"a46eb7b3b","title":"Restore unrelated raise_incident line endings to match main","pr":1706,"event":"pull_request","conclusion":"success","attempt":1,"jobs":{"macOS tests against bundled FFmpeg and ASS":229,"Linux simulator build + launch":343,"Windows launcher syntax":21,"macOS simulator build + launch":332}},
-{"id":47992540026,"at":"2026-12-08T05:13:13Z","sha":"f3874cac3","title":"Merge origin/main into subtitle-style","pr":1650,"event":"pull_request","conclusion":"success","attempt":1,"jobs":{"macOS simulator build + launch":337,"Linux simulator build + launch":355,"Windows launcher syntax":18,"macOS tests against bundled FFmpeg and ASS":281}}
+{"id":47992540026,"at":"2026-12-08T05:13:13Z","sha":"f3874cac3","title":"Merge origin/main into subtitle-style","pr":1650,"event":"pull_request","conclusion":"success","attempt":1,"jobs":{"macOS simulator build + launch":337,"Linux simulator build + launch":355,"Windows launcher syntax":18,"macOS tests against bundled FFmpeg and ASS":281}},
+{"id":48496615668,"at":"2026-12-10T07:33:14Z","sha":"83f3ed27f","title":"integration: a stored preset the relay is not playing reloads when picked again","pr":null,"conclusion":"success","attempt":1,"jobs":{"macOS simulator build + launch":686,"Linux simulator build + launch":449,"Windows launcher syntax":24,"macOS tests against bundled FFmpeg and ASS":462}}
 ],
 "nightly":[
 {"id":35412511191,"at":"2026-09-19T01:23:39Z","sha":"6d0599e36","title":"ci: nightly runs as a dry run on the pull requests that change it","pr":140,"event":"pull_request","conclusion":"failure","attempt":1,"jobs":{"plan today's nightly":10},"failed":["ARM build + gates / build + verify"]},
