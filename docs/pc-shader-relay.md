@@ -193,5 +193,11 @@ route and leaves the relay. A play that has gained a transcode session is not re
 A relayed stream that fails after it was planned is not handled here: the relay's fallback
 (`rust-modules/media/src/route/relay_fallback.rs`, and "A relayed play is ruled on before the
 ladder" in `rust-modules/media/src/player/CLAUDE.md`) hands the play to the next player
-(`RecoveryEffect::NextPlayer`; a relayed source silent for `RELAY_STARVED_MS`, 8 s, counts as
-failed) with one notice per request.
+(`RecoveryEffect::NextPlayer`) with one notice per request.
+
+The first picture has 20 seconds from the first started pump tick, even if bytes keep arriving.
+An idle viewer pause suspends that wait. After a picture, the watch fires on 8 seconds of
+Buffering without new bytes or growth in the playable queue, or more than 20 seconds of
+Buffering in any rolling minute. A queue that grows every frame can keep filling indefinitely.
+The reader itself allows 8 seconds of silence and one reopen with another 8 seconds including
+connection and response headers. Only new video progress renews that reopen allowance.

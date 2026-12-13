@@ -13324,19 +13324,29 @@ fn request_after_release(ps: &mut PlaybackSession,
         crate::player::report::AttemptOrigin::Recovery, None, true, None, 0)
 }
 
-/// **A relayed play starved**: held Buffering after its first picture for longer than the relay's
-/// bound ([`super::relay_fallback::RELAY_STARVED_MS`]), on this frame (`now_ms`, the pump's tick).
-/// The Auto supervisor does not watch a relayed play (it is not an Auto Original), so the
-/// progressive hold would otherwise hold it for as long as the relay trickles; this bound, not an
-/// HLS exit, ends it, and the pump hands the play to the next player. Before the first picture the
-/// open's own bounds answer a relay that starves it, and both reach the same handoff: the Load
-/// budget (`LoadRefusal::TimedOut`: Load's return, then `loadCompleted`, 20 s each) and the reader's
-/// silence (`SourceBudget::RELAYED`). A relay that trickles bytes after `loadCompleted` without
-/// ever giving a picture is bounded by neither.
+/// One sample of the relayed play's watch. A re-plan owns the outcome of the play
+/// it replaces. A seek clears the frame count but not the session's first picture.
+/// The queued span is the playable audio/video overlap, not allocated queue bytes.
 pub fn relay_starved(ps: &mut PlaybackSession, now_ms: u32) -> bool {
-    let holding = is_relayed(ps) && ps.readout().raw().frames > 0
-        && crate::player::state(ps) == plx_playback_contract::readout::PlaybackState::Buffering;
-    ps.relay_request.starved(now_ms, holding)
+    use super::relay_fallback::RelayFrame;
+    use plx_playback_contract::readout::PlaybackState;
+    let sample = if !is_relayed(ps) || relayed_play_replaced(ps) {
+        RelayFrame::Inactive
+    } else {
+        let raw = ps.readout().raw();
+        let state = crate::player::state(ps);
+        if raw.frames == 0 && crate::player::seen_frame(ps) != Some(true) {
+            RelayFrame::Opening { paused: state == PlaybackState::Paused }
+        } else if state == PlaybackState::Buffering {
+            RelayFrame::Buffering {
+                received: raw.diag.net_rx,
+                queued_ms: crate::player::observed_playable_buffer_ms(ps).unwrap_or(0),
+            }
+        } else {
+            RelayFrame::Playing
+        }
+    };
+    ps.relay_request.starved(now_ms, sample)
 }
 
 /// **A relayed play a newer resolve is replacing**: the play on screen is relayed and a resolve the

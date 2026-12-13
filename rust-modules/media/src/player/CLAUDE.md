@@ -660,7 +660,7 @@ something.
   **A relayed play is ruled on before the ladder** (`OpenFacts::relayed`, `route::is_relayed`): its
   bytes are the PC shader relay's, so no rung that asks the server to convert the original applies.
   Any refusal of it, before or after its first picture (a Load refusal, a timeout, a stall, a source
-  failure, and a relayed play held Buffering past `route::relay_fallback::RELAY_STARVED_MS`), is
+  failure, or the relay watch firing), is
   `RecoveryEffect::NextPlayer`: nothing spent, state `Opening`, the codec-probe retry skipped. The pump
   releases the Engine (`stop_for_replacement`) and leaves the adapter's released-attempt notice, the
   slot a failed Experimental play uses (`PlayerAdapter::hand_off_released_relay`), and the app's drain
@@ -668,7 +668,11 @@ something.
   relay spent for the request (`BackendPolicy::relay_failed`; Experimental too under the "Standard"
   fallback), at the playhead (else the request's resume), with the viewer's pause, tracks and speed,
   and one notice a request (`route::take_relay_notice`, raised as the TV toast). Its reader gives a
-  silent source up sooner (`plx_play_feed::SourceBudget::RELAYED`: 8 s, one reopen).
+  silent source up sooner (`plx_play_feed::SourceBudget::RELAYED`: 8 s, one reopen with another
+  8 s including connection and headers). The watch runs from the first started pump tick, including
+  the wait for the constructor. It allows 20 s for a first picture excluding an idle viewer pause.
+  Then it allows 8 s of Buffering without bytes or a growing playable queue, or 20 s of Buffering
+  in any minute. A queue that grows every frame is exempt from both Buffering limits.
   **A relayed play being replaced is not failing** (`route::relayed_play_replaced`: relayed, and a
   play request pending, e.g. the player menu's Relay preset pick): the new request's
   `begin_attempt` gave it a fresh `OpenRecovery`, so a refusal or a starvation of the OLD source
