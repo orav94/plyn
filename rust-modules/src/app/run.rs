@@ -3970,6 +3970,7 @@ fn finish_landed_play(app: &mut App, resume_prepared: bool) {
         if let Some(transaction) = plx_media::route::pending_route_start() {
             let _ = plx_media::route::reject_route_start_preparation(transaction);
         }
+        plx_media::route::restore_unstarted_replacement(&mut app.player.session, app.runtime.metadata_mut());
     }
     // A live engine with the route anywhere but Player is unrecoverable BY THE USER —
     // every transport key and the EOS teardown are route-gated — so repair the
