@@ -50,6 +50,9 @@ relay's notice says why. The remembered choice outranks the library selection in
 show marked "never" is not relayed from a selected library, and a show marked "relay" is relayed
 from a library that is not selected. Every other qualification rule still applies.
 
+A subtitle drawn by the app keeps the switch through a reload. The preset row remains available
+whenever the replacement is relayed.
+
 ### The forced preset
 
 The preset is one stored value per profile (`relay_preset`), written from two places: the Settings
@@ -133,6 +136,10 @@ included, whatever the fallback setting says.
 - the viewer's Quality and the link allow the original (`quality_allows_original`,
   `link_allows_original`, as for the Experimental offer);
 - no subtitle the server would have to burn in.
+
+A re-plan checks the carried subtitle against the same embedded track pick Feed uses for direct
+play. For an external subtitle, the direct landing must be able to restore that exact track from
+the resolved item's selection, which includes the viewer's override. A missing or mismatched track leaves the relay unoffered.
 
 ### The open
 
