@@ -682,6 +682,7 @@ fn demux_video_aus(file: Virtual, want: usize) -> (usize, Vec<(Option<u64>, u16)
     FEED_SHARED.demux_failed.store(false, Ordering::Relaxed);
     FEED_SHARED.demux_io_failed.store(false, Ordering::Relaxed);
     FEED_AUDIO.store(true, Ordering::Relaxed);
+    // Keep the teardown case parked in a push before the worker can reach EOF.
     let small_lane = file.unsized_body && want == 1;
     let server = StrictServer::start(file);
     let (video_cap, audio_cap) = crate::player::engine::aq_caps();
@@ -741,7 +742,7 @@ fn demux_video_aus(file: Virtual, want: usize) -> (usize, Vec<(Option<u64>, u16)
         thread.is_finished(),
         "the demuxer did not stop within 10 s of its lanes aborting"
     );
-    let _ = thread.join();
+    thread.join().expect("demux worker");
     let served = server.served();
     plx_net::stream::http_close(&mut *hs);
     plx_play_feed::aq::aq_destroy(&mut *video);

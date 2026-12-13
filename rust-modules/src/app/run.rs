@@ -2598,16 +2598,22 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         }
         // Up Next countdown elapsed → start the queued episode on its own. Beside the EOS
         // handoff so the whole auto-advance chain reads in one place.
-        if playback_may_run(app)
-            && matches!(fr.ctrl, plx_appkit::player_hud::ControlSlot::UpNext(_))
-            && super::bridge::player(&app.pages).is_some_and(|p| p.up_next.expired(fr.now))
-        {
-            if !play_up_next(&mut app.player.session,
-                &mut app.adapters.player,
-                HUD_LINGER_MS,
-                &mut app.pages,
-                &mut app.runtime.bridge(&mut app.bridge),
-            ) {
+        if let plx_appkit::player_hud::ControlSlot::UpNext(marker) = fr.ctrl {
+            // The screen ticks after this poll. A pause or failure this frame
+            // must win even if the old deadline has just elapsed.
+            if playback_may_run(app)
+                && !app.player.session.readout().ended_early()
+                && plx_media::player::state(&app.player.session) != plx_media::player::PlaybackState::Error
+                && !viewer_paused_for(&app.player.session, &app.adapters.player)
+                && super::bridge::player(&app.pages).is_some_and(|p| p.up_next.expired(fr.now))
+                && !play_up_next(&mut app.player.session,
+                    &mut app.adapters.player,
+                    super::playback::NextReason::Countdown(marker),
+                    HUD_LINGER_MS,
+                    &mut app.pages,
+                    &mut app.runtime.bridge(&mut app.bridge),
+                )
+            {
                 super::bridge::send_player_message(&mut app.pages,
                     plx_screens::registry::AppMsg::PlayerCancelNext { decline: false });
             }
@@ -8004,7 +8010,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert!(ps.ingest_attempt_facts(attempt, Backend::Feed, facts));
     }
 
-    /// Deliver the Feed's end of stream to `ps`, as the pump does (`ReadoutEvent::StreamEnded`).
+    /// Inject a confirmed end directly. The production pump instead calls `PlaybackSession::present`.
     /// `player::ended` reads the readout only when the session's attempt view is a Feed attempt, so
     /// the fixture's attempt is installed first when no engine claimed one (the update changes no
     /// fact): without it the end would be read from the attempt's facts and never seen.
@@ -9409,7 +9415,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
                     end_ms: 60_000,
                     final_seg: true,
                 });
-            player.up_next.tick(slot, 20);
+            player.up_next.tick(slot, 20, true);
             let mut fr = Frame::begin(&self.app.player.session, self.app.runtime.metadata_view());
             // This rig tests foreground and stop ownership without a decoder/marker fetch.
             // Inject the same resolved slot into the frame as into the countdown's Tick.
@@ -13406,6 +13412,8 @@ pub(in crate::app) mod lifecycle_regression_tests {
                 facts.duration_ns = Some(60_000_000_000);
                 facts.status = Some(plx_media::player::PlaybackState::Playing);
             });
+            // The short step rig omits the real loop's pre-Tick HUD publication.
+            publish_player_model(app);
             step(app, t, vec![]);
         };
         let mut t = 16;
@@ -13585,6 +13593,24 @@ pub(in crate::app) mod lifecycle_regression_tests {
         let pending = plx_media::route::play_pending();
         assert_eq!((stop, scrobble, pending), (None, None, false));
         assert!(super::super::bridge::player(&rig.app.pages).is_some());
+    }
+
+    #[test]
+    fn a_countdown_sampled_before_a_seek_back_does_not_mark_the_episode_watched() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::new().expect("fixture worker");
+        let _mode = NextEpisodeGuard::set(plx_media::route::NextEpisodeMode::Countdown);
+        playing_live_at(&mut rig, 30_000);
+        let mut fr = rig.expire_countdown_on_mounted_player();
+        // The sampled credits are no longer at the current position.
+        fr.ctrl = plx_appkit::player_hud::ControlSlot::UpNext(plx_data::metadata::Marker {
+            kind: plx_data::metadata::MarkerKind::Credits,
+            start_ms: 50_000, end_ms: 60_000, final_seg: true,
+        });
+        unsafe { playback_tick(&mut rig.app, &mut fr); }
+        assert!(plx_media::route::play_pending());
+        let (stop, scrobble) = e1_stop_requests(&rig);
+        assert!(stop.is_some() && scrobble.is_none());
     }
 
     /// **Up Next from the credits marks the episode it leaves watched.** Credits start before the

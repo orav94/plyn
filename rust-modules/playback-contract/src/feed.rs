@@ -358,6 +358,26 @@ pub struct PresentationTick {
     pub eos_pushed: bool,
 }
 
+/// Allow a short difference between the final picture and the longest track.
+const EOS_SLACK_NS: i64 = 60_000_000_000;
+
+/// Both timestamps must use the same timeline. A missing duration cannot
+/// establish truncation. Allow a minute or five percent, whichever is longer.
+pub fn ended_early(position_ns: i64, duration_ns: i64) -> bool {
+    duration_ns > 0 && duration_ns.saturating_sub(position_ns.max(0)) > EOS_SLACK_NS.max(duration_ns / 20)
+}
+
+#[test]
+fn early_end_allows_the_larger_margin_including_its_boundary() {
+    const S: i64 = 1_000_000_000;
+    assert!(!ended_early(0, 0));
+    assert!(!ended_early(0, -1));
+    assert!(!ended_early(60 * S, 120 * S));
+    assert!(ended_early(60 * S - 1, 120 * S));
+    assert!(!ended_early(1254 * S, 1320 * S));
+    assert!(ended_early(1254 * S - 1, 1320 * S));
+}
+
 /// One accepted Load verdict, addressed to the attempt that issued it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AcceptedLoadOutcome {

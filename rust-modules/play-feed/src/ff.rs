@@ -7992,10 +7992,28 @@ pub fn demux(
                         session.media().publish(DemuxEffect::FirstAudioPts(i64::MIN));
                     }
                     let r = av_read_frame(fmt, pkt);
+                    if r < 0 && crate::aq::aq_is_aborted(aq_p) {
+                        break;
+                    }
                     if frame_read_failed(&mut state, r) {
-                        // Genuine end of stream, teardown, or an unrecovered I/O error published by
-                        // `frame_read_failed`. NOT an app seek — that is serviced at the top of this
-                        // loop and never surfaces as a read error.
+                        // A corrupt Matroska cluster can yield EOF even with a complete
+                        // HTTP body. Check the container clock for either kind of body.
+                        // An unsized transcode may have only the session's duration.
+                        let (last, duration) = if dur > 0 {
+                            (headroom.video_last_ns, dur.saturating_mul(1000))
+                        } else {
+                            // Session time includes the offset of a restarted transcode.
+                            let base = session.clock().display_base_ns().max(0);
+                            (headroom.video_last_ns.saturating_add(base), session.clock().duration_ns())
+                        };
+                        let short = (dur > 0 || state.size < 0) && headroom.video_first_ns.is_some()
+                            && plx_playback_contract::feed::ended_early(last, duration);
+                        if !state.io_failed && (r != AVERROR_EOF || short) {
+                            session.media().record(&format!(
+                                "ff: demux read failed r={r} last_video_ns={last} duration_ns={duration}"
+                            ));
+                            session.media().publish(DemuxEffect::IoFailed);
+                        }
                         if let Some((au_pts, au)) = pcm_batch.as_mut().and_then(|b| b.take()) {
                             crate::aq::aq_push_gated(
                                 aqa_p, au.as_ptr(), au.len() as c_int, au_pts, 1, 2, audio_push_gate(aq_p, headroom.video_reach_ns()),
@@ -8389,7 +8407,7 @@ pub fn demux(
         // reached `Stage::Streaming`, so a panic during open/find_stream_info would otherwise leave
         // the pump waiting on a stage it can never reach. This is the same flag the `http_open`
         // failure above raises, and `pump` turns it into `PlaybackState::Error` (gated on
-        // `frames == 0`, so a panic MID-playback is left to the EOF/EOS path below instead).
+        // `frames == 0`, so a premature mid-play EOS reaches the source failure read-out).
         session.media().publish(DemuxEffect::FailFault(DemuxFault::DemuxPanicked));
     }
     // A demux that ends having produced NOTHING is a failure, whatever route it took out.

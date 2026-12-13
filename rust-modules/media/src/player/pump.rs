@@ -1465,13 +1465,22 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // A worker may publish a more specific terminal code immediately before this generic Release
     // flag. Acquire is the matching hand-off; the failure derivation can then report the transaction cause
     // instead of racing it into the generic producer bucket.
-    if ps.readout().raw().flags.demux_io_failed {
+    let early = ps.readout().early_end_pending();
+    if early || ps.readout().raw().flags.demux_io_failed {
+        if early {
+            use plx_playback_contract::feed::{FailureFlag, FeedCommand};
+            ps.step_readout(super::readout::ReadoutEvent::Taken { edge: super::readout::Edge::EarlyEnd });
+            // The same failure must reach the attempt's final sample, so the
+            // viewer gets PlaybackInterrupted even without an AVIO error.
+            pa.feed_command(FeedCommand::NoteFailure(FailureFlag::DemuxIoFailed));
+        }
         if crate::route::preview_request(ps) {
             finish_preview_open_failure(ps, pa);
             return;
         }
         let loading = ps.readout().raw().load.loading();
-        let run = recover_failed_open(ps, loading, source_refusal(ps), None, "");
+        let refusal = if early { super::recovery::LoadRefusal::SourceFailed } else { source_refusal(ps) };
+        let run = recover_failed_open(ps, loading, refusal, None, "");
         finish_open_recovery(ps, pa, run);
         return;
     }
@@ -1922,7 +1931,8 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // ---------- the derived UI state and the end of stream ----------
     // The end of stream: the producer hit file EOF (`eos_pushed`: all AUs to the end were fed) and
     // the pipeline has now played out to within EOS_TAIL of the duration, or reported its own
-    // end-of-stream (`Shared::pipeline_eos`). The readout latches it so app.rs tears the player
+    // end-of-stream (`Shared::pipeline_eos`) within the track-skew allowance. A premature
+    // drain goes to source recovery on the next pump. A normal end tears the player
     // down at the credits instead of freezing on the last frame. Paused at the end stays paused
     // (playpos won't climb) — correct; it fires when resumed. Any seek clears it
     // (`request_seek`), so seeking back from the end doesn't re-trigger.
@@ -2116,7 +2126,7 @@ mod tests {
         CLOCK_WATCH_SINCE_MS, NATIVE_CLOCK_STOPPED_MS,
     };
 
-    /// **The pipeline's own end-of-stream ends the film even short of the duration.** C1,
+    /// **The pipeline's own end-of-stream allows a modest gap to the duration.** C1,
     /// 2026-10-20: audio ran 3 s past the last video frame, the clock stopped at 5894 s of
     /// 5897 s after the EOS, and the player sat on the last frame for good because the playhead
     /// never came within a second of the duration.
@@ -2126,6 +2136,7 @@ mod tests {
         assert!(!stream_ended(5894 * S, 5897 * S, false), "short of the duration, nothing said");
         assert!(stream_ended(5894 * S, 5897 * S, true), "the pipeline said it reached the end");
         assert!(stream_ended(5896_500_000_000, 5897 * S, false), "within the tail, as before");
+        assert!(!stream_ended(540 * S, 1320 * S, true), "too early to be track skew");
         assert!(!stream_ended(5894 * S, 0, false), "no duration, no arithmetic");
     }
     use std::sync::atomic::Ordering::{Relaxed, Release};
@@ -7097,6 +7108,7 @@ mod end_of_film_tests {
             || crate::player::state(&r.ps) == crate::player::PlaybackState::Error));
         assert_ne!(crate::player::ended(&rig.ps), Some(true));
         assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
+        assert_eq!(crate::player::error_for_test(&rig.ps).kind, crate::player::FailureKind::PlaybackInterrupted);
     }
 
     #[test]

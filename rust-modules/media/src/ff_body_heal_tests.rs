@@ -353,7 +353,7 @@ fn a_relayed_source_that_refuses_the_reopen_fails_at_once() {
 
 /// A progressive transcode (`start.mkv`) is read through this same AVIO with no length. It cannot
 /// be reopened at a byte (the PMS restarts the session and answers 200 from the head), so a cut is
-/// not healed: it ends the way it did before bodies were healed at all, for the player to answer.
+/// not healed. AVIO reports EOF and the demuxer checks the final picture against the duration.
 #[test]
 fn an_unsized_body_that_is_cut_is_not_reopened() {
     let _serial = plx_base::testlock::serial();
