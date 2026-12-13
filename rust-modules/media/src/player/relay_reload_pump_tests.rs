@@ -841,3 +841,19 @@ fn relay_carried_switch_on() { reload_with_tracks(false, true); }
 
 #[test]
 fn relay_carried_preset() { reload_with_tracks(true, true); }
+
+#[test]
+fn reload_door_quality_change_before_landing_still_defers_the_replacement() {
+    use crate::route::{self, Quality, ViewerReconfigure};
+    let (mut rig, _relay) = pictured(true, false, false);
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    assert!(route::request_viewer_reconfigure(&mut rig.ps, &mut meta,
+        ViewerReconfigure::Relay(false), Some(PLAYHEAD_NS), Some(false)));
+    let before = route::quality();
+    let change = if before == Quality::Original { Quality::Auto } else { Quality::Original };
+    assert!(route::set_quality(&mut rig.ps, change));
+    let landing = land(&mut rig);
+    route::restore_quality(before);
+    assert_eq!(landing.outcome, BufferfeedStartOutcome::Deferred);
+    app_frames_until(&mut rig, "the replacement", |rig| !rig.pa.release_busy());
+}
