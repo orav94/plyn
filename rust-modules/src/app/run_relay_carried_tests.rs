@@ -34,18 +34,22 @@ fn relay_carried_on_lands_in_the_app_loop() {
     rig.app.player.session.install_relay_port(route::RelayPort::new(recorder.clone()));
     rig.play_show_episode_one();
     rig.accept_start();
+    let mut t = 0;
+    poll_until("first Load did not settle", || {
+        step(&mut rig.app, &mut t, Vec::new());
+        route::pending_route_start().is_none()
+    });
     rig.pick_subtitle(1015);
     let ps = &mut rig.app.player.session;
     assert_eq!(route::cur_sub_sid(ps), 1015);
     assert_eq!(route::relay_toggle(ps), Some(false));
     assert!(route::request_viewer_reconfigure(ps, rig.app.runtime.metadata_mut(),
         route::ViewerReconfigure::Relay(true), Some(17_000_000_000), Some(false)));
-    let mut t = 0;
     poll_until("Relay On did not land", || {
         step(&mut rig.app, &mut t, Vec::new());
         !route::play_pending()
     });
-    assert_eq!(route::relay_toggle(&rig.app.player.session), Some(true));
-    assert_eq!(*recorder.0.lock().unwrap(), [17_000]);
+    assert_eq!((route::relay_toggle(&rig.app.player.session), recorder.0.lock().unwrap().clone()),
+        (Some(true), vec![17_000]));
     assert_eq!(route::cur_sub_sid(&rig.app.player.session), 1015);
 }
