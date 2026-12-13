@@ -659,3 +659,17 @@ fn queued_video_does_not_touch_an_ordinary_sources_budget() {
     relayed.video_queued(40_000_000);
     assert!(relayed.take(-1), "video was queued since the charge");
 }
+
+#[test]
+fn unsized_reopen_refuses_a_restart_at_byte_zero() {
+    let _serial = plx_base::testlock::serial();
+    let srv = ShortBody::start_with(UNSIZED_HEAD, false, Reopen::Full200);
+    plx_base::eventlog::with_private_log(|| {
+        with_sized_source(srv.port, -1, |op| {
+            assert_eq!(read_to_end(op), (b"ABCD".to_vec(), AVERROR_EOF));
+            assert_eq!(seek_cb(op, 2, SEEK_SET), -1);
+            let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+            assert!(log.contains("seek_cb reopen refused: status=200"), "{log}");
+        });
+    });
+}
