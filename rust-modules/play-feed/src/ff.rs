@@ -8002,17 +8002,19 @@ pub fn demux(
                         // declares the full film duration. Both duration sources
                         // use content time, as does the playhead in the readout.
                         let base = session.clock().display_base_ns().max(0);
-                        let last = headroom.video_last_ns.saturating_add(base);
+                        // Audio can legitimately continue after the last picture.
+                        let tail = session.clock().video_tail_ns().max(session.clock().audio_tail_ns());
+                        let last = tail.saturating_add(base);
                         let duration = if dur > 0 {
                             dur.saturating_mul(1000)
                         } else {
                             session.clock().duration_ns()
                         };
-                        let short = (dur > 0 || state.size < 0) && headroom.video_first_ns.is_some()
+                        let short = (dur > 0 || state.size < 0) && tail >= 0
                             && plx_playback_contract::feed::ended_early(last, duration);
                         if !state.io_failed && (r != AVERROR_EOF || short) {
                             session.media().record(&format!(
-                                "ff: demux read failed r={r} last_video_ns={last} duration_ns={duration}"
+                                "ff: demux read failed r={r} last_media_ns={last} duration_ns={duration}"
                             ));
                             session.media().publish(DemuxEffect::IoFailed);
                         }

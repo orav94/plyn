@@ -684,6 +684,8 @@ fn assert_chapters_lead_the_video(path: &Path) {
 /// delivered within the deadline and everything the server answered.
 fn demux_video_aus(file: Virtual, want: usize) -> (usize, Vec<(Option<u64>, u16)>, String) {
     FEED_SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
+    FEED_SHARED.hls_video_tail_ns.store(-1, Ordering::Relaxed);
+    FEED_SHARED.hls_audio_tail_ns.store(-1, Ordering::Relaxed);
     FEED_SHARED.desired_audio_idx.store(-1, Ordering::Relaxed);
     FEED_SHARED.side_subs_owner.store(false, Ordering::Relaxed);
     FEED_SHARED.demux_failed.store(false, Ordering::Relaxed);

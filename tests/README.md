@@ -1394,6 +1394,12 @@ grades the whole-path symptom (`min_pos_climb_s`) and the second stall on its ow
 
 ### Playing to the END, and then again (LG #46)
 
+The finish checks below assume a complete stream. A pipeline end after a picture counts only
+when the source reaches the known duration within a minute or five percent, whichever is longer.
+The player uses the later of the last video and audio timestamps on the film clock. A larger
+shortfall reports a playback interruption without an `EOS reached` line. The four-second picture
+gap in `pipe_finish_audio_tail` is within the allowance, and its audio reaches the end.
+
 `pipe_finish_eos`, `pipe_replay_after_eos` and `pipe_finish_audio_tail` are **the only cases in
 either tier that are supposed to run out**. Every other clip in both packs is sized so it *cannot*
 hit EOF inside a case's window (`make_fixtures.py` trap 9's second half), because a finish tears the
