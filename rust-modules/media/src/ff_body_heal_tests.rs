@@ -55,6 +55,8 @@ enum Reopen {
     SlowSilent,
     /// Only another byte of the header, then close again.
     Fragment,
+    /// Two more bytes, then close again: one read of a byte can succeed between two cuts.
+    Pair,
 }
 
 const SHORT_HEAD: &[u8] =
@@ -134,7 +136,7 @@ impl ShortBody {
                     Reopen::Stuck | Reopen::Refused => &[][..],
                     Reopen::Silent | Reopen::SlowSilent => &BODY[from.min(BODY.len())..],
                     Reopen::Full200 | Reopen::WrongStart => BODY,
-                    Reopen::Honest | Reopen::LateHead | Reopen::Fragment => &BODY[from.min(BODY.len())..],
+                    Reopen::Honest | Reopen::LateHead | Reopen::Fragment | Reopen::Pair => &BODY[from.min(BODY.len())..],
                 };
                 let (status, range_from) = match reopen {
                     Reopen::Full200 => ("200 OK", None),
@@ -158,6 +160,8 @@ impl ShortBody {
                 }
                 if reopen == Reopen::Fragment {
                     reply.extend_from_slice(&rest[..1]);
+                } else if reopen == Reopen::Pair {
+                    reply.extend_from_slice(&rest[..rest.len().min(2)]);
                 } else {
                     reply.extend_from_slice(rest);
                 }
@@ -574,5 +578,36 @@ fn a_new_video_packet_renews_the_relays_one_reopen() {
     });
     tail.store(saved, Ordering::Release);
     assert_eq!(got, (4, 1, 1, AVERROR_IO));
+    assert_eq!(srv.heads().len(), 3);
+}
+
+/// **Video that played renews the relay's one reopen, wherever the tail stands at the next cut.**
+/// Every seek clears the published video tail to -1 (`ff.rs`, the seek's flush), so the tail a cut
+/// meets after a seek is the one the cut before any picture met. The first cut here is charged
+/// with no video queued; a video AU is then queued and a read succeeds; a seek clears the tail; and
+/// the next cut is a new one, not the spent budget of the first.
+#[test]
+fn video_that_played_renews_the_relays_reopen_across_a_seek() {
+    use plx_play_feed::shared::FEED_SHARED;
+    let _serial = plx_base::testlock::serial();
+    let srv = ShortBody::start_with(SHORT_HEAD, false, Reopen::Pair);
+    let transport = DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE)
+        .for_source(true);
+    let tail = &FEED_SHARED.hls_video_tail_ns;
+    let saved = tail.swap(-1, Ordering::Release);
+    let mut buf = [0u8; 16];
+    let got = with_budgeted_source(srv.port, BODY.len() as i64, transport.body_patience().1, |op| {
+        let mut read = |n| read_cb(op, buf.as_mut_ptr(), n);
+        let head = read(16);
+        // The cut after the head: the one reopen, charged before any video.
+        let reopened = read(1);
+        tail.store(40_000_000, Ordering::Release);
+        // The reopened connection's second byte: a read that succeeds with video queued.
+        let played = read(1);
+        tail.store(-1, Ordering::Release);
+        (head, reopened, played, read(1))
+    });
+    tail.store(saved, Ordering::Release);
+    assert_eq!(got, (4, 1, 1, 1), "the cut after the seek is reopened");
     assert_eq!(srv.heads().len(), 3);
 }
