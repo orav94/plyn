@@ -185,8 +185,9 @@ pub struct PlaybackSession {
     /// Viewer speed intent for this item. Feed owns the physical PCM/timebase actuator; a URI
     /// qualification cannot silently reinterpret a non-1× request as native 1× playback.
     requested_rate_permille: i32,
-    /// Local measurement origin of the next physical open, chosen at the request boundary.
-    attempt_origin: crate::player::attempt_metrics::Origin,
+    /// Keep the request origin through a re-resolve. Convert it to the physical
+    /// open's measurement vocabulary only at the observation boundary.
+    attempt_origin: crate::player::report::AttemptOrigin,
     /// Canonical accepted request revision. Automatic retries retain this through a new resolve.
     metric_request: Option<crate::player::backend::LogicalRequestId>,
     /// Pure addressed facts awaiting the app runner's single monotonic clock and backend owner.
@@ -1702,7 +1703,7 @@ impl PlaybackSession {
 
     pub fn requested_rate_permille(&self) -> i32 { self.requested_rate_permille }
 
-    pub fn attempt_origin(&self) -> crate::player::attempt_metrics::Origin { self.attempt_origin }
+    pub fn attempt_origin(&self) -> crate::player::attempt_metrics::Origin { local_attempt_origin(self.attempt_origin) }
 
     pub fn metric_request(&self) -> Option<crate::player::backend::LogicalRequestId> {
         self.metric_request
@@ -2153,7 +2154,7 @@ impl PlaybackSession {
         planned_feed_purpose: CandidatePurpose::NewCandidate,
         admitted_feed_offer: None,
         requested_rate_permille: plx_playback_contract::RATE_NORMAL,
-        attempt_origin: crate::player::attempt_metrics::Origin::Fresh,
+        attempt_origin: crate::player::report::AttemptOrigin::Fresh,
         metric_request: None,
         pending_metric_lifecycle: Vec::new(),
         pick_spend_on_start: None,
@@ -9916,13 +9917,16 @@ impl Replacement {
 /// Fields a re-plan has to change before it can even capture its resolve.
 /// The queue, playing store and current track selection stay in place.
 struct BeforeEdit {
+    // The latest intent survives a contract edit even when there was no
+    // profile to remember the Relay flip, or the new tracks are not live yet.
+    intent: (ViewerReconfigure, bool),
     policy: Option<super::backend_policy::BackendPolicy>,
     planned: Option<super::backend_policy::OfferId>,
     purpose: CandidatePurpose,
     admitted: Option<super::backend_policy::OfferId>,
     recovery: Option<crate::player::recovery::OpenRecovery>,
     relay: super::relay_fallback::RelayRequestState,
-    origin: crate::player::attempt_metrics::Origin,
+    origin: crate::player::report::AttemptOrigin,
     metric: Option<crate::player::backend::LogicalRequestId>,
     resume_ns: i64,
     rate: i32,
@@ -9932,8 +9936,9 @@ struct BeforeEdit {
 }
 
 impl BeforeEdit {
-    fn capture(ps: &mut PlaybackSession) -> Self {
+    fn capture(ps: &mut PlaybackSession, intent: (ViewerReconfigure, bool)) -> Self {
         Self {
+            intent,
             policy: ps.backend_policy.take(),
             planned: ps.planned_feed_offer,
             purpose: ps.planned_feed_purpose,
@@ -12915,15 +12920,18 @@ fn request_play_with_queue(
         return false;
     };
     let reconfiguring = viewer_reconfigure.is_some();
-    if reconfiguring {
-        if ps.replaced_play.resolving.is_none() {
-            ps.replaced_play.resolving = Some(Box::new(BeforeEdit::capture(ps)));
+    if let Some(intent) = &viewer_reconfigure {
+        if let Some(edit) = ps.replaced_play.resolving.as_mut() {
+            edit.intent = intent.clone();
+        } else {
+            ps.replaced_play.resolving = Some(Box::new(BeforeEdit::capture(ps, intent.clone())));
         }
     } else {
         // A different request superseded the edit. It owns its ordinary reset.
         ps.replaced_play.resolving = None;
     }
-    let continuing = same_episode_feed_retry
+    let repeated_edit = reconfiguring && trace_generation.is_some();
+    let continuing = repeated_edit || same_episode_feed_retry
         || (retry.is_some() && matches!(origin,
             crate::player::report::AttemptOrigin::AutoHandoff
             | crate::player::report::AttemptOrigin::Recovery
@@ -12945,7 +12953,9 @@ fn request_play_with_queue(
         Some((ViewerReconfigure::Relay(on), _)) => ps.relay_toggle.as_ref().map(|toggle| (toggle.rating_key.clone(), *on)),
         _ => None,
     };
-    if let Some((change, paused)) = viewer_reconfigure {
+    // Re-snapshot the flip on a contract retry, without repeating the press's
+    // preference write or overwriting the pause goal a second time.
+    if let Some((change, paused)) = viewer_reconfigure.filter(|_| !repeated_edit) {
         ps.set_reconfigure_pause_goal(paused);
         match change {
             ViewerReconfigure::Speed(rate) => ps.requested_rate_permille = rate,
@@ -12993,7 +13003,7 @@ fn request_play_with_queue(
         // below, every seek and track pick during the film, and the transcode profile all plan from
         // this one value ([`PlaybackSession::attempt_caps`]); route reads no process-wide answer to plan.
         if !same_episode_feed_retry { s.begin_attempt(caps); }
-        s.attempt_origin = local_attempt_origin(origin);
+        s.attempt_origin = origin;
         s.request = Some(request.clone());
         // A retry resumes where its context says; a new play where the viewer asked
         // ([`request_fresh`]); a preview from the beginning.
@@ -13776,24 +13786,22 @@ pub fn pump_play(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata
             take_resume_for(&mut resume, gen)
         };
         let request = ps.request.clone();
-        let retry = current_retry_context(ps, resume_ns);
+        let intent = ps.replaced_play.resolving.as_ref().map(|edit| edit.intent.clone());
+        let mut retry = current_retry_context(ps, resume_ns);
+        if intent.is_some() {
+            retry.selection = ps.carried_selection;
+            retry.candidate_purpose = candidate_purpose;
+        }
         retire_abandoned_plan(plan);
         if let Some(request) = request {
             crate::player::log(
                 "playback resolve: desired contract changed in flight; discarding and resolving the latest contract",
             );
             let caps = ps.attempt_caps();
-            let _ = request_play_inner(
-                ps,
-                meta,
-                caps,
-                request,
-                Some(retry),
-                Some(trace_generation),
-                false,
-                // Unused: the attempt is already minted and this resolve continues it.
-                crate::player::report::AttemptOrigin::Fresh,
-            );
+            // No plan was installed, so this resolve still owns the same
+            // request. In particular a re-plan must still replace the live Engine.
+            let _ = request_play_with_queue(ps, meta, caps, request, Some(retry),
+                Some(trace_generation), false, ps.attempt_origin, None, false, intent, 0);
         } else {
             cancel_playback_request(ps, has_url(ps));
         }
@@ -14132,13 +14140,13 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
         // the one running); the identities of the landing before this one, which never started, close.
         let replacing_backend = s.attempt_view.backend();
         // A Feed play is its installed URL; a URI play's locator went to its driver (`url` stays empty), so its attempt is the play.
-        let replacing = attempt_origin == crate::player::attempt_metrics::Origin::ViewerReconfigure
+        let replacing = attempt_origin == crate::player::report::AttemptOrigin::ViewerReconfigure
             && match replacing_backend {
                 Some(crate::player::attempt_view::Backend::Feed) => !s.url.is_empty(),
                 Some(crate::player::attempt_view::Backend::Uri) => true,
                 None => false,
             };
-        let viewer_re_plan = attempt_origin == crate::player::attempt_metrics::Origin::ViewerReconfigure;
+        let viewer_re_plan = attempt_origin == crate::player::report::AttemptOrigin::ViewerReconfigure;
         // A held play identifies an unstarted replacement even after another landing.
         // Only the physical start or teardown retires the outgoing Engine.
         let mut replaced_play = std::mem::replace(&mut s.replaced_play, Replacement::EMPTY);
