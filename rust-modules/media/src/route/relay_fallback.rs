@@ -58,6 +58,8 @@ pub(crate) struct RelayRequestState {
     /// Only the relayed Engine of this request has a watch. Ordinary plays pay no
     /// allocation and a replacement never inherits its predecessor's wait.
     watch: Option<Box<RelayWatch>>,
+    /// The physical attempt the watch is measuring ([`Self::watch_attempt`]).
+    watched: Option<super::RouteStartAttempt>,
 }
 
 /// A relayed picture may be held Buffering without a byte or a longer playable
@@ -151,7 +153,7 @@ impl RelayWatch {
 
 impl RelayRequestState {
     /// A request that has not met the relay (the session's idle value).
-    pub(crate) const NONE: Self = Self { fallback: None, owed: None, noticed: false, watch: None };
+    pub(crate) const NONE: Self = Self { fallback: None, owed: None, noticed: false, watch: None, watched: None };
 
     /// A resolve of this request captured the relay's settings (`None`: the relay is off).
     pub(crate) fn capture(&mut self, fallback: Option<RelayFallback>) {
@@ -168,6 +170,18 @@ impl RelayRequestState {
         if !self.noticed {
             self.noticed = true;
             self.owed = Some(notice);
+        }
+    }
+
+    /// **The watch is one Engine's.** Its bounds are measured from frame to frame, so the time
+    /// between two physical attempts is nobody's: a reload opens a new Engine with its own
+    /// first-picture wait, and an app switch stops the pump for as long as the viewer is away
+    /// (the Engine is released on the way out and a new attempt starts on the way back). A
+    /// different attempt starts the watch over, with the holds of the one before it.
+    pub(super) fn watch_attempt(&mut self, attempt: Option<super::RouteStartAttempt>) {
+        if self.watched != attempt {
+            self.watched = attempt;
+            self.watch = None;
         }
     }
 
@@ -303,6 +317,35 @@ mod tests {
         assert!(!frame(60_000, buffering(0, 0)));
         assert!(!frame(66_000, buffering(1, 0)));
         assert!(frame(66_001, buffering(1, 0)));
+    }
+
+    /// An app switch five seconds into a relayed opening: nothing is pumped while the viewer is
+    /// away, and the Engine that opens on the way back is a new attempt with its own wait. The
+    /// same for a reload during a hold: the new Engine's opening is not that hold's silence.
+    #[test]
+    fn a_new_physical_attempt_starts_the_watch_over() {
+        let attempt = |attempt| Some(crate::route::RouteStartAttempt { serial: 1, attempt });
+        let opening = || RelayFrame::Opening { paused: false };
+        let mut s = RelayRequestState::default();
+        s.watch_attempt(attempt(1));
+        assert!(!s.starved(0, opening()));
+        assert!(!s.starved(5_000, opening()));
+        s.watch_attempt(attempt(1));
+        assert!(!s.starved(6_000, opening()), "the same attempt goes on");
+        s.watch_attempt(attempt(2));
+        assert!(!s.starved(66_000, opening()), "the minute away is not the new Engine's wait");
+        assert!(!s.starved(85_999, opening()));
+        assert!(s.starved(86_000, opening()), "its own twenty seconds");
+
+        s.watch_attempt(attempt(3));
+        assert!(!s.starved(100_000, buffering(0, 0)));
+        assert!(!s.starved(105_000, buffering(0, 0)));
+        s.watch_attempt(attempt(4));
+        assert!(!s.starved(106_000, opening()));
+        assert!(!s.starved(115_000, RelayFrame::Playing));
+        assert!(!s.starved(115_016, buffering(0, 0)), "a new hold, not fifteen seconds of the old one");
+        assert!(!s.starved(123_015, buffering(0, 0)));
+        assert!(s.starved(123_016, buffering(0, 0)));
     }
 
     #[test]

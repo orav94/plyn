@@ -13324,12 +13324,26 @@ fn request_after_release(ps: &mut PlaybackSession,
         crate::player::report::AttemptOrigin::Recovery, None, true, None, 0)
 }
 
-/// One sample of the relayed play's watch. A re-plan owns the outcome of the play
-/// it replaces. A seek clears the frame count but not the session's first picture.
-/// The queued span is the playable audio/video overlap, not allocated queue bytes.
+/// **One sample of the relayed play's watch** ([`super::relay_fallback`]), on this frame
+/// (`now_ms`, the pump's tick): `true` on the frame one of its bounds is passed, and the pump
+/// hands the play to the next player. The bounds: no first picture 20 s after the first frame
+/// this Engine was pumped, whatever arrives meanwhile (a viewer's pause suspends the wait); after
+/// a picture, Buffering for [`super::relay_fallback::RELAY_STARVED_MS`] with no byte received and
+/// no growth of the playable queue, or for more than 20 s in total inside any minute. A hold
+/// whose queue grows on every frame is filling and is left alone, however long. The Auto
+/// supervisor does not watch a relayed play (it is not an Auto Original), so without this the
+/// progressive hold would hold it for as long as the relay trickles; the open's own bounds (the
+/// Load budget, the reader's silence) still answer first when they are passed first.
+///
+/// The watch is one Engine's (the physical attempt of the session's attempt view). A re-plan owns
+/// the outcome of the play it replaces ([`relayed_play_replaced`]). A seek clears the frame count
+/// but not the session's first picture. The queued span is the playable audio/video overlap, not
+/// allocated queue bytes.
 pub fn relay_starved(ps: &mut PlaybackSession, now_ms: u32) -> bool {
     use super::relay_fallback::RelayFrame;
     use plx_playback_contract::readout::PlaybackState;
+    let attempt = ps.attempt_view().attempt();
+    ps.relay_request.watch_attempt(attempt);
     let sample = if !is_relayed(ps) || relayed_play_replaced(ps) {
         RelayFrame::Inactive
     } else {
