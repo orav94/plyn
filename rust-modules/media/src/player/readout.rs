@@ -545,7 +545,15 @@ impl PlayerReadout {
                     PlaybackState::Playing
                 };
                 if p.tick.eos_pushed && self.end == StreamEnd::Running {
-                    self.end = stream_end(self.raw.playpos_ns, p.duration_ns, self.raw.pipeline_eos);
+                    // Video drain can push EOS while a complete audio tail is
+                    // still queued. Only a pipeline drain can use that evidence.
+                    // Until then, queued timestamps cannot finish playback.
+                    let position = if self.raw.pipeline_eos && self.raw.source_tail_ns >= 0 {
+                        self.raw.source_tail_ns.saturating_add(self.raw.disp_base.max(0))
+                    } else {
+                        self.raw.playpos_ns
+                    };
+                    self.end = stream_end(position, p.duration_ns, self.raw.pipeline_eos);
                 }
             }
             ReadoutEvent::Taken { edge } => match edge {
@@ -906,6 +914,14 @@ mod tests {
         assert!(early.ended_early() && !early.early_end_pending());
         early.step(tap(1));
         assert!(!early.ended_early());
+        // Raw media time is zero-based at the transcode offset. An audio
+        // tail can establish a complete source only after the pipeline drains.
+        said.source_tail_ns = 839_000_000_000;
+        assert!(stepped(&[ReadoutEvent::FactsIngested(said), ReadoutEvent::Presented(p)]).ended());
+        said.pipeline_eos = false;
+        assert!(!stepped(&[ReadoutEvent::FactsIngested(said), ReadoutEvent::Presented(p)]).ended());
+        said.pipeline_eos = true;
+        said.source_tail_ns = -1;
         said.playpos_ns = 1_319_000_000_000;
         assert!(stepped(&[ReadoutEvent::FactsIngested(said), ReadoutEvent::Presented(p)]).ended());
         let mut r = presented(30, pushed(pres(Stage::Streaming)));

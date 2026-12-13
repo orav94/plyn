@@ -546,6 +546,9 @@ pub struct FeedRaw {
     /// The pipeline reported its own end of stream after a picture; cleared by a seek and by
     /// the session's reset.
     pub pipeline_eos: bool,
+    /// Later of the last audio and video timestamps queued by the demuxer,
+    /// before adding the display base. Negative until either lane has data.
+    pub source_tail_ns: i64,
     /// The newest seek epoch (the one a [`FeedCommand::Seek`] carried) whose playback has resumed
     /// at its new position; 0 before any, and again after the session's reset. A seek is in
     /// flight while the player's requested epoch is above this one.
@@ -765,7 +768,7 @@ impl FeedRaw {
         },
         decoder_revocations: 0, native_audio_refusals: 0, file_size: 0,
         applied_rate_permille: crate::RATE_NORMAL, speed_audio_ok: None, vpres_count: 0,
-        pts_shift: 0, pipeline_eos: false, seek_landed_epoch: 0, seek_target_ns: None,
+        pts_shift: 0, pipeline_eos: false, source_tail_ns: -1, seek_landed_epoch: 0, seek_target_ns: None,
         seek_requeue: SeekRequeue::NONE, cb_err_num: 0, http_status: 0, live_stalled: false,
         probe_actual_video: 0, probe_actual_audio: 0, rpu_dovi: None,
         diag: FeedDiag::IDLE,

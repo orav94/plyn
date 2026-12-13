@@ -1708,6 +1708,8 @@ fn native_feed_raw(failure: FailureSample) -> FeedRaw {
         vpres_count: FEED_SHARED.dg_vpres_ct.load(Relaxed),
         pts_shift: FEED_SHARED.pts_shift.load(Relaxed),
         pipeline_eos: FEED_SHARED.pipeline_eos.load(Relaxed),
+        source_tail_ns: FEED_SHARED.hls_video_tail_ns.load(Acquire)
+            .max(FEED_SHARED.hls_audio_tail_ns.load(Acquire)),
         seek_landed_epoch: FEED_SHARED.seek_landed_epoch.load(Acquire),
         seek_target_ns: Some(FEED_SHARED.seek_target_ns.load(Relaxed)).filter(|&t| t >= 0),
         // The epoch is the publication point of the requeue: its target is stored first.
