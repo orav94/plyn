@@ -33,6 +33,7 @@ fn relay_carried_on_lands_in_the_app_loop() {
     let recorder = Arc::new(Recorder(Mutex::new(Vec::new())));
     rig.app.player.session.install_relay_port(route::RelayPort::new(recorder.clone()));
     rig.play_show_episode_one();
+    rig.accept_start();
     rig.pick_subtitle(1015);
     let ps = &mut rig.app.player.session;
     assert_eq!(route::cur_sub_sid(ps), 1015);
