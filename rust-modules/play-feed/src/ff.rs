@@ -1886,7 +1886,6 @@ pub extern "C" fn seek_cb(op: *mut c_void, offset: i64, whence: c_int) -> i64 {
         }
         s.parked_at_end = false;
         let aq = s.aq;
-        let sized = s.size > 0;
         let mut hopped_to_tls = None;
         let reopen_began = std::time::Instant::now();
         let ok = match &mut s.src {
@@ -1926,14 +1925,11 @@ pub extern "C" fn seek_cb(op: *mut c_void, offset: i64, whence: c_int) -> i64 {
                         }
                         // `stream.rs` takes any 2xx, so a server that ignored the Range answers
                         // 200 from byte 0 and would be spliced in as the bytes at `target`:
-                        // corruption that looks like success (the curl arm refuses it below). A
-                        // sized body knows where it is going, so it is held to the same rule: a
-                        // 206 that starts at the byte asked for, or a 200 for a request from 0.
-                        // An unsized body (a transcode) has no such position to hold it to.
+                        // corruption that looks like success. Even without a known length,
+                        // the requested offset is known. A restart is valid only at zero.
                         let start = plx_net::stream::hs_range_start(*hs);
                         let status = plx_net::stream::hs_status(*hs);
-                        let crossed = !sized
-                            || (status == 206 && start == target)
+                        let crossed = (status == 206 && start == target)
                             || (status == 200 && target == 0);
                         if !crossed {
                             plx_base::eventlog::log(&format!(
@@ -1958,10 +1954,7 @@ pub extern "C" fn seek_cb(op: *mut c_void, offset: i64, whence: c_int) -> i64 {
                     Err(_) => false,
                 }
             }
-            // `curlio` REFUSES a Range the server answered with a 200, where `stream.rs` accepts
-            // any 2xx. That is the one behavioural difference between these two arms, and it is
-            // deliberate: bytes from the head of the file, delivered as though they were the bytes
-            // at `target`, are corruption that looks like success.
+            // The curl source checks the requested range itself.
             Src::Curl(cs) => cs.seek(target),
             Src::Idle => false,
         };
