@@ -7099,6 +7099,19 @@ mod end_of_film_tests {
     }
 
     #[test]
+    fn early_end_offset_at_the_real_end_finishes_normally() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::with_media(40 * S, 40 * S).hushed();
+        FEED_SHARED.disp_base.store(80 * S, Relaxed);
+        FEED_SHARED.duration_ns.store(120 * S, Relaxed);
+        rig.producer_done();
+        assert!(rig.run_until(|r| crate::player::ended(&r.ps) == Some(true)
+            || crate::player::state(&r.ps) == crate::player::PlaybackState::Error));
+        assert_eq!(crate::player::ended(&rig.ps), Some(true));
+        assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
+    }
+
+    #[test]
     fn early_end_at_a_third_of_the_film_is_a_source_failure() {
         let _serial = plx_base::testlock::serial();
         let mut rig = Rig::with_media(40 * S, 40 * S).hushed();

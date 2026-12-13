@@ -46,6 +46,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone)]
 struct Virtual {
     unsized_body: bool,
+    hold_open: bool,
     head: Arc<Vec<u8>>,
     gap: u64,
     tail: Arc<Vec<u8>>,
@@ -55,6 +56,7 @@ impl Virtual {
     fn flat(bytes: Vec<u8>) -> Virtual {
         Virtual {
             unsized_body: false,
+            hold_open: false,
             head: Arc::new(bytes),
             gap: 0,
             tail: Arc::new(Vec::new()),
@@ -166,6 +168,10 @@ fn serve_one(mut s: std::net::TcpStream, file: &Virtual, log: &Served) {
         log.lock().unwrap().push((start, 200));
         if s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n").is_ok() {
             file.write_from(0, &mut s);
+            if file.hold_open {
+                s.set_read_timeout(Some(Duration::from_secs(12))).unwrap();
+                let _ = s.read(&mut [0]);
+            }
         }
         return;
     }
@@ -632,6 +638,7 @@ fn as_large_file(file: &[u8], moov_at: u64) -> Virtual {
     Virtual {
         gap: moov_at - head.len() as u64,
         unsized_body: false,
+        hold_open: false,
         head: Arc::new(head),
         tail: Arc::new(file[moov.1..moov.1 + moov.2].to_vec()),
     }
@@ -675,18 +682,17 @@ fn assert_chapters_lead_the_video(path: &Path) {
 
 /// Demux `file` through the real `ff::demux` over a [`StrictServer`]; returns the video AUs it
 /// delivered within the deadline and everything the server answered.
-fn demux_video_aus(file: Virtual, want: usize) -> (usize, Vec<(Option<u64>, u16)>) {
+fn demux_video_aus(file: Virtual, want: usize) -> (usize, Vec<(Option<u64>, u16)>, String) {
     FEED_SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
     FEED_SHARED.desired_audio_idx.store(-1, Ordering::Relaxed);
     FEED_SHARED.side_subs_owner.store(false, Ordering::Relaxed);
     FEED_SHARED.demux_failed.store(false, Ordering::Relaxed);
     FEED_SHARED.demux_io_failed.store(false, Ordering::Relaxed);
     FEED_AUDIO.store(true, Ordering::Relaxed);
-    // Keep the teardown case parked in a push before the worker can reach EOF.
-    let small_lane = file.unsized_body && want == 1;
+    let hold_open = file.hold_open;
     let server = StrictServer::start(file);
     let (video_cap, audio_cap) = crate::player::engine::aq_caps();
-    let mut video = plx_play_feed::aq::aq_new(if small_lane { 4096 } else { video_cap as c_long });
+    let mut video = plx_play_feed::aq::aq_new(video_cap as c_long);
     let mut audio = plx_play_feed::aq::aq_new(audio_cap as c_long);
     let mut hs = plx_net::stream::http_stream_boxed();
     let (vp, ap, hp) = (
@@ -695,7 +701,7 @@ fn demux_video_aus(file: Virtual, want: usize) -> (usize, Vec<(Option<u64>, u16)
         SendPtr(&mut *hs as *mut HttpStream),
     );
     let origin = plx_plex::plex::Origin::http("127.0.0.1", i32::from(server.port));
-    let thread = std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || plx_base::eventlog::with_private_log(|| {
         let off = plx_base::task::OffFrame::for_test();
         super::test_support::with_demux_session(|session| demux(
             &off,
@@ -709,8 +715,9 @@ fn demux_video_aus(file: Virtual, want: usize) -> (usize, Vec<(Option<u64>, u16)
             vp,
             ap,
             hp,
-        ))
-    });
+        ));
+        std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap()
+    }));
     let until = Instant::now() + Duration::from_secs(10);
     let mut aus = 0;
     while aus < want && Instant::now() < until {
@@ -726,7 +733,7 @@ fn demux_video_aus(file: Virtual, want: usize) -> (usize, Vec<(Option<u64>, u16)
             unsafe { libc::free(a as *mut c_void) };
             continue;
         }
-        if thread.is_finished() {
+        if thread.is_finished() || (hold_open && aus >= 58) {
             break;
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -742,12 +749,12 @@ fn demux_video_aus(file: Virtual, want: usize) -> (usize, Vec<(Option<u64>, u16)
         thread.is_finished(),
         "the demuxer did not stop within 10 s of its lanes aborting"
     );
-    thread.join().expect("demux worker");
+    let log = thread.join().expect("demux worker");
     let served = server.served();
     plx_net::stream::http_close(&mut *hs);
     plx_play_feed::aq::aq_destroy(&mut *video);
     plx_play_feed::aq::aq_destroy(&mut *audio);
-    (aus, served)
+    (aus, served, log)
 }
 
 fn moov_at_end_with_chapters_plays(tag: &str, moov_at: u64) {
@@ -762,7 +769,7 @@ fn moov_at_end_with_chapters_plays(tag: &str, moov_at: u64) {
     let file = as_large_file(&std::fs::read(&path).expect("read the fixture"), moov_at);
     let size = file.len();
     // 2 s at 25 fps.
-    let (aus, served) = demux_video_aus(file, 50);
+    let (aus, served, _) = demux_video_aus(file, 50);
     let refused: Vec<_> = served.iter().filter(|(_, s)| *s == 416).collect();
     assert!(
         refused.is_empty(),
@@ -792,40 +799,107 @@ fn a_2_gb_moov_at_end_mp4_with_chapters_opens_and_plays() {
     moov_at_end_with_chapters_plays("2gb", SMALLER_MOOV_AT);
 }
 
-/// One keyframe per second and a cluster per keyframe. Keep the declared three
-/// minutes, but close after the first minute or corrupt the remaining clusters.
-fn short_matroska(unsized_body: bool, abort: bool) {
-    let _serial = plx_base::testlock::serial();
-    let _ffmpeg = super::image_subtitle_tests::bind_host_ffmpeg();
+/// One keyframe per second, one cluster per keyframe. Writing to a pipe
+/// omits Duration, leaving only the session clock to describe the film.
+fn matroska(seconds: usize, header_duration: bool, sized: bool, hold_open: bool) -> Virtual {
     let scratch = Scratch::new("early-end");
     let path = scratch.0.join("short.mkv");
-    assert!(Command::new("ffmpeg").args(["-loglevel", "error", "-f", "lavfi", "-i",
-        "testsrc2=size=160x90:rate=1", "-t", "180", "-c:v", "libx264", "-threads", "1",
-        "-g", "1", "-cluster_time_limit", "500"]).arg(&path).status().unwrap().success());
-    let mut bytes = std::fs::read(path).unwrap();
-    let cut = bytes.windows(4).enumerate().filter(|(_, b)| *b == [0x1f, 0x43, 0xb6, 0x75])
-        .nth(60).expect("61st Matroska cluster").0;
-    if unsized_body {
-        bytes.truncate(cut);
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=1",
+        "-t", "180", "-c:v", "libx264", "-threads", "1", "-g", "1", "-cluster_time_limit", "500"]);
+    let mut bytes = if header_duration {
+        assert!(cmd.arg(&path).status().unwrap().success());
+        std::fs::read(path).unwrap()
     } else {
+        let out = cmd.args(["-f", "matroska", "pipe:1"]).output().unwrap();
+        assert!(out.status.success());
+        out.stdout
+    };
+    let cut = bytes.windows(4).enumerate().filter(|(_, b)| *b == [0x1f, 0x43, 0xb6, 0x75])
+        .nth(seconds).expect("Matroska cluster").0;
+    if sized {
         bytes[cut..].fill(0);
+    } else {
+        bytes.truncate(cut);
     }
-    FEED_SHARED.duration_ns.store(0, Ordering::Relaxed);
-    let file = Virtual { unsized_body, ..Virtual::flat(bytes) };
-    let (aus, _) = demux_video_aus(file, if abort { 1 } else { usize::MAX });
-    assert_eq!(aus, if abort { 1 } else { 60 });
+    Virtual { unsized_body: !sized, hold_open, ..Virtual::flat(bytes) }
+}
+
+fn check_matroska(file: Virtual, base_s: i64, duration_s: i64, seconds: usize, failed: bool) {
+    let held = file.hold_open;
+    let base = FEED_SHARED.disp_base.swap(base_s * 1_000_000_000, Ordering::Relaxed);
+    FEED_SHARED.duration_ns.store(duration_s * 1_000_000_000, Ordering::Relaxed);
+    let (aus, _, log) = demux_video_aus(file, usize::MAX);
+    FEED_SHARED.disp_base.store(base, Ordering::Relaxed);
+    if held {
+        assert!((58..=seconds).contains(&aus), "{aus} AUs: {log}");
+    } else {
+        assert_eq!(aus, seconds, "{log}");
+    }
     assert_eq!(FEED_SHARED.duration_ns.load(Ordering::Relaxed), 180_000_000_000);
-    assert_eq!(FEED_SHARED.demux_io_failed.load(Ordering::Acquire), !abort, "IoFailed at demux end");
+    assert_eq!(FEED_SHARED.demux_io_failed.load(Ordering::Acquire), failed, "IoFailed at demux end: {log}");
+    assert!(log.contains("ff: demux ended"));
+    if failed {
+        assert!(log.find("ff: demux read failed").unwrap() < log.find("ff: demux ended").unwrap());
+    }
 }
 
 #[test]
 #[ignore = "requires bundled FFmpeg and ffmpeg CLI"]
-fn early_end_unsized_matroska() { short_matroska(true, false); }
+fn early_end_unsized_matroska() {
+    let _serial = plx_base::testlock::serial();
+    let _ffmpeg = super::image_subtitle_tests::bind_host_ffmpeg();
+    check_matroska(matroska(60, true, false, false), 0, 0, 60, true);
+}
 
 #[test]
 #[ignore = "requires bundled FFmpeg and ffmpeg CLI"]
-fn early_end_invalid_sized_matroska() { short_matroska(false, false); }
+fn early_end_invalid_sized_matroska() {
+    let _serial = plx_base::testlock::serial();
+    let _ffmpeg = super::image_subtitle_tests::bind_host_ffmpeg();
+    check_matroska(matroska(60, true, true, false), 0, 0, 60, true);
+}
 
 #[test]
 #[ignore = "requires bundled FFmpeg and ffmpeg CLI"]
-fn early_end_teardown_is_quiet() { short_matroska(true, true); }
+fn early_end_teardown_is_quiet() {
+    let _serial = plx_base::testlock::serial();
+    let _ffmpeg = super::image_subtitle_tests::bind_host_ffmpeg();
+    check_matroska(matroska(60, true, false, true), 0, 0, 60, false);
+}
+
+#[test]
+#[ignore = "requires bundled FFmpeg and ffmpeg CLI"]
+fn early_end_offset_transcode_compares_content_time() {
+    let _serial = plx_base::testlock::serial();
+    let _ffmpeg = super::image_subtitle_tests::bind_host_ffmpeg();
+    for header in [true, false] {
+        let duration = if header { 0 } else { 180 };
+        check_matroska(matroska(60, header, false, false), 120, duration, 60, false);
+        // At 120 + 20 the deficit is only 40 s, inside the allowance.
+        check_matroska(matroska(20, header, false, false), 120, duration, 20, false);
+        check_matroska(matroska(20, header, false, false), 90, duration, 20, true);
+    }
+}
+
+#[test]
+#[ignore = "requires bundled FFmpeg and ffmpeg CLI"]
+fn early_end_ts_sync_loss_is_a_read_error_even_inside_the_margin() {
+    let _serial = plx_base::testlock::serial();
+    let _ffmpeg = super::image_subtitle_tests::bind_host_ffmpeg();
+    let out = Command::new("ffmpeg").args(["-loglevel", "error", "-f", "lavfi", "-i",
+        "testsrc2=size=160x90:rate=10", "-t", "30", "-c:v", "libx264", "-threads", "1",
+        "-g", "10", "-muxrate", "800000", "-f", "mpegts", "pipe:1"]).output().unwrap();
+    assert!(out.status.success());
+    let mut bytes = out.stdout;
+    let cut = bytes.len() * 95 / 100;
+    assert!(bytes.len() - cut > 64 * 1024);
+    bytes[cut..].fill(0);
+    FEED_SHARED.duration_ns.store(0, Ordering::Relaxed);
+    let (aus, _, log) = demux_video_aus(Virtual::flat(bytes), usize::MAX);
+    assert!(aus > 250, "{aus} AUs: {log}");
+    assert!(FEED_SHARED.demux_io_failed.load(Ordering::Acquire), "{log}");
+    let code = log.split_once("ff: demux read failed r=").unwrap().1
+        .split_whitespace().next().unwrap().parse::<i32>().unwrap();
+    assert!(code < 0 && code != AVERROR_EOF, "{code}");
+}
