@@ -13339,12 +13339,13 @@ fn request_after_release(ps: &mut PlaybackSession,
 /// the outcome of the play it replaces ([`relayed_play_replaced`]). A seek clears the frame count
 /// but not the session's first picture, so it does not restart the first-picture wait. While the
 /// seek is in flight the readout reads Seeking and nothing is sampled (the seek watchdog and the
-/// reader answer a seek the relay cannot serve). Once it has settled, Buffering with no frame is
-/// the wait for the seek's first frame: it counts in full towards the 20 s total, whatever
-/// arrives, so a relay that trickles bytes without a picture is handed on; only its silence is
-/// left to the reader (8 s, one reopen), which the no-progress clause would otherwise cut short.
-/// A viewer's pause with nothing in flight reads Paused and is not counted. The queued span is
-/// the playable audio/video overlap, not allocated queue bytes.
+/// reader answer a seek the relay cannot serve). Once it has settled, Buffering with no new frame
+/// is sampled like any other hold, with the bytes received and the playable queue: eight silent
+/// seconds, or more than twenty in a minute, hand the play on, and a queue that grows on every
+/// frame is filling however long. A relay that trickles bytes without a picture is therefore
+/// bounded by the 20 s total, not freed by its trickle. A viewer's pause with nothing in flight
+/// reads Paused and is not counted. The queued span is the playable audio/video overlap, not
+/// allocated queue bytes.
 pub fn relay_starved(ps: &mut PlaybackSession, now_ms: u32) -> bool {
     use super::relay_fallback::RelayFrame;
     use plx_playback_contract::readout::PlaybackState;
@@ -13359,8 +13360,6 @@ pub fn relay_starved(ps: &mut PlaybackSession, now_ms: u32) -> bool {
             RelayFrame::Opening { paused: state == PlaybackState::Paused }
         } else if state != PlaybackState::Buffering {
             RelayFrame::Playing
-        } else if raw.frames == 0 {
-            RelayFrame::AwaitingFrame
         } else {
             RelayFrame::Buffering {
                 received: raw.diag.net_rx,

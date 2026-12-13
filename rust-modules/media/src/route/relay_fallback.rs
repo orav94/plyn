@@ -69,8 +69,7 @@ pub const RELAY_STARVED_MS: u32 = 8_000;
 /// whatever arrived meanwhile. A viewer's pause is not counted.
 const FIRST_PICTURE_MS: u32 = 20_000;
 /// More Buffering than this in total inside any [`WINDOW_MS`] is the relay's failure. A hold
-/// whose queue grew on every frame is filling and is not counted; a wait for a settled seek's
-/// first frame is counted whole ([`RelayFrame::AwaitingFrame`]).
+/// whose queue grew on every frame is filling and is not counted.
 const BUFFERING_MS: u32 = 20_000;
 const WINDOW_MS: u32 = 60_000;
 
@@ -80,11 +79,6 @@ pub(super) enum RelayFrame {
     Opening { paused: bool },
     Playing,
     Buffering { received: i64, queued_ms: i64 },
-    /// Buffering with no frame since a seek that has settled, after the play's first picture.
-    /// The wait counts in full towards the Buffering total, whatever arrives and however the
-    /// queue fills (no picture is no health); its silence is the reader's to answer (CONTRACT,
-    /// "First byte": 8 s of silence, one reopen), so the no-progress clause does not run on it.
-    AwaitingFrame,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -131,24 +125,20 @@ impl RelayWatch {
         }
         self.opening = None;
         self.trim(now);
-        let (received, queued_ms, framed) = match frame {
-            RelayFrame::Buffering { received, queued_ms } => (received, queued_ms, true),
-            RelayFrame::AwaitingFrame => (0, 0, false),
-            _ => {
-                if let Some(hold) = self.hold.take() {
-                    let duration = now.wrapping_sub(hold.since).min(WINDOW_MS);
-                    // A one-sample hold has no evidence of growth.
-                    if duration > 0 && (!hold.growing || hold.progress_at == hold.since) {
-                        self.holds.push_back((now, duration));
-                        self.held_ms += duration;
-                    }
+        let RelayFrame::Buffering { received, queued_ms } = frame else {
+            if let Some(hold) = self.hold.take() {
+                let duration = now.wrapping_sub(hold.since).min(WINDOW_MS);
+                // A one-sample hold has no evidence of growth.
+                if duration > 0 && (!hold.growing || hold.progress_at == hold.since) {
+                    self.holds.push_back((now, duration));
+                    self.held_ms += duration;
                 }
-                return self.held_ms > BUFFERING_MS;
             }
+            return self.held_ms > BUFFERING_MS;
         };
         if let Some(hold) = &mut self.hold {
-            let grew = framed && queued_ms > hold.queued_ms;
-            if !framed || grew || received > hold.received {
+            let grew = queued_ms > hold.queued_ms;
+            if grew || received > hold.received {
                 hold.progress_at = now;
             }
             hold.growing &= grew;
@@ -333,32 +323,27 @@ mod tests {
         assert!(frame(66_001, buffering(1, 0)));
     }
 
-    /// A settled seek that shows no frame: the wait is Buffering time whatever arrives (a queue
-    /// that fills without a picture is not filling), it joins the holds of the same minute, and
-    /// its silence is left to the reader, so eight quiet seconds of it are not the bound.
+    /// The wait for a settled seek's first frame is sampled as the ordinary hold it is
+    /// (STATUS decision 33): the readout gives the bytes received and the playable queue, and the
+    /// same clauses judge them. Eight quiet seconds are the relay's silence, a trickle of bytes
+    /// without a picture is the 20 s total's, and a queue that fills on every sample is filling.
     #[test]
-    fn a_wait_for_a_seeks_first_frame_counts_whole_and_only_towards_the_total() {
-        let mut s = RelayRequestState::default();
-        assert!(!s.starved(0, RelayFrame::AwaitingFrame));
-        assert!(!s.starved(RELAY_STARVED_MS, RelayFrame::AwaitingFrame), "silence is the reader's");
-        assert!(!s.starved(20_000, RelayFrame::AwaitingFrame));
-        assert!(s.starved(20_001, RelayFrame::AwaitingFrame), "more than twenty seconds");
+    fn a_wait_for_a_seeks_first_frame_is_an_ordinary_hold() {
+        let mut quiet = RelayRequestState::default();
+        assert!(!quiet.starved(0, buffering(900, 40)));
+        assert!(!quiet.starved(RELAY_STARVED_MS - 1, buffering(900, 40)));
+        assert!(quiet.starved(RELAY_STARVED_MS, buffering(900, 40)), "eight silent seconds");
 
-        let mut s = RelayRequestState::default();
-        assert!(!s.starved(0, buffering(0, 0)));
-        assert!(!s.starved(5_000, buffering(0, 0)));
-        assert!(!s.starved(6_000, RelayFrame::Playing), "a six second hold, then the seek");
-        assert!(!s.starved(10_000, RelayFrame::AwaitingFrame));
-        assert!(!s.starved(24_000, RelayFrame::AwaitingFrame));
-        assert!(s.starved(24_001, RelayFrame::AwaitingFrame), "six and fourteen in one minute");
+        let mut trickle = RelayRequestState::default();
+        for t in 0..=20 {
+            assert!(!trickle.starved(t * 1_000, buffering(900 + i64::from(t), 40)), "{t} s");
+        }
+        assert!(trickle.starved(20_001, buffering(921, 40)), "a trickle is not progress for the total");
 
-        // The frame arrives while the play still buffers: one hold, the same clock.
-        let mut s = RelayRequestState::default();
-        assert!(!s.starved(0, RelayFrame::AwaitingFrame));
-        assert!(!s.starved(15_000, RelayFrame::AwaitingFrame));
-        assert!(!s.starved(15_016, buffering(900, 40)));
-        assert!(!s.starved(20_000, buffering(900, 40)));
-        assert!(s.starved(20_001, buffering(900, 40)));
+        let mut filling = RelayRequestState::default();
+        for t in 0..=70 {
+            assert!(!filling.starved(t * 1_000, buffering(900, 40 + i64::from(t))), "{t} s");
+        }
     }
 
     /// An app switch five seconds into a relayed opening: nothing is pumped while the viewer is

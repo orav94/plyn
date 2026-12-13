@@ -208,8 +208,9 @@ even if bytes keep arriving. A viewer's pause suspends that wait. After a pictur
 fires on 8 seconds of Buffering without new bytes or growth in the playable queue, or on more
 than 20 seconds of Buffering in any rolling minute. A hold whose queue grows on every frame is
 filling and is left alone, however long. A seek in flight is not sampled; once it has settled,
-Buffering with no frame yet counts in full towards those 20 seconds, whatever arrives, and its
-silence is left to the reader. A new Engine (a reload, the return from an app switch)
+Buffering with no frame yet is judged by the same rules as any other hold (bytes received and
+playable queue), so a relay that trickles bytes without a picture is still handed on at the
+20 seconds. A new Engine (a reload, the return from an app switch)
 starts the watch over. A bound that passes while the native Load has not returned is delivered
 as that Load's timeout, so the teardown parks the Load instead of joining it on the frame
 thread. The reader itself allows 8 seconds of silence and one reopen with another
