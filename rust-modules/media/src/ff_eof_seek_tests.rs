@@ -45,6 +45,7 @@ use std::time::{Duration, Instant};
 /// reads the inside of `mdat` that no sample points at.
 #[derive(Clone)]
 struct Virtual {
+    unsized_body: bool,
     head: Arc<Vec<u8>>,
     gap: u64,
     tail: Arc<Vec<u8>>,
@@ -53,6 +54,7 @@ struct Virtual {
 impl Virtual {
     fn flat(bytes: Vec<u8>) -> Virtual {
         Virtual {
+            unsized_body: false,
             head: Arc::new(bytes),
             gap: 0,
             tail: Arc::new(Vec::new()),
@@ -160,6 +162,13 @@ fn serve_one(mut s: std::net::TcpStream, file: &Virtual, log: &Served) {
             .and_then(|r| r.split('-').next())
             .and_then(|a| a.trim().parse::<u64>().ok())
     });
+    if file.unsized_body {
+        log.lock().unwrap().push((start, 200));
+        if s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n").is_ok() {
+            file.write_from(0, &mut s);
+        }
+        return;
+    }
     let n = file.len();
     let (status, header, from) = match start {
         Some(at) if at >= n => (
@@ -622,6 +631,7 @@ fn as_large_file(file: &[u8], moov_at: u64) -> Virtual {
     );
     Virtual {
         gap: moov_at - head.len() as u64,
+        unsized_body: false,
         head: Arc::new(head),
         tail: Arc::new(file[moov.1..moov.1 + moov.2].to_vec()),
     }
@@ -672,9 +682,10 @@ fn demux_video_aus(file: Virtual, want: usize) -> (usize, Vec<(Option<u64>, u16)
     FEED_SHARED.demux_failed.store(false, Ordering::Relaxed);
     FEED_SHARED.demux_io_failed.store(false, Ordering::Relaxed);
     FEED_AUDIO.store(true, Ordering::Relaxed);
+    let small_lane = file.unsized_body && want == 1;
     let server = StrictServer::start(file);
     let (video_cap, audio_cap) = crate::player::engine::aq_caps();
-    let mut video = plx_play_feed::aq::aq_new(video_cap as c_long);
+    let mut video = plx_play_feed::aq::aq_new(if small_lane { 4096 } else { video_cap as c_long });
     let mut audio = plx_play_feed::aq::aq_new(audio_cap as c_long);
     let mut hs = plx_net::stream::http_stream_boxed();
     let (vp, ap, hp) = (
@@ -779,3 +790,41 @@ fn a_2_gb_moov_at_end_mp4_with_chapters_opens_and_plays() {
     let _g = plx_base::testlock::serial();
     moov_at_end_with_chapters_plays("2gb", SMALLER_MOOV_AT);
 }
+
+/// One keyframe per second and a cluster per keyframe. Keep the declared three
+/// minutes, but close after the first minute or corrupt the remaining clusters.
+fn short_matroska(unsized_body: bool, abort: bool) {
+    let _serial = plx_base::testlock::serial();
+    let _ffmpeg = super::image_subtitle_tests::bind_host_ffmpeg();
+    let scratch = Scratch::new("early-end");
+    let path = scratch.0.join("short.mkv");
+    assert!(Command::new("ffmpeg").args(["-loglevel", "error", "-f", "lavfi", "-i",
+        "testsrc2=size=160x90:rate=1", "-t", "180", "-c:v", "libx264", "-threads", "1",
+        "-g", "1", "-cluster_time_limit", "500"]).arg(&path).status().unwrap().success());
+    let mut bytes = std::fs::read(path).unwrap();
+    let cut = bytes.windows(4).enumerate().filter(|(_, b)| *b == [0x1f, 0x43, 0xb6, 0x75])
+        .nth(60).expect("61st Matroska cluster").0;
+    if unsized_body {
+        bytes.truncate(cut);
+    } else {
+        bytes[cut..].fill(0);
+    }
+    FEED_SHARED.duration_ns.store(0, Ordering::Relaxed);
+    let file = Virtual { unsized_body, ..Virtual::flat(bytes) };
+    let (aus, _) = demux_video_aus(file, if abort { 1 } else { usize::MAX });
+    assert_eq!(aus, if abort { 1 } else { 60 });
+    assert_eq!(FEED_SHARED.duration_ns.load(Ordering::Relaxed), 180_000_000_000);
+    assert_eq!(FEED_SHARED.demux_io_failed.load(Ordering::Acquire), !abort, "IoFailed at demux end");
+}
+
+#[test]
+#[ignore = "requires bundled FFmpeg and ffmpeg CLI"]
+fn early_end_unsized_matroska() { short_matroska(true, false); }
+
+#[test]
+#[ignore = "requires bundled FFmpeg and ffmpeg CLI"]
+fn early_end_invalid_sized_matroska() { short_matroska(false, false); }
+
+#[test]
+#[ignore = "requires bundled FFmpeg and ffmpeg CLI"]
+fn early_end_teardown_is_quiet() { short_matroska(true, true); }

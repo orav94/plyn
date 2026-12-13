@@ -7088,6 +7088,18 @@ mod end_of_film_tests {
     }
 
     #[test]
+    fn early_end_at_a_third_of_the_film_is_a_source_failure() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::with_media(40 * S, 40 * S).hushed();
+        FEED_SHARED.duration_ns.store(120 * S, Relaxed);
+        rig.producer_done();
+        assert!(rig.run_until(|r| crate::player::ended(&r.ps) == Some(true)
+            || crate::player::state(&r.ps) == crate::player::PlaybackState::Error));
+        assert_ne!(crate::player::ended(&rig.ps), Some(true));
+        assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
+    }
+
+    #[test]
     fn a_film_whose_audio_outlasts_its_video_ends_on_the_host_sink() {
         let _serial = plx_base::testlock::serial();
         let mut rig = Rig::new();
