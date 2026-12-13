@@ -2,7 +2,8 @@
 //! menu's toggle", "The forced preset"): the Relay switch and the Relay preset pick re-plan a play
 //! whose Engine is a live Feed one. These tests call `pump()` directly over the host sink
 //! and drive the landing, resume and start doors on the relayed flight rig. The app's
-//! `run_reload_door_tests` also exercises the loop's `is_started` gate. The re-plan replaces the live player the way it replaces a live
+//! `run_reload_door_tests` also exercises the loop's `is_started` gate.
+//! The re-plan replaces the live player the way it replaces a live
 //! Experimental one: the outgoing Engine is released, one new Load opens at the viewer's position,
 //! and the old demuxer never reads that position. The carried-track cases supply the
 //! Part's audio and subtitle streams through the metadata cache.

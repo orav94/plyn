@@ -67,6 +67,10 @@ recovery's and still replaces it) with `Teardown::Replace` (the landed session k
 resources closed through `route::retire_replaced_play`, its object's `Unload` off the frame) and the start
 queued behind that release, and `begin_resume`'s open target waits in
 `PlayerAdapter::hold_next_open` until that teardown has reset the session.
+The queue, Up Next and the playing item stay available while a viewer edit resolves.
+Cancellation restores the running request's offers. If a transcode resume is still being prepared,
+the outgoing Feed keeps its attempt address through the landing so the frame loop keeps pumping it.
+A refused resume before teardown restores that play and retires the unused landing.
 The one exception is a viewer who turned on Settings > Video & playback > Playback engine > Experimental
 (`UriEngine::On`, per profile, off by default): the route snapshots it into `ResolveEnv::uri_engine`,
 `OriginalRequest::uri_opt_in` carries it to the worker, `ProductQualifier` then answers the original

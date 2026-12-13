@@ -3617,7 +3617,8 @@ fn settle_plan_start_in_unit_test(ps: &mut PlaybackSession, start: Option<RouteS
 /// Settle a resolve which will never produce a landing (cancelled or failed to spawn). Restore the
 /// exact phase hidden by `Resolving`: URL presence cannot distinguish a live Stable route from a
 /// failed candidate which merely retains its cleanup projection. A late worker cannot apply
-/// because PLAY_GEN owns that separate mailbox.
+/// because PLAY_GEN owns that separate mailbox. A viewer edit also returns
+/// the live request's offers and recovery budget before publishing its phase.
 fn cancel_playback_request(ps: &mut PlaybackSession, _playable: bool) {
     let (fallback, restore) = {
         let control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
@@ -10035,6 +10036,10 @@ pub fn restore_unstarted_replacement(ps: &mut PlaybackSession,
     control.phase = ControlPhase::Stable;
 }
 
+/// The retirement record in [`Replacement`]. If resume preparation fails while the
+/// Engine still runs, [`restore_unstarted_replacement`] instead returns ownership to
+/// that Engine and closes only the unused landing.
+///
 /// **The play a re-plan replaced while its Engine still runs**: the reload door's landing over a live
 /// Feed Engine overwrites the session's identities with the landed plan's, so the outgoing play's are
 /// taken here first ([`apply_plan`]). Whoever ends that Engine retires them: the replacement start
@@ -13060,8 +13065,8 @@ fn request_play_with_queue(
             s.resolved_as_preview = false;
         }
     } };
-    // …and the outgoing item's track/marker/chapter store, for exactly the reason above: it stays
-    // the PREVIOUS leaf's until this resolve lands. See `metadata::retire_playing_item`.
+    // A viewer edit stays on the same leaf. Keep its menus and markers until
+    // the landing replaces them, including while the worker can be cancelled.
     if !request.preview && !reconfiguring {
         meta.run(plx_data::stores::metadata::MetadataCmd::RetirePlayingItem);
         if retry.is_none() {
@@ -14036,7 +14041,8 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
     let pick_to_spend = plan.playing.as_ref().filter(|_| source_ready && !preview)
         .map(|item| PickSpend { sid: item.sid, rk: item.rk.clone(), part_id: plan.part_id });
     let edit = ps.replaced_play.resolving.take();
-    let previous_item = edit.as_ref().and_then(|_| meta.view().playing().cloned());
+    let previous_item = edit.as_ref().filter(|_| !replaced_play_held(ps))
+        .and_then(|_| meta.view().playing().cloned());
     if edit.is_some() {
         let offset = crate::player::subtitle_offset_ms();
         crate::player::reset_subtitle();
@@ -14140,13 +14146,13 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
         // the one running); the identities of the landing before this one, which never started, close.
         let replacing_backend = s.attempt_view.backend();
         // A Feed play is its installed URL; a URI play's locator went to its driver (`url` stays empty), so its attempt is the play.
-        let replacing = attempt_origin == crate::player::report::AttemptOrigin::ViewerReconfigure
+        let viewer_re_plan = attempt_origin == crate::player::report::AttemptOrigin::ViewerReconfigure;
+        let replacing = viewer_re_plan
             && match replacing_backend {
                 Some(crate::player::attempt_view::Backend::Feed) => !s.url.is_empty(),
                 Some(crate::player::attempt_view::Backend::Uri) => true,
                 None => false,
             };
-        let viewer_re_plan = attempt_origin == crate::player::report::AttemptOrigin::ViewerReconfigure;
         // A held play identifies an unstarted replacement even after another landing.
         // Only the physical start or teardown retires the outgoing Engine.
         let mut replaced_play = std::mem::replace(&mut s.replaced_play, Replacement::EMPTY);
@@ -14367,7 +14373,8 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
     if let Some(ord) = plan.feed_audio_ordinal {
         crate::player::route_fx::set_audio_track(ps, ord);
     }
-    // `request_play` turned subtitles off; apply the resolved part/show selection
+    // A fresh request turned subtitles off at the press, a viewer edit at
+    // the landing. Apply the resolved part/show selection
     // AFTER that reset (this lands a frame or more later, on the main thread, before the engine
     // starts — so the demuxer's per-block `desired_sub_idx` gate sees it from the first cue).
     if let Some(ord) = plan.sub_render_ordinal {
