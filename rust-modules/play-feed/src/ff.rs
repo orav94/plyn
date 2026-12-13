@@ -55,7 +55,8 @@ impl DemuxTransport {
     }
 
     /// What the progressive reader's [`AvioState`] is given from this transport: the silence that
-    /// counts as a cut, and the reopen budget at one byte.
+    /// counts as a cut, and the reopen budget (an ordinary source's is per byte, a relayed
+    /// source's per queued video: [`HealBudget`]).
     pub fn body_patience(&self) -> (std::time::Duration, HealBudget) {
         (self.budget.silence, HealBudget::limited(self.budget.heal_attempts))
     }
@@ -1221,12 +1222,16 @@ pub struct AvioState {
 
 /// Reopens [`read_cb`] has spent at one byte of a cut body, across calls: libavformat retries a
 /// failed read with a fresh call, so a budget per call let a cut no reopen crosses be reopened
-/// round after round and then read as the end of the file. A byte read refills it.
+/// round after round and then read as the end of the file. A byte read refills an ordinary
+/// source's budget. A relayed source's is keyed on the last video timestamp queued instead of
+/// the byte, and only video queued since the reopen was charged renews it, so bytes that carry
+/// no picture (a partial header) buy no second reopen (`take_for_body`, `video_queued`).
 #[derive(Clone, Copy)]
 pub struct HealBudget {
     pub at: i64,
     pub spent: u8,
-    /// Reopens allowed at one byte ([`SourceBudget::heal_attempts`]).
+    /// Reopens allowed at one byte, or for a relayed source at one queued video timestamp
+    /// ([`SourceBudget::heal_attempts`]).
     pub limit: u8,
 }
 
@@ -1237,7 +1242,7 @@ impl Default for HealBudget {
 }
 
 impl HealBudget {
-    /// A budget of `limit` reopens at one byte.
+    /// A budget of `limit` reopens at one key (the byte, or a relayed source's video tail).
     pub fn limited(limit: u8) -> Self {
         Self { at: 0, spent: 0, limit }
     }
@@ -1626,7 +1631,8 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
                 // reset or an early close), not by this read. The bounce is empty, so `s.off` is
                 // the first byte not yet delivered: reopen there as a cut read would. `seek_cb`
                 // clears `io_failed` on success and refuses a reopen that is not a 206 from the
-                // byte; the per-offset budget bounds a server that keeps cutting.
+                // byte; the budget (per offset, or per queued video on the relay) bounds a
+                // server that keeps cutting.
                 if s.may_heal_at_offset() && heal_at_offset(s, &mut reopen_deadline) {
                     continue;
                 }
