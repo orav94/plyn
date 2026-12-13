@@ -178,6 +178,63 @@ mod relay_bounded {
         });
     }
 
+    /// **A settled seek's quiet wait is the ordinary Buffering rule's** (review r2, R2-1; STATUS
+    /// decision 33). After the seek has settled with no new frame, a relay that sends no byte and
+    /// whose playable queue stays flat for eight seconds is handed on, as any other hold is: the
+    /// wait for the seek's first frame is no exception to the no-progress clause.
+    #[test]
+    fn a_quiet_settled_seek_is_handed_on_after_eight_silent_seconds() {
+        const SEEKED: i64 = 40_000_000_000;
+        run(RelayScript::Accepting, |rig, relay, t| {
+            *t = show_picture_at(rig, POSITION);
+            FEED.frames.store(0, Ordering::Relaxed);
+            FEED.playpos_ns.store(SEEKED, Ordering::Relaxed);
+            // 500 frames of 16 ms are eight seconds: nothing may fire before the first frame past
+            // them, and the bound must have fired by 520 frames (the old exception waited for
+            // 1250).
+            for frame in 1..=520 {
+                relay_step(rig, t);
+                let ps = &rig.app.player.session;
+                if route::play_pending() || !route::is_relayed(ps) {
+                    assert!(frame >= 500, "premature fallback after {frame} frames");
+                    return handoff(rig, relay, t, SEEKED);
+                }
+                assert_eq!(player::state(ps), player::PlaybackState::Buffering, "frame {frame}");
+                assert_eq!(ps.readout().raw().frames, 0, "frame {frame}");
+                assert_eq!(player::observed_playable_buffer_ms(ps).unwrap_or(0), 0, "frame {frame}");
+            }
+            handoff(rig, relay, t, SEEKED);
+        });
+    }
+
+    /// **A settled seek whose playable queue fills on every frame is filling** (review r2, R2-1):
+    /// queue growth counts as progress there as in any other hold, so more than twenty seconds of
+    /// it hand nothing on. No frame is shown meanwhile, and no byte counter moves.
+    #[test]
+    fn a_settled_seek_whose_queue_keeps_growing_is_not_handed_on() {
+        const SEEKED: i64 = 40_000_000_000;
+        run(RelayScript::Accepting, |rig, _, t| {
+            *t = show_picture_at(rig, POSITION);
+            FEED.frames.store(0, Ordering::Relaxed);
+            FEED.playpos_ns.store(SEEKED, Ordering::Relaxed);
+            // 1300 frames of 16 ms are 20.8 s; one millisecond more queued on each of them.
+            for frame in 1..=1300i64 {
+                let tail = SEEKED + frame * 1_000_000;
+                FEED.hls_video_tail_ns.store(tail, Ordering::Release);
+                FEED.hls_audio_tail_ns.store(tail, Ordering::Release);
+                relay_step(rig, t);
+                let ps = &rig.app.player.session;
+                assert!(
+                    route::is_relayed(ps) && !route::play_pending(),
+                    "handed on after {frame} frames of a queue that grew on each"
+                );
+                assert_eq!(player::state(ps), player::PlaybackState::Buffering, "frame {frame}");
+                assert_eq!(ps.readout().raw().frames, 0, "frame {frame}");
+                assert_eq!(player::observed_playable_buffer_ms(ps), Some(frame), "frame {frame}");
+            }
+        });
+    }
+
     /// The host `sf_load` held inside the native call, and the release a frame that waits for it
     /// would otherwise never get: the watchdog lets the Load go once one frame has run for
     /// `STUCK`, and says that it had to.
