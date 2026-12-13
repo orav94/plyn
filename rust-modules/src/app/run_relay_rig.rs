@@ -1,5 +1,5 @@
 // Shared by the loop tests below. Keep the public vocabulary in this include small.
-use relay_rig::{play_relayed, show_picture_at, RelayRig, RelayScript};
+use relay_rig::{play_relayed, relay_step, show_picture_at, RelayRig, RelayScript};
 
 mod relay_rig {
     //! A real resolve, Feed start and frame loop over the host clock sink. Hostsim does
@@ -241,29 +241,40 @@ mod relay_rig {
         }
     }
 
+    /// The loop's clock stamp and release poll precede the shared step. A
+    /// replacement may be waiting for an off-frame Unload to finish.
+    pub(super) fn relay_step(rig: &mut Rig, t: &mut u32) {
+        rig.app.player.set_now(*t + 16);
+        poll_player_release(&mut rig.app);
+        step(&mut rig.app, t, vec![]);
+    }
+
     pub(super) fn play_relayed(rig: &mut Rig, t: &mut u32) {
         rig.request();
         rig.accept_start();
         rig.release.send(()).unwrap();
         poll_until("no relayed start", || {
-            step(&mut rig.app, t, vec![]);
+            relay_step(rig, t);
             route::is_relayed(&rig.app.player.session)
                 && is_started(&rig.app.player.session) == Some(true)
         });
     }
 
-    pub(super) fn show_picture_at(rig: &mut Rig, t: &mut u32, playhead_ns: i64) {
+    /// Return the new frame tick for the caller's next step.
+    pub(super) fn show_picture_at(rig: &mut Rig, playhead_ns: i64) -> u32 {
+        let mut t = rig.app.player.now_ms;
         FEED_SHARED
             .duration_ns
             .store(60_000_000_000, Ordering::Relaxed);
         FEED_SHARED.playpos_ns.store(playhead_ns, Ordering::Relaxed);
         FEED_SHARED.frames.store(10, Ordering::Relaxed);
         FEED_SHARED.seen_frame.store(true, Ordering::Release);
-        step(&mut rig.app, t, vec![]);
+        relay_step(rig, &mut t);
         assert_eq!(
             plx_media::player::seen_frame(&rig.app.player.session),
             Some(true)
         );
+        t
     }
 
     #[test]

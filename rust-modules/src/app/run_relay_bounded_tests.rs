@@ -16,7 +16,7 @@ mod relay_bounded {
             poll_until("Load did not complete", || {
                 FEED.load_completed.load(Ordering::Acquire)
             });
-            step(&mut rig.app, &mut t, vec![]);
+            relay_step(&mut rig, &mut t);
             assert!(route::is_relayed(&rig.app.player.session));
             assert!(rig.app.player.session.readout().raw().diag.load_completed);
             check(&mut rig, &relay, &mut t);
@@ -33,7 +33,7 @@ mod relay_bounded {
             ps.readout().raw().diag.net_rx
         );
         poll_until("replacement did not land", || {
-            step(&mut rig.app, t, vec![]);
+            relay_step(rig, t);
             !route::play_pending()
                 && !route::is_relayed(&rig.app.player.session)
                 && is_started(&rig.app.player.session) == Some(true)
@@ -53,7 +53,7 @@ mod relay_bounded {
             if trickle {
                 FEED.dg_net_rx.fetch_add(1, Ordering::Relaxed);
             }
-            step(&mut rig.app, t, vec![]);
+            relay_step(rig, t);
             if route::play_pending() || !route::is_relayed(&rig.app.player.session) {
                 assert!(frame >= 1249, "premature fallback after {frame} frames");
                 break;
@@ -86,7 +86,7 @@ mod relay_bounded {
                 true,
             );
             for _ in 0..1300 {
-                step(&mut rig.app, t, vec![]);
+                relay_step(rig, t);
             }
             let ps = &rig.app.player.session;
             assert_eq!(player::state(ps), player::PlaybackState::Paused);
@@ -98,13 +98,13 @@ mod relay_bounded {
     #[test]
     fn growing_queue_is_progress() {
         run(RelayScript::Accepting, |rig, _, t| {
-            show_picture_at(rig, t, POSITION);
+            *t = show_picture_at(rig, POSITION);
             FEED.hls_rebuffering.store(true, Ordering::Release);
             for i in 1..=563 {
                 let tail = POSITION + i * 1_000_000;
                 FEED.hls_video_tail_ns.store(tail, Ordering::Release);
                 FEED.hls_audio_tail_ns.store(tail, Ordering::Release);
-                step(&mut rig.app, t, vec![]);
+                relay_step(rig, t);
                 let ps = &rig.app.player.session;
                 assert_eq!(
                     player::state(ps),
@@ -120,11 +120,11 @@ mod relay_bounded {
     #[test]
     fn five_short_holds_inside_a_minute() {
         run(RelayScript::Accepting, |rig, relay, t| {
-            show_picture_at(rig, t, POSITION);
+            *t = show_picture_at(rig, POSITION);
             for hold in 1..=5 {
                 FEED.hls_rebuffering.store(true, Ordering::Release);
                 for _ in 0..312 {
-                    step(&mut rig.app, t, vec![]);
+                    relay_step(rig, t);
                     if route::play_pending() || !route::is_relayed(&rig.app.player.session) {
                         assert_eq!(hold, 5, "more than twenty seconds are needed");
                         return handoff(rig, relay, t, POSITION);
@@ -137,7 +137,7 @@ mod relay_bounded {
                 // 312 x 16 ms plus 8 ms for exactly 5 s between changes.
                 *t += 8;
                 FEED.hls_rebuffering.store(false, Ordering::Release);
-                step(&mut rig.app, t, vec![]);
+                relay_step(rig, t);
                 assert_eq!(
                     player::state(&rig.app.player.session),
                     player::PlaybackState::Playing
@@ -152,11 +152,11 @@ mod relay_bounded {
         run(RelayScript::CutAfter(128), |rig, relay, t| {
             let body = relay.read_stream(None, 256);
             assert_eq!(body.len(), 128);
-            show_picture_at(rig, t, POSITION);
+            *t = show_picture_at(rig, POSITION);
             relay.set_script(RelayScript::Gone);
             assert!(relay.read_stream(Some(body.len() as u64), 1).is_empty());
             assert_eq!(relay.stream_requests()[1].0, Some(128));
-            step(&mut rig.app, t, vec![]);
+            relay_step(rig, t);
             handoff(rig, relay, t, POSITION);
         });
     }
@@ -182,7 +182,7 @@ fn relay_bounded_real_header_without_a_picture() {
                 == 4
         });
         assert_eq!(relay.stream_requests().len(), 1);
-        step(&mut rig.app, &mut t, vec![]);
+        relay_step(&mut rig, &mut t);
         relay_bounded::no_picture(&mut rig, &relay, &mut t, false);
     });
 }
