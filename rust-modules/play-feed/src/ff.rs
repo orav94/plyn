@@ -63,7 +63,8 @@ impl DemuxTransport {
 }
 
 /// **How patient the reader is with a progressive body** that goes quiet: the silence that counts
-/// as a cut, and the reopens at the byte reached before the cut is a transport failure.
+/// as a cut, and the reopens at one key (the byte reached, or a relayed source's video tail)
+/// before the cut is a transport failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SourceBudget {
     pub silence: std::time::Duration,
@@ -1247,7 +1248,8 @@ impl HealBudget {
         Self { at: 0, spent: 0, limit }
     }
 
-    /// Charge one reopen at byte `at`, or `false` when the budget there is spent.
+    /// Charge one reopen at key `at` (a byte offset, or a relayed source's video tail), or
+    /// `false` when the budget there is spent.
     pub fn take(&mut self, at: i64) -> bool {
         if self.at != at {
             *self = HealBudget { at, spent: 0, limit: self.limit };

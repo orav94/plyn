@@ -406,9 +406,12 @@ pub struct Shared {
     /// shape of a webOS-5-specific failure (a key the newer pipeline will not accept), which makes
     /// this exactly the case that must be visible.
     pub load_failed: AtomicBool,
-    /// issue #74 D.1.4: set alongside `load_failed` ONLY by the two `NATIVE_LOAD_BUDGET` expiry
-    /// arms in `pump.rs` — never by a synchronous Load refusal (`sf_load` returning 0) or a
-    /// `type=18` pipeline refusal, both of which set `load_failed` alone. This is what lets
+    /// issue #74 D.1.4: set alongside `load_failed` ONLY for a Load that never returned: by the
+    /// two `NATIVE_LOAD_BUDGET` expiry arms in `feed_pump.rs`, or by the player's pump when the
+    /// relay watch passes a bound with the Load still in the native call (`media`'s
+    /// `player/pump.rs`, `FeedCommand::NoteFailure`) — never by a synchronous Load refusal
+    /// (`sf_load` returning 0) or a `type=18` pipeline refusal, both of which set `load_failed`
+    /// alone. This is what lets
     /// `error_shape` tell a k5lp-style hang apart from an ordinary firmware refusal on the wire,
     /// as `FailureKind::LoadTimeout` rather than the generic `FailureKind::TvPipeline`.
     pub load_timed_out: AtomicBool,

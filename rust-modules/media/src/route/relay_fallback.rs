@@ -181,7 +181,7 @@ impl RelayRequestState {
     /// between two physical attempts is nobody's: a reload opens a new Engine with its own
     /// first-picture wait, and an app switch stops the pump for as long as the viewer is away
     /// (the Engine is released on the way out and a new attempt starts on the way back). A
-    /// different attempt starts the watch over, with the holds of the one before it.
+    /// different attempt starts the watch over and drops the holds of the one before it.
     pub(super) fn watch_attempt(&mut self, attempt: Option<super::RouteStartAttempt>) {
         if self.watched != attempt {
             self.watched = attempt;

@@ -464,7 +464,9 @@ pub enum Stage {
 pub struct FailureFlags {
     /// The pipeline refused the Load, or its Load never returned.
     pub load_failed: bool,
-    /// Set beside `load_failed` only by the Load budget expiring: a hang, not a refusal.
+    /// Set beside `load_failed` only for a Load that never returned: the feed's Load budget
+    /// expiring, or the relay watch passing a bound with the Load still in the native call. A
+    /// hang, not a refusal.
     pub load_timed_out: bool,
     /// The producer died before publishing a duration.
     pub demux_failed: bool,
