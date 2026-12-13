@@ -56,12 +56,20 @@ mod reload_door {
             );
             assert_eq!(ps.attempt_view().attempt(), Some(old));
         }
+        // A cut of the outgoing relay is still the replacement's to answer,
+        // even though the installed plan now describes a Standard transcode.
+        FEED_SHARED.demux_io_failed.store(true, Ordering::Release);
+        relay_step(&mut rig, &mut t);
+        assert!(route::relayed_play_replaced(&rig.app.player.session));
+        assert!(rig.app.adapters.player.is_live());
+        assert_eq!(route::take_relay_notice(&mut rig.app.player.session), None);
         rig.answer_held();
         poll_until("the replacement did not start", || {
             relay_step(&mut rig, &mut t);
             let ps = &rig.app.player.session;
             is_started(ps) == Some(true) && ps.attempt_view().attempt() != Some(old)
         });
+        assert!(!route::relayed_play_replaced(&rig.app.player.session));
     }
 
     #[test]
