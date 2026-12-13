@@ -49,6 +49,12 @@ enum Reopen {
     Silent,
     /// The request is read and the connection closed with no answer.
     Refused,
+    /// Accept but send no response head until well past the reader's deadline.
+    LateHead,
+    /// The response head consumes most of the allowance, then no body follows.
+    SlowSilent,
+    /// Only another byte of the header, then close again.
+    Fragment,
 }
 
 const SHORT_HEAD: &[u8] =
@@ -106,6 +112,12 @@ impl ShortBody {
                 if reopen == Reopen::Refused {
                     continue;
                 }
+                if reopen == Reopen::LateHead {
+                    std::thread::sleep(super::test_support::fixture_body_silence() * 3);
+                }
+                if reopen == Reopen::SlowSilent {
+                    std::thread::sleep(super::test_support::fixture_body_silence() * 3 / 4);
+                }
                 let from = head
                     .split("Range: bytes=")
                     .nth(1)
@@ -114,9 +126,9 @@ impl ShortBody {
                     .unwrap_or(0);
                 let rest = match reopen {
                     Reopen::Stuck | Reopen::Refused => &[][..],
-                    Reopen::Silent => &BODY[from.min(BODY.len())..],
+                    Reopen::Silent | Reopen::SlowSilent => &BODY[from.min(BODY.len())..],
                     Reopen::Full200 | Reopen::WrongStart => BODY,
-                    Reopen::Honest => &BODY[from.min(BODY.len())..],
+                    Reopen::Honest | Reopen::LateHead | Reopen::Fragment => &BODY[from.min(BODY.len())..],
                 };
                 let (status, range_from) = match reopen {
                     Reopen::Full200 => ("200 OK", None),
@@ -132,13 +144,17 @@ impl ShortBody {
                     rest.len()
                 )
                 .into_bytes();
-                if reopen == Reopen::Silent {
+                if matches!(reopen, Reopen::Silent | Reopen::SlowSilent) {
                     let _ = s.write_all(&reply);
                     let _ = s.flush();
                     held.push(s);
                     continue;
                 }
-                reply.extend_from_slice(rest);
+                if reopen == Reopen::Fragment {
+                    reply.extend_from_slice(&rest[..1]);
+                } else {
+                    reply.extend_from_slice(rest);
+                }
                 let _ = s.write_all(&reply);
                 let _ = s.flush();
             }
@@ -457,4 +473,78 @@ fn an_unsized_body_whose_cut_the_drain_saw_is_not_reopened() {
         assert_eq!(end, AVERROR_IO);
     });
     assert_eq!(srv.heads().len(), 1, "no reopen: {:?}", srv.heads());
+}
+
+/// Both requests connect. The first gives the start of a body and falls silent. The
+/// second accepts the Range and never answers within the relay's remaining allowance.
+#[test]
+fn relay_bounded_silent_reopen_includes_the_response_head() {
+    let _serial = plx_base::testlock::serial();
+    let silence = super::test_support::fixture_body_silence();
+    let began = std::time::Instant::now();
+    let (got, end, reopens) = read_cut_body(true, Reopen::LateHead, true);
+    let elapsed = began.elapsed();
+    assert!(elapsed < silence * 2 + std::time::Duration::from_millis(150),
+        "two silences of {silence:?}, took {elapsed:?}, got {got:?}, end={end}");
+    assert_eq!((got.as_slice(), end, reopens), (&b"ABCD"[..], AVERROR_IO, 1));
+}
+
+#[test]
+fn relay_bounded_partial_headers_do_not_buy_more_reopens() {
+    let _serial = plx_base::testlock::serial();
+    let (got, end, reopens) = read_cut_body(false, Reopen::Fragment, true);
+    assert_eq!((got.as_slice(), end, reopens), (&b"ABCDE"[..], AVERROR_IO, 1));
+}
+
+#[test]
+fn ordinary_sources_still_wait_for_the_head_and_refill_on_every_byte() {
+    let _serial = plx_base::testlock::serial();
+    for reopen in [Reopen::LateHead, Reopen::Fragment] {
+        let (got, end, _) = read_cut_body(false, reopen, false);
+        assert_eq!((got.as_slice(), end), (BODY, AVERROR_EOF));
+    }
+}
+
+/// Include libavformat's probing and retries, beyond the AVIO callback tests above.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg"]
+fn relay_bounded_demux_cannot_keep_reopening_a_partial_header() {
+    let _serial = plx_base::testlock::serial();
+    let _ffmpeg = super::image_subtitle_tests::bind_host_ffmpeg();
+    let srv = ShortBody::start_with(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n\x1a\x45\xdf\xa3",
+        false, Reopen::Fragment,
+    );
+    crate::player::reset_session_for_test();
+    let mut video = plx_play_feed::aq::aq_new(1 << 20);
+    let mut audio = plx_play_feed::aq::aq_new(1 << 20);
+    let mut hs = plx_net::stream::http_stream_boxed();
+    super::test_support::with_demux_session(|session| {
+        demux(&plx_base::task::OffFrame::for_test(), Origin::http("127.0.0.1", srv.port.into()),
+            "/v1/s/fixture/stream.mkv".into(), "aac".into(),
+            DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE)
+                .for_source(true),
+            session, None, None, SendPtr(&mut *video), SendPtr(&mut *audio), SendPtr(&mut *hs));
+    });
+    plx_net::stream::http_close(&mut *hs);
+    plx_play_feed::aq::aq_destroy(&mut *audio);
+    plx_play_feed::aq::aq_destroy(&mut *video);
+    let failed = plx_play_feed::shared::FEED_SHARED.demux_failed.load(Ordering::Acquire);
+    crate::player::reset_session_for_test();
+    let heads = srv.heads();
+    assert_eq!(heads.len(), 2, "one open and one reopen");
+    assert!(heads[1].contains("Range: bytes=4-"));
+    assert!(failed, "the failure reaches the pump");
+}
+
+#[test]
+fn relay_bounded_late_head_and_silent_body_share_one_reopen_budget() {
+    let _serial = plx_base::testlock::serial();
+    let silence = super::test_support::fixture_body_silence();
+    let began = std::time::Instant::now();
+    let (got, end, reopens) = read_cut_body(false, Reopen::SlowSilent, true);
+    let elapsed = began.elapsed();
+    assert!(elapsed < silence + std::time::Duration::from_millis(150),
+        "one reopen of {silence:?}, took {elapsed:?}");
+    assert_eq!((got.as_slice(), end, reopens), (&b"ABCD"[..], AVERROR_IO, 1));
 }

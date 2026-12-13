@@ -1,0 +1,188 @@
+mod relay_bounded {
+    use super::*;
+    use plx_media::{player, route};
+    use plx_play_feed::shared::FEED_SHARED as FEED;
+
+    const POSITION: i64 = 12_000_000_000;
+
+    fn run(script: RelayScript, check: impl FnOnce(&mut Rig, &RelayRig, &mut u32)) {
+        let _serial = plx_base::testlock::serial();
+        plx_base::eventlog::with_private_log(|| {
+            let relay;
+            let Some(mut rig) = Rig::new() else { return };
+            relay = RelayRig::install(&mut rig, script);
+            let mut t = 0;
+            play_relayed(&mut rig, &mut t);
+            poll_until("Load did not complete", || {
+                FEED.load_completed.load(Ordering::Acquire)
+            });
+            step(&mut rig.app, &mut t, vec![]);
+            assert!(route::is_relayed(&rig.app.player.session));
+            assert!(rig.app.player.session.readout().raw().diag.load_completed);
+            check(&mut rig, &relay, &mut t);
+        });
+    }
+
+    fn handoff(rig: &mut Rig, relay: &RelayRig, t: &mut u32, resume: i64) {
+        let ps = &rig.app.player.session;
+        assert!(
+            route::play_pending() || !route::is_relayed(ps),
+            "still relayed at {t}: {:?}, frames={}, received={}",
+            player::state(ps),
+            ps.readout().raw().frames,
+            ps.readout().raw().diag.net_rx
+        );
+        poll_until("replacement did not land", || {
+            step(&mut rig.app, t, vec![]);
+            !route::play_pending()
+                && !route::is_relayed(&rig.app.player.session)
+                && is_started(&rig.app.player.session) == Some(true)
+        });
+        assert_eq!(
+            route::unpresented_resume_ns(&rig.app.player.session),
+            resume
+        );
+        assert_eq!(relay.opens().len(), 1, "retry spent the relay");
+        let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+        assert_eq!(log.matches("relay notice: player.relay.failed").count(), 1);
+        assert_eq!(route::take_relay_notice(&mut rig.app.player.session), None);
+    }
+
+    pub(super) fn no_picture(rig: &mut Rig, relay: &RelayRig, t: &mut u32, trickle: bool) {
+        for frame in 1..=1250 {
+            if trickle {
+                FEED.dg_net_rx.fetch_add(1, Ordering::Relaxed);
+            }
+            step(&mut rig.app, t, vec![]);
+            if route::play_pending() || !route::is_relayed(&rig.app.player.session) {
+                assert!(frame >= 1249, "premature fallback after {frame} frames");
+                break;
+            }
+        }
+        handoff(rig, relay, t, 0);
+    }
+
+    #[test]
+    fn header_without_a_picture() {
+        run(RelayScript::HeaderThenNothing, |rig, relay, t| {
+            assert_eq!(relay.read_stream(None, 4).len(), 4);
+            no_picture(rig, relay, t, false);
+        });
+    }
+
+    #[test]
+    fn trickle_after_load_without_a_picture() {
+        run(RelayScript::Accepting, |rig, relay, t| {
+            no_picture(rig, relay, t, true)
+        });
+    }
+
+    #[test]
+    fn viewer_pause_can_hold_a_start_without_a_picture() {
+        run(RelayScript::Accepting, |rig, _, t| {
+            player::commit_paused(
+                &mut rig.app.player.session,
+                &mut rig.app.adapters.player,
+                true,
+            );
+            for _ in 0..1300 {
+                step(&mut rig.app, t, vec![]);
+            }
+            let ps = &rig.app.player.session;
+            assert_eq!(player::state(ps), player::PlaybackState::Paused);
+            assert_eq!(ps.readout().raw().frames, 0);
+            assert!(route::is_relayed(ps));
+        });
+    }
+
+    #[test]
+    fn growing_queue_is_progress() {
+        run(RelayScript::Accepting, |rig, _, t| {
+            show_picture_at(rig, t, POSITION);
+            FEED.hls_rebuffering.store(true, Ordering::Release);
+            for i in 1..=563 {
+                let tail = POSITION + i * 1_000_000;
+                FEED.hls_video_tail_ns.store(tail, Ordering::Release);
+                FEED.hls_audio_tail_ns.store(tail, Ordering::Release);
+                step(&mut rig.app, t, vec![]);
+                let ps = &rig.app.player.session;
+                assert_eq!(
+                    player::state(ps),
+                    player::PlaybackState::Buffering,
+                    "frame {i}"
+                );
+                assert_eq!(player::observed_playable_buffer_ms(ps), Some(i));
+                assert!(route::is_relayed(ps));
+            }
+        });
+    }
+
+    #[test]
+    fn five_short_holds_inside_a_minute() {
+        run(RelayScript::Accepting, |rig, relay, t| {
+            show_picture_at(rig, t, POSITION);
+            for hold in 1..=5 {
+                FEED.hls_rebuffering.store(true, Ordering::Release);
+                for _ in 0..312 {
+                    step(&mut rig.app, t, vec![]);
+                    if route::play_pending() || !route::is_relayed(&rig.app.player.session) {
+                        assert_eq!(hold, 5, "more than twenty seconds are needed");
+                        return handoff(rig, relay, t, POSITION);
+                    }
+                    assert_eq!(
+                        player::state(&rig.app.player.session),
+                        player::PlaybackState::Buffering
+                    );
+                }
+                // 312 x 16 ms plus 8 ms for exactly 5 s between changes.
+                *t += 8;
+                FEED.hls_rebuffering.store(false, Ordering::Release);
+                step(&mut rig.app, t, vec![]);
+                assert_eq!(
+                    player::state(&rig.app.player.session),
+                    player::PlaybackState::Playing
+                );
+            }
+            handoff(rig, relay, t, POSITION);
+        });
+    }
+
+    #[test]
+    fn cut_then_gone_resumes_once_at_the_playhead() {
+        run(RelayScript::CutAfter(128), |rig, relay, t| {
+            let body = relay.read_stream(None, 256);
+            assert_eq!(body.len(), 128);
+            show_picture_at(rig, t, POSITION);
+            relay.set_script(RelayScript::Gone);
+            assert!(relay.read_stream(Some(body.len() as u64), 1).is_empty());
+            assert_eq!(relay.stream_requests()[1].0, Some(128));
+            step(&mut rig.app, t, vec![]);
+            handoff(rig, relay, t, POSITION);
+        });
+    }
+}
+
+/// With the bundled libraries bound, even the first GET and the byte counter
+/// belong to the Engine. No manual socket read or simulated callback here.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg"]
+fn relay_bounded_real_header_without_a_picture() {
+    let _serial = plx_base::testlock::serial();
+    let _ffmpeg = plx_media_codecs::host_test_support::bind_host_ffmpeg();
+    plx_base::eventlog::with_private_log(|| {
+        let relay;
+        let Some(mut rig) = Rig::new() else { return };
+        relay = RelayRig::install(&mut rig, RelayScript::HeaderThenNothing);
+        let mut t = 0;
+        play_relayed(&mut rig, &mut t);
+        poll_until("Engine did not read the header", || {
+            plx_play_feed::shared::FEED_SHARED
+                .dg_net_rx
+                .load(Ordering::Relaxed)
+                == 4
+        });
+        assert_eq!(relay.stream_requests().len(), 1);
+        step(&mut rig.app, &mut t, vec![]);
+        relay_bounded::no_picture(&mut rig, &relay, &mut t, false);
+    });
+}
