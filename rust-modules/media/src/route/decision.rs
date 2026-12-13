@@ -13976,9 +13976,8 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
                 None => false,
             };
         let viewer_re_plan = attempt_origin == crate::player::attempt_metrics::Origin::ViewerReconfigure;
-        // What is held says a landing stands unstarted over the play it replaced (every start and
-        // every teardown of that play's Engine retires it); the attempt view cannot, because a
-        // landing empties it.
+        // A held play identifies an unstarted replacement even after another landing.
+        // Only the physical start or teardown retires the outgoing Engine.
         let replaced_play = match (replacing, s.replaced_play.take()) {
             (_, Some(held)) if viewer_re_plan => {
                 retire_unstarted_landing(s);
@@ -13994,8 +13993,17 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             // landing before it at its own door (`retry_declined_uri_source`).
             (_, held) => held,
         };
+        // The plan has no physical attempt yet. During a resume flight the loop still
+        // pumps the outgoing Feed and its samples still belong to that exact address.
+        // Teardown publishes started=false, then begin_attempt_view resets every fact.
+        let attempt_view = if replaced_play.is_some()
+            && replacing_backend == Some(crate::player::attempt_view::Backend::Feed) {
+            s.attempt_view
+        } else {
+            crate::player::attempt_view::AttemptView::EMPTY
+        };
         *s = PlaybackSession {
-            attempt_view: crate::player::attempt_view::AttemptView::EMPTY,
+            attempt_view,
             // A new plan is not a new item or a torn-down engine: the readout's members live
             // exactly as long as the mailbox statics they replace, which nothing here resets.
             readout: s.readout.clone(),
