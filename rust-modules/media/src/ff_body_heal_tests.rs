@@ -113,7 +113,13 @@ impl ShortBody {
                     continue;
                 }
                 if reopen == Reopen::LateHead {
-                    std::thread::sleep(super::test_support::fixture_body_silence() * 3);
+                    // Let Drop join immediately once the reader has given up. The
+                    // test times the read, not the server's remaining silence.
+                    let until = std::time::Instant::now() + super::test_support::fixture_body_silence() * 3;
+                    while std::time::Instant::now() < until {
+                        if stop_t.load(Ordering::Acquire) { return; }
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
                 }
                 if reopen == Reopen::SlowSilent {
                     std::thread::sleep(super::test_support::fixture_body_silence() * 3 / 4);
@@ -547,4 +553,26 @@ fn relay_bounded_late_head_and_silent_body_share_one_reopen_budget() {
     assert!(elapsed < silence + std::time::Duration::from_millis(150),
         "one reopen of {silence:?}, took {elapsed:?}");
     assert_eq!((got.as_slice(), end, reopens), (&b"ABCD"[..], AVERROR_IO, 1));
+}
+
+#[test]
+fn a_new_video_packet_renews_the_relays_one_reopen() {
+    use plx_play_feed::shared::FEED_SHARED;
+    let _serial = plx_base::testlock::serial();
+    let srv = ShortBody::start_with(SHORT_HEAD, false, Reopen::Fragment);
+    let transport = DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE)
+        .for_source(true);
+    let tail = &FEED_SHARED.hls_video_tail_ns;
+    let saved = tail.swap(-1, Ordering::Release);
+    let mut buf = [0u8; 16];
+    let got = with_budgeted_source(srv.port, BODY.len() as i64, transport.body_patience().1, |op| {
+        let mut read = || read_cb(op, buf.as_mut_ptr(), 16);
+        let head = read();
+        let first = read();
+        tail.store(0, Ordering::Release);
+        (head, first, read(), read())
+    });
+    tail.store(saved, Ordering::Release);
+    assert_eq!(got, (4, 1, 1, AVERROR_IO));
+    assert_eq!(srv.heads().len(), 3);
 }
