@@ -3,6 +3,10 @@
 /// header and nothing more. The play ends on the next player with one notice, its subtitle and the
 /// Relay row (reading Off) kept, without asking the failed relay again; the next relayed play
 /// offers both relay rows again and inherits nothing from the earlier reloads.
+///
+/// "Rows offered" is read at the route: the switch is `relay_toggle`, the preset row is present
+/// while `relayed_play` is `Some`. Turning those into menu rows is `more_menu.rs`'s `root_form`,
+/// covered by its own tests, not here. The preset pick is followed to the relay's open request.
 #[test]
 fn relay_cross_lane_subtitle_reloads_then_a_header_without_a_picture() {
     use plx_media::route;
@@ -65,6 +69,8 @@ fn relay_cross_lane_subtitle_reloads_then_a_header_without_a_picture() {
         settle(&mut rig, &mut t, "Relay On again did not land");
         assert_eq!(rows(&rig), (Some(true), true, SUB));
         assert_eq!(relay.opens().len(), 2);
+        let presets = |relay: &RelayRig| relay.opens().iter().map(|o| o.preset).collect::<Vec<_>>();
+        assert_eq!(presets(&relay), [RelayPreset::Auto; 2], "the stored preset before the pick");
 
         // The preset pick re-asks the relay, which now sends its header and then nothing.
         relay.set_script(RelayScript::HeaderThenNothing);
@@ -78,6 +84,7 @@ fn relay_cross_lane_subtitle_reloads_then_a_header_without_a_picture() {
         settle(&mut rig, &mut t, "the preset pick did not land");
         assert_eq!(rows(&rig), (Some(true), true, SUB), "the preset keeps the subtitle");
         assert_eq!(relay.opens().len(), 3);
+        assert_eq!(relay.opens()[2].preset, RelayPreset::BB, "the pick reached the relay's request");
         assert_eq!(relay.read_stream(None, 4).len(), 4);
 
         // The first-picture bound is the new Engine's own: nothing gives the play up early.
@@ -124,6 +131,7 @@ fn relay_cross_lane_subtitle_reloads_then_a_header_without_a_picture() {
         rig.accept_start();
         settle(&mut rig, &mut t, "the next play did not start");
         assert_eq!(relay.opens().len(), 4, "the next play did not ask the relay");
+        assert_eq!(relay.opens()[3].preset, RelayPreset::BB, "the next play keeps the picked preset");
         assert_eq!(rows(&rig).0, Some(true));
         assert!(rows(&rig).1, "the preset row is offered on the next relayed play");
         assert_eq!(route::take_relay_notice(&mut rig.app.player.session), None);

@@ -406,9 +406,10 @@ pub struct Shared {
     /// shape of a webOS-5-specific failure (a key the newer pipeline will not accept), which makes
     /// this exactly the case that must be visible.
     pub load_failed: AtomicBool,
-    /// issue #74 D.1.4: set alongside `load_failed` ONLY for a Load that never returned: by the
-    /// two `NATIVE_LOAD_BUDGET` expiry arms in `feed_pump.rs`, or by the player's pump when the
-    /// relay watch passes a bound with the Load still in the native call (`media`'s
+    /// issue #74 D.1.4: set alongside `load_failed` ONLY for a Load that hung: in `feed_pump.rs`,
+    /// when `NATIVE_LOAD_BUDGET` expires or the native epoch is lost while waiting for the Load
+    /// to return (`load_gate`) or, after it returned, for `loadCompleted`; or by the player's pump
+    /// when the relay watch passes a bound with the Load still in the native call (`media`'s
     /// `player/pump.rs`, `FeedCommand::NoteFailure`) — never by a synchronous Load refusal
     /// (`sf_load` returning 0) or a `type=18` pipeline refusal, both of which set `load_failed`
     /// alone. This is what lets
