@@ -611,3 +611,51 @@ fn video_that_played_renews_the_relays_reopen_across_a_seek() {
     assert_eq!(got, (4, 1, 1, 1), "the cut after the seek is reopened");
     assert_eq!(srv.heads().len(), 3);
 }
+
+/// **The same with no read between the queued video and the seek** (review R1-4). The demux
+/// loop tells the budget where it queues a video AU (`HealBudget::video_queued`, beside the
+/// tail's publication), because a seek taken at the top of its next loop clears the tail before
+/// any read could notice the AU. The steps here are the loop's own, in its order; the loop itself
+/// runs in `relay_layout_tests::a_relayed_cut_after_a_seek_is_reopened_when_video_was_queued_since_the_last_cut`
+/// (the real demuxer, `#[ignore]`d).
+#[test]
+fn queued_video_renews_the_relays_reopen_with_no_read_before_the_seek() {
+    use plx_play_feed::shared::FEED_SHARED;
+    let _serial = plx_base::testlock::serial();
+    let srv = ShortBody::start_with(SHORT_HEAD, false, Reopen::Pair);
+    let transport = DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE)
+        .for_source(true);
+    let tail = &FEED_SHARED.hls_video_tail_ns;
+    let saved = tail.swap(-1, Ordering::Release);
+    let mut buf = [0u8; 16];
+    let got = with_budgeted_source(srv.port, BODY.len() as i64, transport.body_patience().1, |op| {
+        let mut read = |n| read_cb(op, buf.as_mut_ptr(), n);
+        let head = read(16);
+        // The cut after the head: the one reopen, charged before any video.
+        let reopened = read(1);
+        // The AU those bytes held is queued, and the next thing the loop does is a seek.
+        tail.store(40_000_000, Ordering::Release);
+        unsafe { (*(op as *mut AvioState)).heal.video_queued(40_000_000) };
+        tail.store(-1, Ordering::Release);
+        (head, reopened, read(1), read(1))
+    });
+    tail.store(saved, Ordering::Release);
+    assert_eq!(got, (4, 1, 1, 1), "the cut after the seek is reopened");
+    assert_eq!(srv.heads().len(), 3);
+}
+
+/// Queued video is the relay's renewal only: an ordinary source's budget is per byte and is
+/// refilled by bytes, so the loop's call leaves it exactly as it was.
+#[test]
+fn queued_video_does_not_touch_an_ordinary_sources_budget() {
+    let mut ordinary = HealBudget::limited(BODY_HEAL_ATTEMPTS);
+    assert!(ordinary.take(7));
+    ordinary.video_queued(40_000_000);
+    assert_eq!((ordinary.at, ordinary.spent, ordinary.limit), (7, 1, BODY_HEAL_ATTEMPTS));
+    let mut relayed = HealBudget::limited(plx_play_feed::SourceBudget::RELAYED.heal_attempts);
+    relayed.video_queued(40_000_000);
+    assert_eq!((relayed.at, relayed.spent), (0, 0), "nothing charged, nothing to renew");
+    assert!(relayed.take(-1) && !relayed.take(-1));
+    relayed.video_queued(40_000_000);
+    assert!(relayed.take(-1), "video was queued since the charge");
+}

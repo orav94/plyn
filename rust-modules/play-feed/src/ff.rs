@@ -1578,6 +1578,17 @@ impl HealBudget {
             }
         }
     }
+
+    /// The demux loop queued a video AU stamped `pts_ns` (it calls this where it publishes the
+    /// video tail): a relayed source's reopen is whole again at once. [`Self::refill_after_read`]
+    /// alone renews too late: it meets the queued AU at the next read, and a seek the loop takes
+    /// before that read puts the tail back at -1, where an earlier cut may already be charged.
+    /// An ordinary source's budget is not touched: it refills at each byte, as it always did.
+    pub fn video_queued(&mut self, pts_ns: i64) {
+        if self.relayed() && self.spent > 0 {
+            *self = HealBudget { at: pts_ns, spent: 0, limit: self.limit };
+        }
+    }
 }
 
 /// Reopen at the delivered byte through the same path a seek takes. Carry the
@@ -8166,6 +8177,7 @@ pub fn demux(
                         }
                         PUSHED_ANY.store(true, Ordering::Relaxed);
                         session.media().publish(DemuxEffect::VideoTailNs(pts));
+                        state.heal.video_queued(pts);
                         headroom.video_pushed(pts);
                     } else if si == ai && FEED_AUDIO.load(Ordering::Relaxed) {
                         let ast = *streams.add(ai as usize);
