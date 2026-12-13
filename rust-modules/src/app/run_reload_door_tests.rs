@@ -65,6 +65,46 @@ mod reload_door {
     }
 
     #[test]
+    fn rejected_resume_keeps_the_outgoing_route_and_its_attempt() {
+        let _serial = plx_base::testlock::serial();
+        let _relay;
+        let refuse = Arc::new(AtomicBool::new(false));
+        let gate = refuse.clone();
+        let Some(mut rig) = Rig::serving_with(move |r| {
+            if gate.load(Ordering::Acquire) && r.contains("/decision?") {
+                return "!503".into();
+            }
+            reload_queue(r, true)
+        }) else {
+            return;
+        };
+        _relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        let mut t = picture(&mut rig);
+        let identity = |ps: &route::PlaybackSession| {
+            (
+                route::sess(ps),
+                route::is_relayed(ps),
+                ps.attempt_view().attempt(),
+                ps.planned_feed_offer(),
+                route::cur_audio_sid(ps),
+            )
+        };
+        let before = identity(&rig.app.player.session);
+        flip_off(&mut rig);
+        assert!(route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+        refuse.store(true, Ordering::Release);
+        relay_step(&mut rig, &mut t);
+        assert!(route::resume_flight_outstanding());
+        poll_until("resume did not settle", || {
+            relay_step(&mut rig, &mut t);
+            !route::resume_flight_outstanding()
+        });
+        assert_eq!(identity(&rig.app.player.session), before);
+        assert_eq!(route::control_phase_label(), "Stable");
+        assert_eq!(is_started(&rig.app.player.session), Some(true));
+    }
+
+    #[test]
     fn a_quality_edit_in_flight_still_replaces_the_live_engine() {
         let _serial = plx_base::testlock::serial();
         plx_base::eventlog::with_private_log(|| {
