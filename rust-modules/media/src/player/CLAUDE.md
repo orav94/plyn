@@ -686,7 +686,8 @@ something.
   returned does not tear the Engine down (that teardown would join the Load on the frame
   thread): the pump raises the feed's Load-timeout flags (`FeedCommand::NoteFailure`) and the
   next frame's `load_failed` branch hands the play on, parking the Load. The app's loop pumps
-  only a started play, so the watch does not run between a landing and its start.
+  only a started play. A re-plan that lands over a live Feed keeps that Feed addressed, so
+  the loop continues to pump it while the replacement prepares its resume.
   **A relayed play being replaced is not failing** (`route::relayed_play_replaced`: relayed, and a
   play request pending, e.g. the player menu's Relay preset pick): the new request's
   `begin_attempt` gave it a fresh `OpenRecovery`, so a refusal or a starvation of the OLD source
