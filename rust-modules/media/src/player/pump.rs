@@ -7104,6 +7104,21 @@ mod end_of_film_tests {
     }
 
     #[test]
+    fn early_end_complete_audio_tail_keeps_the_normal_end() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::with_media(40 * S, 120 * S).hushed();
+        // This producer fills the queues itself. Publish their final timestamps
+        // as the real demuxer does before it sets EOF on both lanes.
+        FEED_SHARED.hls_video_tail_ns.store((40 * S / V_STEP_NS - 1) * V_STEP_NS, Relaxed);
+        FEED_SHARED.hls_audio_tail_ns.store((120 * S / A_STEP_NS - 1) * A_STEP_NS, Relaxed);
+        rig.producer_done();
+        assert!(rig.run_until(|r| crate::player::ended(&r.ps) == Some(true)
+            || crate::player::state(&r.ps) == crate::player::PlaybackState::Error));
+        assert_eq!(crate::player::ended(&rig.ps), Some(true));
+        assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
+    }
+
+    #[test]
     fn early_end_offset_at_the_real_end_finishes_normally() {
         let _serial = plx_base::testlock::serial();
         let mut rig = Rig::with_media(40 * S, 40 * S).hushed();

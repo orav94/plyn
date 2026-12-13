@@ -805,7 +805,7 @@ fn matroska(seconds: usize, header_duration: bool, sized: bool, hold_open: bool)
     let scratch = Scratch::new("early-end");
     let path = scratch.0.join("short.mkv");
     let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=1",
+    cmd.args(["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=1",
         "-t", "180", "-c:v", "libx264", "-threads", "1", "-g", "1", "-cluster_time_limit", "500"]);
     let mut bytes = if header_duration {
         assert!(cmd.arg(&path).status().unwrap().success());
@@ -902,4 +902,23 @@ fn early_end_ts_sync_loss_is_a_read_error_even_inside_the_margin() {
     let code = log.split_once("ff: demux read failed r=").unwrap().1
         .split_whitespace().next().unwrap().parse::<i32>().unwrap();
     assert!(code < 0 && code != AVERROR_EOF, "{code}");
+}
+
+#[test]
+#[ignore = "requires bundled FFmpeg and ffmpeg CLI"]
+fn early_end_complete_audio_outlasts_video_by_80s() {
+    let _serial = plx_base::testlock::serial();
+    let _ffmpeg = super::image_subtitle_tests::bind_host_ffmpeg();
+    let scratch = Scratch::new("early-end-av");
+    let path = scratch.0.join("av.mkv");
+    assert!(Command::new("ffmpeg").args(["-loglevel", "error", "-f", "lavfi", "-t", "100",
+        "-i", "testsrc2=size=160x90:rate=1", "-f", "lavfi", "-t", "180", "-i",
+        "sine=frequency=440:sample_rate=48000", "-c:v", "libx264", "-threads", "1",
+        "-g", "1", "-c:a", "aac"]).arg(&path).status().unwrap().success());
+    FEED_SHARED.duration_ns.store(0, Ordering::Relaxed);
+    let (aus, _, log) = demux_video_aus(Virtual::flat(std::fs::read(path).unwrap()), usize::MAX);
+    assert_eq!(aus, 100);
+    assert!(FEED_SHARED.duration_ns.load(Ordering::Relaxed) >= 180_000_000_000);
+    assert!(FEED_SHARED.hls_audio_tail_ns.load(Ordering::Acquire) >= 179_000_000_000);
+    assert!(!FEED_SHARED.demux_io_failed.load(Ordering::Acquire), "{log}");
 }
