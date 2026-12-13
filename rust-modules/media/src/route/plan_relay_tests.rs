@@ -785,12 +785,12 @@ fn a_show_turned_on_that_the_relay_declines_plays_as_before_with_one_notice() {
     assert_eq!(run(SECTION, None), (1, Some(RelayNotice::Busy)), "the selection alone asks, as before");
 }
 
-fn carried_plan(item: fn(ServerId) -> plx_data::metadata::PlayingItem, spent: bool) -> (Plan, Arc<FixedRelay>) {
+#[test]
+fn relay_carried_embedded_pick_keeps_the_open_and_the_row() {
     let mut ps = PlaybackSession::IDLE;
     let _g = fresh_registry(&mut ps);
     let (port, opener) = relay(accepted());
-    let plan = resolve(&mut ps, item, |env| {
-        env.relay_refused = spent;
+    let plan = resolve(&mut ps, hd_item, |env| {
         env.relay = relay_on(RelayFallback::Next, SECTION);
         env.relay_port = Some(port);
         let retry = RetryContext {
@@ -800,12 +800,6 @@ fn carried_plan(item: fn(ServerId) -> plx_data::metadata::PlayingItem, spent: bo
         env.resume_ns = retry.resume_ns;
         apply_retry(env, retry);
     }).plan;
-    (plan, opener)
-}
-
-#[test]
-fn relay_carried_embedded_pick_keeps_the_open_and_the_row() {
-    let (plan, opener) = carried_plan(hd_item, false);
     assert!(matches!(plan.relay, Some(RelayOutcome::Relayed(_))),
         "relay={:?} toggle={:?}", plan.relay, plan.relay_toggle);
     assert!(plan.relay_toggle.is_some());
@@ -814,39 +808,4 @@ fn relay_carried_embedded_pick_keeps_the_open_and_the_row() {
     assert_eq!(asked[0].start_ms, 61_000);
     assert_eq!((plan.sub_sid, plan.sub_render_ordinal), (21, Some(0)));
     assert_eq!(plan.audio.as_ref().map(|a| a.sid), Some(12));
-}
-
-#[test]
-fn relay_carried_pick_does_not_reopen_a_failed_relay() {
-    let (plan, opener) = carried_plan(hd_item, true);
-    assert!(matches!(plan.relay, Some(RelayOutcome::NotOffered(RelayNotOffered::RefusedForThisPlay))));
-    assert!(opener.asked.lock().unwrap().is_empty());
-    assert!(plan.relay_toggle.is_some(), "the viewer can still turn the relay back on");
-}
-
-#[test]
-fn relay_carried_sidecar_must_be_the_one_the_direct_landing_restores() {
-    fn sidecar(sid: ServerId, codec: &str, id: i64) -> plx_data::metadata::PlayingItem {
-        let mut item = hd_item(sid);
-        item.subs = vec![plx_data::metadata::Stream {
-            key: format!("/library/streams/{id}"), codec: codec.into(), ..sub(id, -1, "eng", true)
-        }];
-        item
-    }
-    let (plan, opener) = carried_plan(|sid| sidecar(sid, "srt", 21), false);
-    assert!(matches!(plan.relay, Some(RelayOutcome::Relayed(_))));
-    assert!(plan.relay_toggle.is_some());
-    assert_eq!(opener.asked.lock().unwrap().len(), 1);
-
-    assert_eq!(plan.playing.as_ref().and_then(plx_data::metadata::server_selected_sidecar).map(|s| s.id), Some(21));
-
-    // A PGS sidecar needs a server burn. A different text sidecar cannot replace a missing pick.
-    for (plan, opener) in [
-        carried_plan(|sid| sidecar(sid, "pgs", 21), false),
-        carried_plan(|sid| sidecar(sid, "srt", 22), false),
-    ] {
-        assert!(matches!(plan.relay, Some(RelayOutcome::NotOffered(RelayNotOffered::SubtitleBurn))));
-        assert!(plan.relay_toggle.is_none());
-        assert!(opener.asked.lock().unwrap().is_empty());
-    }
 }

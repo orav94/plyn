@@ -5,8 +5,7 @@
 //! frames until the release machine has run), through the real `pump()` over the host sink on the
 //! relayed flight rig. The re-plan replaces the live player the way it replaces a live
 //! Experimental one: the outgoing Engine is released, one new Load opens at the viewer's position,
-//! and the old demuxer never reads that position. The carried-track cases supply the
-//! Part's audio and subtitle streams through the metadata cache.
+//! and the old demuxer never reads that position.
 
 use super::flight_tests::Rig;
 use super::*;
