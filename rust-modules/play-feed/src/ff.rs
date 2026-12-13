@@ -7998,13 +7998,15 @@ pub fn demux(
                     if frame_read_failed(&mut state, r) {
                         // A corrupt Matroska cluster can yield EOF even with a complete
                         // HTTP body. Check the container clock for either kind of body.
-                        // An unsized transcode may have only the session's duration.
-                        let (last, duration) = if dur > 0 {
-                            (headroom.video_last_ns, dur.saturating_mul(1000))
+                        // The transcode starts at zero even when the container
+                        // declares the full film duration. Both duration sources
+                        // use content time, as does the playhead in the readout.
+                        let base = session.clock().display_base_ns().max(0);
+                        let last = headroom.video_last_ns.saturating_add(base);
+                        let duration = if dur > 0 {
+                            dur.saturating_mul(1000)
                         } else {
-                            // Session time includes the offset of a restarted transcode.
-                            let base = session.clock().display_base_ns().max(0);
-                            (headroom.video_last_ns.saturating_add(base), session.clock().duration_ns())
+                            session.clock().duration_ns()
                         };
                         let short = (dur > 0 || state.size < 0) && headroom.video_first_ns.is_some()
                             && plx_playback_contract::feed::ended_early(last, duration);

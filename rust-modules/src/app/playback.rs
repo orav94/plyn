@@ -1689,8 +1689,9 @@ impl NextReason {
     }
 }
 
-/// Stop the outgoing session before requesting its successor. A viewer press
-/// or normal completion finishes the item. For a countdown, check the latest
+/// Return false when nothing is queued or the handoff is refused. Stop the
+/// outgoing engine here because a live engine prevents its successor starting.
+/// A viewer press or normal completion finishes the item. For a countdown, check the latest
 /// position against the marker that raised the tile or the normal end tail.
 /// The stop takes this flag before the replacement overwrites the item IDs.
 pub(crate) fn play_up_next(

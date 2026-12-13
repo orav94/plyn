@@ -110,7 +110,8 @@ pub fn is_shown(slot: crate::player_hud::ControlSlot) -> bool {
 
 /// Per-frame tick: arm the countdown the moment the tile appears, and forget everything about it
 /// once the segment is over. Shift the deadline by each paused or loading
-/// interval, including the interval up to the first tick after resume.
+/// interval. Hold the frame that first notices the pause as well as the
+/// interval up to the first tick after resume.
 ///
 /// It arms on APPEARANCE, never on focus: the tile's whole promise is that it starts the next
 /// episode on its own. Focus only ever [`cancel`]s it.

@@ -40,7 +40,7 @@ use super::attempt_view::PlaybackState;
 pub struct PlayerReadout {
     /// The pump's derived UI state, published once a frame.
     state: PlaybackState,
-    /// The pipeline drained to its end of stream and the pump has seen it.
+    /// A normal end stays latched. An early drain also records whether recovery took it.
     end: StreamEnd,
     /// A native start is queued behind the previous object's still-running `Unload`.
     start_queued: bool,

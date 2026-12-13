@@ -1469,6 +1469,11 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     if early || ps.readout().raw().flags.demux_io_failed {
         if early {
             use plx_playback_contract::feed::{FailureFlag, FeedCommand};
+            super::log(&format!(
+                "EOS early: playpos={}s/{}s → source failure",
+                ps.readout().raw().playpos_ns / 1_000_000_000,
+                super::duration_ns(ps).unwrap_or(0) / 1_000_000_000
+            ));
             ps.step_readout(super::readout::ReadoutEvent::Taken { edge: super::readout::Edge::EarlyEnd });
             // The same failure must reach the attempt's final sample, so the
             // viewer gets PlaybackInterrupted even without an AVIO error.
