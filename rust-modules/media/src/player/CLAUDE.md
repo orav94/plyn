@@ -660,7 +660,7 @@ something.
   **A relayed play is ruled on before the ladder** (`OpenFacts::relayed`, `route::is_relayed`): its
   bytes are the PC shader relay's, so no rung that asks the server to convert the original applies.
   Any refusal of it, before or after its first picture (a Load refusal, a timeout, a stall, a source
-  failure, and a relayed play held Buffering past `route::relay_fallback::RELAY_STARVED_MS`), is
+  failure, or the relay watch firing), is
   `RecoveryEffect::NextPlayer`: nothing spent, state `Opening`, the codec-probe retry skipped. The pump
   releases the Engine (`stop_for_replacement`) and leaves the adapter's released-attempt notice, the
   slot a failed Experimental play uses (`PlayerAdapter::hand_off_released_relay`), and the app's drain
@@ -668,7 +668,21 @@ something.
   relay spent for the request (`BackendPolicy::relay_failed`; Experimental too under the "Standard"
   fallback), at the playhead (else the request's resume), with the viewer's pause, tracks and speed,
   and one notice a request (`route::take_relay_notice`, raised as the TV toast). Its reader gives a
-  silent source up sooner (`plx_play_feed::SourceBudget::RELAYED`: 8 s, one reopen).
+  silent source up sooner (`plx_play_feed::SourceBudget::RELAYED`: 8 s, one reopen with another
+  8 s including connection and headers; only video queued since the reopen renews it). The watch
+  (`route::relay_starved`, sampled in `pump_frame` ahead of the constructor gate) is one Engine's:
+  it runs from the first started pump tick of a physical attempt, including the wait for the
+  constructor, and a new attempt (a reload, the return from an app switch) starts it over. It
+  allows 20 s for a first picture excluding a viewer's pause. Then it allows 8 s of Buffering
+  without bytes or a growing playable queue, or 20 s of Buffering in any minute. A hold whose
+  queue grows every frame is exempt from both Buffering limits. A seek in flight (Seeking) is not
+  sampled; once it has settled, Buffering with no frame yet is judged by the same rules as any
+  other hold (bytes received and playable queue): 8 s of silence or 20 s in a minute hand it on,
+  a queue that grows every frame is exempt, a trickle without a picture is not. A bound that passes while the Load thread has not
+  returned does not tear the Engine down (that teardown would join the Load on the frame
+  thread): the pump raises the feed's Load-timeout flags (`FeedCommand::NoteFailure`) and the
+  next frame's `load_failed` branch hands the play on, parking the Load. The app's loop pumps
+  only a started play, so the watch does not run between a landing and its start.
   **A relayed play being replaced is not failing** (`route::relayed_play_replaced`: relayed, and a
   play request pending, e.g. the player menu's Relay preset pick): the new request's
   `begin_attempt` gave it a fresh `OpenRecovery`, so a refusal or a starvation of the OLD source

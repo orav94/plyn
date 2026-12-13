@@ -289,9 +289,10 @@ fn observe(ps: &mut PlaybackSession, frames: u64, state: crate::player::Playback
 }
 
 /// **A relayed play held Buffering after its picture is starved after the bound**
-/// ([`super::super::relay_fallback::RELAY_STARVED_MS`]), once per hold; a hold before the first
-/// picture (the open's own bounds answer it), a play that is not relayed and a relayed play that
-/// plays are never starved.
+/// ([`super::super::relay_fallback::RELAY_STARVED_MS`]), once per hold. A hold before the first
+/// picture is not this clause's: the first-picture bound answers it, at 20 s, not at these 8 s
+/// (and the open's own bounds when they are passed first). A play that is not relayed and a
+/// relayed play that plays are never starved.
 #[test]
 fn a_relayed_play_held_buffering_after_its_picture_is_starved_after_the_bound() {
     use super::super::relay_fallback::RELAY_STARVED_MS;

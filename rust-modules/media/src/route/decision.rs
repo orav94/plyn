@@ -13324,19 +13324,50 @@ fn request_after_release(ps: &mut PlaybackSession,
         crate::player::report::AttemptOrigin::Recovery, None, true, None, 0)
 }
 
-/// **A relayed play starved**: held Buffering after its first picture for longer than the relay's
-/// bound ([`super::relay_fallback::RELAY_STARVED_MS`]), on this frame (`now_ms`, the pump's tick).
-/// The Auto supervisor does not watch a relayed play (it is not an Auto Original), so the
-/// progressive hold would otherwise hold it for as long as the relay trickles; this bound, not an
-/// HLS exit, ends it, and the pump hands the play to the next player. Before the first picture the
-/// open's own bounds answer a relay that starves it, and both reach the same handoff: the Load
-/// budget (`LoadRefusal::TimedOut`: Load's return, then `loadCompleted`, 20 s each) and the reader's
-/// silence (`SourceBudget::RELAYED`). A relay that trickles bytes after `loadCompleted` without
-/// ever giving a picture is bounded by neither.
+/// **One sample of the relayed play's watch** ([`super::relay_fallback`]), on this frame
+/// (`now_ms`, the pump's tick): `true` on the frame one of its bounds is passed, and the pump
+/// hands the play to the next player. The bounds: no first picture 20 s after the first frame
+/// this Engine was pumped, whatever arrives meanwhile (a viewer's pause suspends the wait); after
+/// a picture, Buffering for [`super::relay_fallback::RELAY_STARVED_MS`] with no byte received and
+/// no growth of the playable queue, or for more than 20 s in total inside any minute. A hold
+/// whose queue grows on every frame is filling and is left alone, however long. The Auto
+/// supervisor does not watch a relayed play (it is not an Auto Original), so without this the
+/// progressive hold would hold it for as long as the relay trickles; the open's own bounds (the
+/// Load budget, the reader's silence) still answer first when they are passed first.
+///
+/// The watch is one Engine's (the physical attempt of the session's attempt view). A re-plan owns
+/// the outcome of the play it replaces ([`relayed_play_replaced`]). A seek clears the frame count
+/// but not the session's first picture, so it does not restart the first-picture wait. While the
+/// seek is in flight the readout reads Seeking and nothing is sampled (the seek watchdog and the
+/// reader answer a seek the relay cannot serve). Once it has settled, Buffering with no new frame
+/// is sampled like any other hold, with the bytes received and the playable queue: eight silent
+/// seconds, or more than twenty in a minute, hand the play on, and a queue that grows on every
+/// frame is filling however long. A relay that trickles bytes without a picture is therefore
+/// bounded by the 20 s total, not freed by its trickle. A viewer's pause with nothing in flight
+/// reads Paused and is not counted. The queued span is the playable audio/video overlap, not
+/// allocated queue bytes.
 pub fn relay_starved(ps: &mut PlaybackSession, now_ms: u32) -> bool {
-    let holding = is_relayed(ps) && ps.readout().raw().frames > 0
-        && crate::player::state(ps) == plx_playback_contract::readout::PlaybackState::Buffering;
-    ps.relay_request.starved(now_ms, holding)
+    use super::relay_fallback::RelayFrame;
+    use plx_playback_contract::readout::PlaybackState;
+    let attempt = ps.attempt_view().attempt();
+    ps.relay_request.watch_attempt(attempt);
+    let sample = if !is_relayed(ps) || relayed_play_replaced(ps) {
+        RelayFrame::Inactive
+    } else {
+        let raw = ps.readout().raw();
+        let state = crate::player::state(ps);
+        if raw.frames == 0 && crate::player::seen_frame(ps) != Some(true) {
+            RelayFrame::Opening { paused: state == PlaybackState::Paused }
+        } else if state != PlaybackState::Buffering {
+            RelayFrame::Playing
+        } else {
+            RelayFrame::Buffering {
+                received: raw.diag.net_rx,
+                queued_ms: crate::player::observed_playable_buffer_ms(ps).unwrap_or(0),
+            }
+        }
+    };
+    ps.relay_request.starved(now_ms, sample)
 }
 
 /// **A relayed play a newer resolve is replacing**: the play on screen is relayed and a resolve the

@@ -1389,6 +1389,32 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
             return;
         }
     }
+    // Start the relay's first-picture budget even while the constructor is
+    // outstanding. Waiting until after its gate would restart the allowance at
+    // Load return. A stall uses the same release and retry as a source failure.
+    if crate::route::relay_starved(ps, now) {
+        if !ps.readout().raw().load.load_thread_finished {
+            // Sampled ahead of the Load gate, the watch can pass a bound while the Load is still
+            // inside the native call. Handing the play on from here would tear the Engine down
+            // with the Load unfinished, and a teardown joins an unfinished Load on this thread
+            // unless the Load was timed out first (`NativeStop::unblock_join_close`): a Load that
+            // never returns would freeze the app at the deadline. So the verdict is delivered as
+            // the Load's own timeout: the two flags the feed's budget publishes go up in the
+            // feed's mailbox, and the next frame's `load_failed` branch runs the ladder with
+            // `LoadRefusal::TimedOut` (for a relayed play, the next player), whose teardown parks
+            // the Load instead of joining it.
+            use plx_playback_contract::feed::{FailureFlag, FeedCommand};
+            super::log("relay: a bound passed with the Load still in the native call; timing the Load out");
+            pa.feed_command(FeedCommand::NoteFailure(FailureFlag::LoadTimedOut));
+            pa.feed_command(FeedCommand::NoteFailure(FailureFlag::LoadFailed));
+            set_state(ps, PlaybackState::Connecting);
+            return;
+        }
+        let loading = ps.readout().raw().load.loading();
+        let run = recover_failed_open(ps, loading, super::recovery::LoadRefusal::Stalled, None, "");
+        finish_open_recovery(ps, pa, run);
+        return;
+    }
     // A constructor still in flight reports the Load budget gate's timeout (the feed runs the
     // gate); no route decision below may treat it as a callable object.
     if let plx_playback_contract::feed::CtorGate::Awaiting { timeout } = pa.feed_ctor_gate() {
@@ -1436,14 +1462,6 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // failed the way the same server's Original probe had failed forty seconds earlier, and this
     // line raised the failure read-out on a stream that had been working. A failed recovery is
     // worth a second reload; it is not worth the playback.
-    // A relayed play the relay starves is the relay's failure, after the same bound as its reader's
-    // silence: the hold would otherwise wait for it as long as it trickles.
-    if crate::route::relay_starved(ps, now) {
-        let loading = ps.readout().raw().load.loading();
-        let run = recover_failed_open(ps, loading, super::recovery::LoadRefusal::Stalled, None, "");
-        finish_open_recovery(ps, pa, run);
-        return;
-    }
     // A worker may publish a more specific terminal code immediately before this generic Release
     // flag. Acquire is the matching hand-off; the failure derivation can then report the transaction cause
     // instead of racing it into the generic producer bucket.

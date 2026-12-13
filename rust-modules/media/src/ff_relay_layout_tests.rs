@@ -588,6 +588,12 @@ fn arm(declared_v: u8, subtitle: i32) {
 
 impl Lanes {
     fn start(origin: plx_plex::plex::Origin, path: &str, caps: Caps) -> Lanes {
+        Lanes::start_as(origin, path, caps, false)
+    }
+
+    /// [`Lanes::start`] with the reader's patience of a relayed source (`SourceBudget::RELAYED`:
+    /// 8 s of silence, one reopen) when `relayed`, else of every other source, as `start` always was.
+    fn start_as(origin: plx_plex::plex::Origin, path: &str, caps: Caps, relayed: bool) -> Lanes {
         let (video_cap, audio_cap) = match caps {
             Caps::Wide => crate::player::engine::aq_caps(),
             Caps::Narrow => (48 * 1024, 16 * 1024),
@@ -607,7 +613,7 @@ impl Lanes {
             let off = plx_base::task::OffFrame::for_test();
             plx_base::eventlog::with_private_log(|| {
                 super::test_support::with_demux_session(|session| {
-                    demux(&off, origin, path, "ac3".into(), DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE), session, None, None, vp, ap, hp)
+                    demux(&off, origin, path, "ac3".into(), DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE).for_source(relayed), session, None, None, vp, ap, hp)
                 });
                 *log.lock().unwrap() = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
             })
@@ -1066,4 +1072,153 @@ fn a_live_relay_stream_is_measured() {
     }
     let at: Vec<(usize, Option<u64>, Duration)> = log.seen().iter().map(|s| (s.conn, s.range, s.at.duration_since(began))).collect();
     eprintln!("live: total {:?}, {} connections; requests (connection, range, sent at) {at:?}", began.elapsed(), log.conns.load(Ordering::Acquire));
+}
+
+// -- a relayed source cut twice, with video queued between the cuts (relay-bounded) ----------------
+
+/// How much of a slot a cut answer delivers: the Cluster's own header, no access unit.
+const CUT_AFTER: usize = 64;
+
+/// A relay whose answer to every seek is cut: a Range request for the first byte of a slot gets
+/// [`CUT_AFTER`] bytes of it and a close, with the whole rest promised in `Content-Length`. The
+/// reopen that follows (the byte after the cut) is held until `release`, then served to the end,
+/// as every other request is.
+struct CuttingRelay {
+    port: u16,
+    ranges: Arc<Mutex<Vec<Option<u64>>>>,
+    release: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+}
+
+impl CuttingRelay {
+    fn start(body: Vec<u8>, slots: Vec<u64>) -> CuttingRelay {
+        let (body, slots) = (Arc::new(body), Arc::new(slots));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).expect("set_nonblocking");
+        let ranges = Arc::new(Mutex::new(Vec::new()));
+        let (release, stop) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (seen, go, end) = (ranges.clone(), release.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !end.load(Ordering::Acquire) {
+                match plx_base::testnet::accept(&listener) {
+                    Ok((s, _)) => {
+                        let (body, slots, seen, go, end) = (body.clone(), slots.clone(), seen.clone(), go.clone(), end.clone());
+                        std::thread::spawn(move || CuttingRelay::serve(s, &body, &slots, &seen, &go, &end));
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(1)),
+                    Err(_) => break,
+                }
+            }
+        });
+        CuttingRelay { port, ranges, release, stop }
+    }
+
+    fn serve(mut s: std::net::TcpStream, body: &[u8], slots: &[u64], seen: &Mutex<Vec<Option<u64>>>,
+        release: &AtomicBool, stop: &AtomicBool) {
+        let size = body.len();
+        while let Some(head) = read_head(&mut s) {
+            let range = range_of(&head);
+            seen.lock().unwrap().push(range);
+            let from = range.unwrap_or(0) as usize;
+            let cut = range.is_some_and(|n| slots.contains(&n));
+            if range.is_some_and(|n| slots.iter().any(|slot| slot + CUT_AFTER as u64 == n)) {
+                while !release.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            let status = match range {
+                Some(_) => format!("206 Partial Content\r\nContent-Range: bytes {from}-{}/{size}", size - 1),
+                None => "200 OK".to_owned(),
+            };
+            let head = format!("HTTP/1.1 {status}\r\nContent-Type: video/x-matroska\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\n\r\n", size - from);
+            if s.write_all(head.as_bytes()).is_err() {
+                return;
+            }
+            if cut {
+                let _ = s.write_all(&body[from..from + CUT_AFTER]);
+                return;
+            }
+            for chunk in body[from..].chunks(16 * 1024) {
+                if stop.load(Ordering::Acquire) || s.write_all(chunk).is_err() {
+                    return;
+                }
+            }
+        }
+    }
+
+    fn ranges(&self) -> Vec<Option<u64>> {
+        self.ranges.lock().unwrap().clone()
+    }
+}
+
+impl Drop for CuttingRelay {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+/// **Video queued since a cut renews a relayed source's one reopen, also when the next thing
+/// the demuxer does is a seek** (relay-bounded, review R1-4). A relayed source has one reopen per
+/// cut, renewed by video queued since it was charged, not by bytes (`HealBudget`). The seek's
+/// flush puts the published video tail back at -1, where a cut before any picture was charged.
+///
+/// The run: a seek whose answer is cut before any video (the reopen is charged with no video
+/// queued) and whose reopen is held; a second seek is armed while the demuxer waits in that read;
+/// the reopen then delivers the first group's keyframe, which is queued, and the demuxer takes the
+/// second seek at the top of its next loop, with no read in between. The second seek's answer is
+/// cut the same way. That cut is a new one: it is reopened and the seek lands on its keyframe.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn a_relayed_cut_after_a_seek_is_reopened_when_video_was_queued_since_the_last_cut() {
+    let _g = plx_base::testlock::serial();
+    let Some(fx) = fixture("recut") else { return };
+    let layout = fixed_layout(&fx.source, Padding::Small, 0);
+    arm(2, -1);
+    let (first, second) = (2u64, 4u64);
+    let slot = |n: u64| layout.slot_at(n);
+    let relay = CuttingRelay::start(layout.bytes.clone(), vec![slot(first), slot(second)]);
+    let origin = plx_plex::plex::Origin::http("127.0.0.1", i32::from(relay.port));
+    let mut lanes = Lanes::start_as(origin, "/v1/s/fixture/stream.mkv", Caps::Narrow, true);
+    let _ = lanes.first_video();
+    lanes.wait_parked();
+    let until = Instant::now() + DEADLINE;
+    // The first seek: its answer is cut, and the demuxer waits in the held reopen.
+    FEED_SHARED.seek_to_ns.store(first as i64 * GROUP_MS * NS_PER_MS, Ordering::Release);
+    while relay.ranges().len() < 3 {
+        let _ = lanes.pop();
+        assert!(Instant::now() < until && !lanes.finished(), "the first seek's cut was not reopened: {:?}", relay.ranges());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(relay.ranges(), [None, Some(slot(first)), Some(slot(first) + CUT_AFTER as u64)], "the seek, its cut, the one reopen");
+    // The second seek, armed during that read; then the reopen is answered.
+    FEED_SHARED.seek_to_ns.store(second as i64 * GROUP_MS * NS_PER_MS, Ordering::Release);
+    relay.release.store(true, Ordering::Release);
+    let mut popped = Vec::new();
+    let landed = loop {
+        match lanes.pop() {
+            Some(au) if au.video && au.pts_ms >= second as i64 * GROUP_MS => break Some(au),
+            Some(au) => popped.push(au),
+            None if lanes.finished() && lanes.lanes_empty() => break None,
+            None => {
+                assert!(Instant::now() < until, "neither a landing nor an end: {:?}", relay.ranges());
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    };
+    let ranges = relay.ranges();
+    let events = lanes.events.lock().unwrap().clone();
+    eprintln!("recut: requests {ranges:?}, landed {landed:?}, io_failed={}", FEED_SHARED.demux_io_failed.load(Ordering::Acquire));
+    assert!(
+        popped.iter().any(|a| a.video && a.key && a.pts_ms == first as i64 * GROUP_MS),
+        "PRECONDITION: the first seek's keyframe was queued before the second seek was taken: {popped:?}",
+    );
+    assert_eq!(
+        ranges,
+        [None, Some(slot(first)), Some(slot(first) + CUT_AFTER as u64), Some(slot(second)), Some(slot(second) + CUT_AFTER as u64)],
+        "the cut after the second seek is reopened; events:\n{events}",
+    );
+    let landed = landed.expect("the second seek lands");
+    assert_eq!((landed.pts_ms, landed.key), (second as i64 * GROUP_MS, true), "on its group's keyframe");
+    assert!(!FEED_SHARED.demux_io_failed.load(Ordering::Acquire), "no transport failure");
 }

@@ -200,5 +200,20 @@ route and leaves the relay. A play that has gained a transcode session is not re
 A relayed stream that fails after it was planned is not handled here: the relay's fallback
 (`rust-modules/media/src/route/relay_fallback.rs`, and "A relayed play is ruled on before the
 ladder" in `rust-modules/media/src/player/CLAUDE.md`) hands the play to the next player
-(`RecoveryEffect::NextPlayer`; a relayed source silent for `RELAY_STARVED_MS`, 8 s, counts as
-failed) with one notice per request.
+(`RecoveryEffect::NextPlayer`) with one notice per request.
+
+The bound on a relayed play (`route::relay_starved`, one watch per Engine, sampled by the pump
+each frame): the first picture has 20 seconds from the first frame the started Engine is pumped,
+even if bytes keep arriving. A viewer's pause suspends that wait. After a picture, the watch
+fires on 8 seconds of Buffering without new bytes or growth in the playable queue, or on more
+than 20 seconds of Buffering in any rolling minute. A hold whose queue grows on every frame is
+filling and is left alone, however long. A seek in flight is not sampled; once it has settled,
+Buffering with no frame yet is judged by the same rules as any other hold (bytes received and
+playable queue), so a relay that trickles bytes without a picture is still handed on at the
+20 seconds. A new Engine (a reload, the return from an app switch)
+starts the watch over. A bound that passes while the native Load has not returned is delivered
+as that Load's timeout, so the teardown parks the Load instead of joining it on the frame
+thread. The reader itself allows 8 seconds of silence and one reopen with another
+8 seconds including connection and response headers, so an accepted and silent reopen fails
+within about 16 seconds. Only video queued since the reopen renews that allowance: header bytes
+do not.

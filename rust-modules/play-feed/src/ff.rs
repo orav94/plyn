@@ -55,7 +55,8 @@ impl DemuxTransport {
     }
 
     /// What the progressive reader's [`AvioState`] is given from this transport: the silence that
-    /// counts as a cut, and the reopen budget at one byte.
+    /// counts as a cut, and the reopen budget (an ordinary source's is per byte, a relayed
+    /// source's per queued video: [`HealBudget`]).
     pub fn body_patience(&self) -> (std::time::Duration, HealBudget) {
         (self.budget.silence, HealBudget::limited(self.budget.heal_attempts))
     }
@@ -73,9 +74,12 @@ impl SourceBudget {
     /// Every source but the relay's: 15 s of silence, then three reopens.
     pub const ORDINARY: Self = Self { silence: BODY_SILENCE, heal_attempts: BODY_HEAL_ATTEMPTS };
     /// A relayed source (CONTRACT, "First byte"): 8 s of silence is a cut, then one reopen, then
-    /// the failure that hands the play to the next player. A relay that goes silent is let go after
-    /// 8 s, or about 16 s when its one reopen is accepted and then silent too, where the ordinary
-    /// budget (15 s, three reopens) would freeze the picture for up to a minute.
+    /// the failure that hands the play to the next player. The reopen has one deadline of the same
+    /// 8 s, from its connect through the response head to its first body byte (a relayed seek's
+    /// request has it too, to its response head), so a relay that goes silent is let go after 8 s,
+    /// or about 16 s when its one reopen is accepted and then silent too, where the ordinary
+    /// budget (15 s, three reopens) would freeze the picture for up to a minute. Bytes alone do
+    /// not renew the reopen: a video AU queued since it was charged does (`HealBudget`).
     pub const RELAYED: Self = Self { silence: std::time::Duration::from_secs(8), heal_attempts: 1 };
 
     pub fn for_source(relayed: bool) -> Self {
@@ -1218,12 +1222,16 @@ pub struct AvioState {
 
 /// Reopens [`read_cb`] has spent at one byte of a cut body, across calls: libavformat retries a
 /// failed read with a fresh call, so a budget per call let a cut no reopen crosses be reopened
-/// round after round and then read as the end of the file. A byte read refills it.
+/// round after round and then read as the end of the file. A byte read refills an ordinary
+/// source's budget. A relayed source's is keyed on the last video timestamp queued instead of
+/// the byte, and only video queued since the reopen was charged renews it, so bytes that carry
+/// no picture (a partial header) buy no second reopen (`take_for_body`, `video_queued`).
 #[derive(Clone, Copy)]
 pub struct HealBudget {
     pub at: i64,
     pub spent: u8,
-    /// Reopens allowed at one byte ([`SourceBudget::heal_attempts`]).
+    /// Reopens allowed at one byte, or for a relayed source at one queued video timestamp
+    /// ([`SourceBudget::heal_attempts`]).
     pub limit: u8,
 }
 
@@ -1234,7 +1242,7 @@ impl Default for HealBudget {
 }
 
 impl HealBudget {
-    /// A budget of `limit` reopens at one byte.
+    /// A budget of `limit` reopens at one key (the byte, or a relayed source's video tail).
     pub fn limited(limit: u8) -> Self {
         Self { at: 0, spent: 0, limit }
     }
@@ -1541,8 +1549,58 @@ pub const BODY_HEAL_ATTEMPTS: u8 = 3;
 /// How long a direct-play socket read waits for a byte before the transfer counts as cut.
 const BODY_SILENCE: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// Reopen the source at the byte reached, through the same path a seek takes.
-fn heal_at_offset(s: &mut AvioState) -> bool {
+impl HealBudget {
+    /// The transport passes the two source budgets to AVIO as a silence and
+    /// a limit. The limit identifies the policy even with a shortened silence.
+    fn relayed(&self) -> bool {
+        self.limit == SourceBudget::RELAYED.heal_attempts
+    }
+
+    /// An ordinary body's budget is per byte offset and refills at each byte. On the relay
+    /// the key is the last video AU timestamp this demux session published: a partial
+    /// header (including bytes drained into the bounce) moves the offset but cannot change
+    /// that timestamp, so it buys no second reopen. A seek clears the video tail to -1.
+    fn take_for_body(&mut self, off: i64, observer: &dyn DemuxObserver) -> bool {
+        if self.relayed() {
+            let Some(clocks) = observer.hls_buffer_clocks() else { return false; };
+            self.take(clocks.video_tail_ns)
+        } else {
+            self.take(off)
+        }
+    }
+
+    /// A read that brought bytes: an ordinary body's budget is whole again. The relay's is
+    /// whole again only once a video AU was queued since its reopen was charged. The key
+    /// alone cannot say so at the next cut: every seek puts the tail back at -1, where a
+    /// cut before the first picture (or after an earlier seek) was already charged.
+    fn refill_after_read(&mut self, observer: &dyn DemuxObserver) {
+        if !self.relayed() {
+            *self = HealBudget::limited(self.limit);
+        } else if self.spent > 0 {
+            let queued = observer.hls_buffer_clocks().map_or(-1, |clocks| clocks.video_tail_ns);
+            if queued >= 0 && queued != self.at {
+                *self = HealBudget { at: queued, spent: 0, limit: self.limit };
+            }
+        }
+    }
+
+    /// The demux loop queued a video AU stamped `pts_ns` (it calls this where it publishes the
+    /// video tail): a relayed source's reopen is whole again at once. [`Self::refill_after_read`]
+    /// alone renews too late: it meets the queued AU at the next read, and a seek the loop takes
+    /// before that read puts the tail back at -1, where an earlier cut may already be charged.
+    /// An ordinary source's budget is not touched: it refills at each byte, as it always did.
+    pub fn video_queued(&mut self, pts_ns: i64) {
+        if self.relayed() && self.spent > 0 {
+            *self = HealBudget { at: pts_ns, spent: 0, limit: self.limit };
+        }
+    }
+}
+
+/// Reopen at the delivered byte through the same path a seek takes. Carry the
+/// relay's absolute deadline through the response head to its first body read.
+fn heal_at_offset(s: &mut AvioState, deadline: &mut Option<std::time::Instant>) -> bool {
+    if !s.heal.take_for_body(s.off, s.observer.as_ref()) { return false; }
+    *deadline = s.heal.relayed().then(|| std::time::Instant::now() + s.body_silence);
     let at = s.off;
     plx_base::eventlog::log(&format!("ff: body ended early at byte {at} of {}, reopening there", s.size));
     seek_cb(s as *mut AvioState as *mut c_void, at, SEEK_SET) == at
@@ -1551,6 +1609,7 @@ fn heal_at_offset(s: &mut AvioState) -> bool {
 pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
     unsafe {
         let s = &mut *(op as *mut AvioState);
+        let mut reopen_deadline = None;
         loop {
             // interrupt: bail out of a blocked read on teardown (aborted) only. A seek does NOT
             // interrupt the read — the demux thread services it itself between two av_read_frame
@@ -1572,8 +1631,9 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
                 // reset or an early close), not by this read. The bounce is empty, so `s.off` is
                 // the first byte not yet delivered: reopen there as a cut read would. `seek_cb`
                 // clears `io_failed` on success and refuses a reopen that is not a 206 from the
-                // byte; the per-offset budget bounds a server that keeps cutting.
-                if s.may_heal_at_offset() && s.heal.take(s.off) && heal_at_offset(s) {
+                // byte; the budget (per offset, or per queued video on the relay) bounds a
+                // server that keeps cutting.
+                if s.may_heal_at_offset() && heal_at_offset(s, &mut reopen_deadline) {
                     continue;
                 }
                 return AVERROR_IO;
@@ -1610,7 +1670,10 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
             // silent that long while the PMS catches up, and cannot be reopened at a byte (its
             // restart would answer 200 from the head). It keeps the pre-heal behaviour.
             let direct_play = s.acquisition.is_none();
-            let silence_deadline = (s.may_heal_at_offset() && blocking_deadline.is_none()).then(|| std::time::Instant::now() + s.body_silence);
+            let silence_deadline = reopen_deadline.or_else(|| {
+                (s.may_heal_at_offset() && blocking_deadline.is_none())
+                    .then(|| std::time::Instant::now() + s.body_silence)
+            });
             let live_deadline = blocking_deadline.map(|deadline| deadline.at).or(silence_deadline);
             // Both sources use the same three-way return — >0 bytes, 0 clean end, <0 error — so
             // the EOF decision below stays one branch rather than one per transport.
@@ -1710,7 +1773,7 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
                 // checkpoint and deadlines bound the transfer, but `cs.seek` reopens through
                 // `start()` with neither, and a failed segment is the HLS retry policy's to answer.
                 // The plaintext socket heals sized bodies only (see the silence deadline above).
-                if s.may_heal_at_offset() && s.heal.take(s.off) && heal_at_offset(s) {
+                if s.may_heal_at_offset() && heal_at_offset(s, &mut reopen_deadline) {
                     continue;
                 }
                 if let Src::Curl(cs) = &mut s.src {
@@ -1718,7 +1781,7 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
                         .body_failure()
                         .is_some_and(|f| matches!(f.rc, 18 | 55 | 56 | 92));
                     let inside = s.off >= 0 && (s.size < 0 || s.off < s.size);
-                    if direct_play && cut && inside && s.heal.take(s.off) {
+                    if direct_play && cut && inside && s.heal.take_for_body(s.off, s.observer.as_ref()) {
                         if cs.seek(s.off) {
                             continue;
                         }
@@ -1733,7 +1796,7 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
             // rather than resetting it): reopen at the byte reached. One that no reopen crosses is
             // still not the end of the file: it is the transfer failing, for the pump to answer.
             if r == 0 && direct_play && s.size > 0 && s.off >= 0 && s.off < s.size {
-                if s.heal.take(s.off) && heal_at_offset(s) {
+                if heal_at_offset(s, &mut reopen_deadline) {
                     continue;
                 }
                 plx_base::eventlog::log(&format!(
@@ -1752,7 +1815,7 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
             if let Some(watchdog) = &mut s.transport_watchdog {
                 watchdog.reset();
             }
-            s.heal = HealBudget::limited(s.heal.limit);
+            s.heal.refill_after_read(s.observer.as_ref());
             s.body_active_us = s
                 .body_active_us
                 .saturating_add(elapsed_since(read_started).as_micros().max(1) as u64);
@@ -1842,7 +1905,7 @@ pub extern "C" fn seek_cb(op: *mut c_void, offset: i64, whence: c_int) -> i64 {
                     path: &from,
                     credentials: None,
                     range_from: Some(target),
-                    deadline: None,
+                    deadline: s.heal.relayed().then(|| reopen_began + s.body_silence),
                     same_origin_only: false,
                     credential_gate: s.credential_gate,
                 };
@@ -8120,6 +8183,7 @@ pub fn demux(
                         }
                         PUSHED_ANY.store(true, Ordering::Relaxed);
                         session.media().publish(DemuxEffect::VideoTailNs(pts));
+                        state.heal.video_queued(pts);
                         headroom.video_pushed(pts);
                     } else if si == ai && FEED_AUDIO.load(Ordering::Relaxed) {
                         let ast = *streams.add(ai as usize);

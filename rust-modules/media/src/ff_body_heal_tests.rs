@@ -49,6 +49,14 @@ enum Reopen {
     Silent,
     /// The request is read and the connection closed with no answer.
     Refused,
+    /// Accept but send no response head until well past the reader's deadline.
+    LateHead,
+    /// The response head consumes most of the allowance, then no body follows.
+    SlowSilent,
+    /// Only another byte of the header, then close again.
+    Fragment,
+    /// Two more bytes, then close again: one read of a byte can succeed between two cuts.
+    Pair,
 }
 
 const SHORT_HEAD: &[u8] =
@@ -106,6 +114,18 @@ impl ShortBody {
                 if reopen == Reopen::Refused {
                     continue;
                 }
+                if reopen == Reopen::LateHead {
+                    // Let Drop join immediately once the reader has given up. The
+                    // test times the read, not the server's remaining silence.
+                    let until = std::time::Instant::now() + super::test_support::fixture_body_silence() * 3;
+                    while std::time::Instant::now() < until {
+                        if stop_t.load(Ordering::Acquire) { return; }
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                }
+                if reopen == Reopen::SlowSilent {
+                    std::thread::sleep(super::test_support::fixture_body_silence() * 3 / 4);
+                }
                 let from = head
                     .split("Range: bytes=")
                     .nth(1)
@@ -114,9 +134,9 @@ impl ShortBody {
                     .unwrap_or(0);
                 let rest = match reopen {
                     Reopen::Stuck | Reopen::Refused => &[][..],
-                    Reopen::Silent => &BODY[from.min(BODY.len())..],
+                    Reopen::Silent | Reopen::SlowSilent => &BODY[from.min(BODY.len())..],
                     Reopen::Full200 | Reopen::WrongStart => BODY,
-                    Reopen::Honest => &BODY[from.min(BODY.len())..],
+                    Reopen::Honest | Reopen::LateHead | Reopen::Fragment | Reopen::Pair => &BODY[from.min(BODY.len())..],
                 };
                 let (status, range_from) = match reopen {
                     Reopen::Full200 => ("200 OK", None),
@@ -132,13 +152,19 @@ impl ShortBody {
                     rest.len()
                 )
                 .into_bytes();
-                if reopen == Reopen::Silent {
+                if matches!(reopen, Reopen::Silent | Reopen::SlowSilent) {
                     let _ = s.write_all(&reply);
                     let _ = s.flush();
                     held.push(s);
                     continue;
                 }
-                reply.extend_from_slice(rest);
+                if reopen == Reopen::Fragment {
+                    reply.extend_from_slice(&rest[..1]);
+                } else if reopen == Reopen::Pair {
+                    reply.extend_from_slice(&rest[..rest.len().min(2)]);
+                } else {
+                    reply.extend_from_slice(rest);
+                }
                 let _ = s.write_all(&reply);
                 let _ = s.flush();
             }
@@ -457,4 +483,179 @@ fn an_unsized_body_whose_cut_the_drain_saw_is_not_reopened() {
         assert_eq!(end, AVERROR_IO);
     });
     assert_eq!(srv.heads().len(), 1, "no reopen: {:?}", srv.heads());
+}
+
+/// Both requests connect. The first gives the start of a body and falls silent. The
+/// second accepts the Range and never answers within the relay's remaining allowance.
+#[test]
+fn relay_bounded_silent_reopen_includes_the_response_head() {
+    let _serial = plx_base::testlock::serial();
+    let silence = super::test_support::fixture_body_silence();
+    let began = std::time::Instant::now();
+    let (got, end, reopens) = read_cut_body(true, Reopen::LateHead, true);
+    let elapsed = began.elapsed();
+    assert!(elapsed < silence * 2 + std::time::Duration::from_millis(150),
+        "two silences of {silence:?}, took {elapsed:?}, got {got:?}, end={end}");
+    assert_eq!((got.as_slice(), end, reopens), (&b"ABCD"[..], AVERROR_IO, 1));
+}
+
+#[test]
+fn relay_bounded_partial_headers_do_not_buy_more_reopens() {
+    let _serial = plx_base::testlock::serial();
+    let (got, end, reopens) = read_cut_body(false, Reopen::Fragment, true);
+    assert_eq!((got.as_slice(), end, reopens), (&b"ABCDE"[..], AVERROR_IO, 1));
+}
+
+#[test]
+fn ordinary_sources_still_wait_for_the_head_and_refill_on_every_byte() {
+    let _serial = plx_base::testlock::serial();
+    for reopen in [Reopen::LateHead, Reopen::Fragment] {
+        let (got, end, _) = read_cut_body(false, reopen, false);
+        assert_eq!((got.as_slice(), end), (BODY, AVERROR_EOF));
+    }
+}
+
+/// Include libavformat's probing and retries, beyond the AVIO callback tests above.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg"]
+fn relay_bounded_demux_cannot_keep_reopening_a_partial_header() {
+    let _serial = plx_base::testlock::serial();
+    let _ffmpeg = super::image_subtitle_tests::bind_host_ffmpeg();
+    let srv = ShortBody::start_with(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n\x1a\x45\xdf\xa3",
+        false, Reopen::Fragment,
+    );
+    crate::player::reset_session_for_test();
+    let mut video = plx_play_feed::aq::aq_new(1 << 20);
+    let mut audio = plx_play_feed::aq::aq_new(1 << 20);
+    let mut hs = plx_net::stream::http_stream_boxed();
+    super::test_support::with_demux_session(|session| {
+        demux(&plx_base::task::OffFrame::for_test(), Origin::http("127.0.0.1", srv.port.into()),
+            "/v1/s/fixture/stream.mkv".into(), "aac".into(),
+            DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE)
+                .for_source(true),
+            session, None, None, SendPtr(&mut *video), SendPtr(&mut *audio), SendPtr(&mut *hs));
+    });
+    plx_net::stream::http_close(&mut *hs);
+    plx_play_feed::aq::aq_destroy(&mut *audio);
+    plx_play_feed::aq::aq_destroy(&mut *video);
+    let failed = plx_play_feed::shared::FEED_SHARED.demux_failed.load(Ordering::Acquire);
+    crate::player::reset_session_for_test();
+    let heads = srv.heads();
+    assert_eq!(heads.len(), 2, "one open and one reopen");
+    assert!(heads[1].contains("Range: bytes=4-"));
+    assert!(failed, "the failure reaches the pump");
+}
+
+#[test]
+fn relay_bounded_late_head_and_silent_body_share_one_reopen_budget() {
+    let _serial = plx_base::testlock::serial();
+    let silence = super::test_support::fixture_body_silence();
+    let began = std::time::Instant::now();
+    let (got, end, reopens) = read_cut_body(false, Reopen::SlowSilent, true);
+    let elapsed = began.elapsed();
+    assert!(elapsed < silence + std::time::Duration::from_millis(150),
+        "one reopen of {silence:?}, took {elapsed:?}");
+    assert_eq!((got.as_slice(), end, reopens), (&b"ABCD"[..], AVERROR_IO, 1));
+}
+
+#[test]
+fn a_new_video_packet_renews_the_relays_one_reopen() {
+    use plx_play_feed::shared::FEED_SHARED;
+    let _serial = plx_base::testlock::serial();
+    let srv = ShortBody::start_with(SHORT_HEAD, false, Reopen::Fragment);
+    let transport = DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE)
+        .for_source(true);
+    let tail = &FEED_SHARED.hls_video_tail_ns;
+    let saved = tail.swap(-1, Ordering::Release);
+    let mut buf = [0u8; 16];
+    let got = with_budgeted_source(srv.port, BODY.len() as i64, transport.body_patience().1, |op| {
+        let mut read = || read_cb(op, buf.as_mut_ptr(), 16);
+        let head = read();
+        let first = read();
+        tail.store(0, Ordering::Release);
+        (head, first, read(), read())
+    });
+    tail.store(saved, Ordering::Release);
+    assert_eq!(got, (4, 1, 1, AVERROR_IO));
+    assert_eq!(srv.heads().len(), 3);
+}
+
+/// **Video that played renews the relay's one reopen, wherever the tail stands at the next cut.**
+/// Every seek clears the published video tail to -1 (`ff.rs`, the seek's flush), so the tail a cut
+/// meets after a seek is the one the cut before any picture met. The first cut here is charged
+/// with no video queued; a video AU is then queued and a read succeeds; a seek clears the tail; and
+/// the next cut is a new one, not the spent budget of the first.
+#[test]
+fn video_that_played_renews_the_relays_reopen_across_a_seek() {
+    use plx_play_feed::shared::FEED_SHARED;
+    let _serial = plx_base::testlock::serial();
+    let srv = ShortBody::start_with(SHORT_HEAD, false, Reopen::Pair);
+    let transport = DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE)
+        .for_source(true);
+    let tail = &FEED_SHARED.hls_video_tail_ns;
+    let saved = tail.swap(-1, Ordering::Release);
+    let mut buf = [0u8; 16];
+    let got = with_budgeted_source(srv.port, BODY.len() as i64, transport.body_patience().1, |op| {
+        let mut read = |n| read_cb(op, buf.as_mut_ptr(), n);
+        let head = read(16);
+        // The cut after the head: the one reopen, charged before any video.
+        let reopened = read(1);
+        tail.store(40_000_000, Ordering::Release);
+        // The reopened connection's second byte: a read that succeeds with video queued.
+        let played = read(1);
+        tail.store(-1, Ordering::Release);
+        (head, reopened, played, read(1))
+    });
+    tail.store(saved, Ordering::Release);
+    assert_eq!(got, (4, 1, 1, 1), "the cut after the seek is reopened");
+    assert_eq!(srv.heads().len(), 3);
+}
+
+/// **The same with no read between the queued video and the seek** (review R1-4). The demux
+/// loop tells the budget where it queues a video AU (`HealBudget::video_queued`, beside the
+/// tail's publication), because a seek taken at the top of its next loop clears the tail before
+/// any read could notice the AU. The steps here are the loop's own, in its order; the loop itself
+/// runs in `relay_layout_tests::a_relayed_cut_after_a_seek_is_reopened_when_video_was_queued_since_the_last_cut`
+/// (the real demuxer, `#[ignore]`d).
+#[test]
+fn queued_video_renews_the_relays_reopen_with_no_read_before_the_seek() {
+    use plx_play_feed::shared::FEED_SHARED;
+    let _serial = plx_base::testlock::serial();
+    let srv = ShortBody::start_with(SHORT_HEAD, false, Reopen::Pair);
+    let transport = DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE)
+        .for_source(true);
+    let tail = &FEED_SHARED.hls_video_tail_ns;
+    let saved = tail.swap(-1, Ordering::Release);
+    let mut buf = [0u8; 16];
+    let got = with_budgeted_source(srv.port, BODY.len() as i64, transport.body_patience().1, |op| {
+        let mut read = |n| read_cb(op, buf.as_mut_ptr(), n);
+        let head = read(16);
+        // The cut after the head: the one reopen, charged before any video.
+        let reopened = read(1);
+        // The AU those bytes held is queued, and the next thing the loop does is a seek.
+        tail.store(40_000_000, Ordering::Release);
+        unsafe { (*(op as *mut AvioState)).heal.video_queued(40_000_000) };
+        tail.store(-1, Ordering::Release);
+        (head, reopened, read(1), read(1))
+    });
+    tail.store(saved, Ordering::Release);
+    assert_eq!(got, (4, 1, 1, 1), "the cut after the seek is reopened");
+    assert_eq!(srv.heads().len(), 3);
+}
+
+/// Queued video is the relay's renewal only: an ordinary source's budget is per byte and is
+/// refilled by bytes, so the loop's call leaves it exactly as it was.
+#[test]
+fn queued_video_does_not_touch_an_ordinary_sources_budget() {
+    let mut ordinary = HealBudget::limited(BODY_HEAL_ATTEMPTS);
+    assert!(ordinary.take(7));
+    ordinary.video_queued(40_000_000);
+    assert_eq!((ordinary.at, ordinary.spent, ordinary.limit), (7, 1, BODY_HEAL_ATTEMPTS));
+    let mut relayed = HealBudget::limited(plx_play_feed::SourceBudget::RELAYED.heal_attempts);
+    relayed.video_queued(40_000_000);
+    assert_eq!((relayed.at, relayed.spent), (0, 0), "nothing charged, nothing to renew");
+    assert!(relayed.take(-1) && !relayed.take(-1));
+    relayed.video_queued(40_000_000);
+    assert!(relayed.take(-1), "video was queued since the charge");
 }
