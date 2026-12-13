@@ -147,6 +147,37 @@ mod relay_bounded {
         });
     }
 
+    /// **A seek that settles and then shows no frame is bounded while bytes trickle** (review
+    /// R1-2). An in-place seek clears the frame count and keeps the session's first picture; once
+    /// it has settled (an accepted native Seek settles before its first new position) nothing is in
+    /// flight, the seek watchdog is over and the readout reads Buffering with no frame. A relay
+    /// that then trickles bytes without a picture never runs out the reader's silence, so the
+    /// watch has to count the wait: more than 20 s of it hands the play on, at the seek's playhead.
+    #[test]
+    fn a_settled_seek_without_a_frame_is_bounded_while_bytes_trickle() {
+        const SEEKED: i64 = 40_000_000_000;
+        run(RelayScript::Accepting, |rig, relay, t| {
+            *t = show_picture_at(rig, POSITION);
+            // What the applied seek leaves in the Feed's facts: the count of post-seek frames at
+            // zero, the playhead at the target, the session's first picture kept.
+            FEED.frames.store(0, Ordering::Relaxed);
+            FEED.playpos_ns.store(SEEKED, Ordering::Relaxed);
+            for frame in 1..=1300 {
+                FEED.dg_net_rx.fetch_add(1, Ordering::Relaxed);
+                relay_step(rig, t);
+                let ps = &rig.app.player.session;
+                if route::play_pending() || !route::is_relayed(ps) {
+                    assert!(frame >= 1250, "premature fallback after {frame} frames");
+                    return handoff(rig, relay, t, SEEKED);
+                }
+                assert_eq!(player::state(ps), player::PlaybackState::Buffering, "frame {frame}");
+                assert_eq!(ps.readout().raw().frames, 0, "frame {frame}");
+                assert_eq!(player::seen_frame(ps), Some(true), "frame {frame}");
+            }
+            handoff(rig, relay, t, SEEKED);
+        });
+    }
+
     /// The host `sf_load` held inside the native call, and the release a frame that waits for it
     /// would otherwise never get: the watchdog lets the Load go once one frame has run for
     /// `STUCK`, and says that it had to.
