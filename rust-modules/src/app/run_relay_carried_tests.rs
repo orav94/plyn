@@ -17,14 +17,15 @@ fn relay_carried_on_lands_in_the_app_loop() {
     impl Drop for Reset {
         fn drop(&mut self) {
             route::restore_relay_engine(RelayEngine::Off);
+            plx_play_feed::ffi_host::force_clocksink_for_test(false);
             route::unseed_memory_for_test::<RelayChoiceEntry>();
         }
     }
 
     let _serial = plx_base::testlock::serial();
+    let _reset = Reset;
     let Some(mut rig) = Rig::serving_with(show_fixture) else { return };
     let _session = seated_with_empty_memory("relay-carried");
-    let _reset = Reset;
     route::seed_memory_for_test::<RelayChoiceEntry>(&session::Session {
         client_id: "cid-1".into(), account_token: "acct".into(), ..Default::default()
     });
@@ -33,18 +34,22 @@ fn relay_carried_on_lands_in_the_app_loop() {
     let recorder = Arc::new(Recorder(Mutex::new(Vec::new())));
     rig.app.player.session.install_relay_port(route::RelayPort::new(recorder.clone()));
     rig.play_show_episode_one();
+    plx_play_feed::ffi_host::force_clocksink_for_test(true);
     rig.accept_start();
     let mut t = 0;
     poll_until("first Load did not settle", || {
         step(&mut rig.app, &mut t, Vec::new());
         route::pending_route_start().is_none()
     });
+    assert_eq!(route::control_phase_label(), "Stable");
+    assert!(rig.app.adapters.player.is_live());
     rig.pick_subtitle(1015);
     let ps = &mut rig.app.player.session;
     assert_eq!(route::cur_sub_sid(ps), 1015);
     assert_eq!(route::relay_toggle(ps), Some(false));
     assert!(route::request_viewer_reconfigure(ps, rig.app.runtime.metadata_mut(),
         route::ViewerReconfigure::Relay(true), Some(17_000_000_000), Some(false)));
+    // Stop at the landing. The recording opener serves no media for a subsequent frame.
     poll_until("Relay On did not land", || {
         step(&mut rig.app, &mut t, Vec::new());
         !route::play_pending()
