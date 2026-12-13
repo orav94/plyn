@@ -49,10 +49,14 @@ fn relay_carried_on_lands_in_the_app_loop() {
     assert_eq!(route::relay_toggle(ps), Some(false));
     assert!(route::request_viewer_reconfigure(ps, rig.app.runtime.metadata_mut(),
         route::ViewerReconfigure::Relay(true), Some(17_000_000_000), Some(false)));
-    // Stop at the landing. The recording opener serves no media for a subsequent frame.
     poll_until("Relay On did not land", || {
         step(&mut rig.app, &mut t, Vec::new());
         !route::play_pending()
+    });
+    // step omits the loop’s release poll. Retire the outgoing object before the rig drops.
+    poll_until("outgoing release did not finish", || {
+        poll_player_release(&mut rig.app);
+        !rig.app.adapters.player.release_busy()
     });
     assert_eq!((route::relay_toggle(&rig.app.player.session), recorder.0.lock().unwrap().clone()),
         (Some(true), vec![17_000]));
