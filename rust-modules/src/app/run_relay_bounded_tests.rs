@@ -147,6 +147,106 @@ mod relay_bounded {
         });
     }
 
+    /// The host `sf_load` held inside the native call, and the release a frame that waits for it
+    /// would otherwise never get: the watchdog lets the Load go once one frame has run for
+    /// `STUCK`, and says that it had to.
+    struct HeldLoad {
+        frame_began: Arc<Mutex<std::time::Instant>>,
+        done: Arc<AtomicBool>,
+        fired: Arc<AtomicBool>,
+        watchdog: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl HeldLoad {
+        const STUCK: Duration = Duration::from_secs(3);
+
+        fn hold() -> Self {
+            plx_play_feed::ffi_host::hold_load_for_test();
+            let frame_began = Arc::new(Mutex::new(std::time::Instant::now()));
+            let (done, fired) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+            let (began, stop, tell) = (frame_began.clone(), done.clone(), fired.clone());
+            let watchdog = plx_base::task::spawn_small_keeping("held-load-watchdog", move || {
+                while !stop.load(Ordering::Acquire) {
+                    if began.lock().unwrap().elapsed() >= Self::STUCK {
+                        tell.store(true, Ordering::Release);
+                        plx_play_feed::ffi_host::release_load_for_test();
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+            .expect("held Load watchdog");
+            Self { frame_began, done, fired, watchdog: Some(watchdog) }
+        }
+
+        /// One frame of the loop, timed for the watchdog.
+        fn step(&self, rig: &mut Rig, t: &mut u32) {
+            *self.frame_began.lock().unwrap() = std::time::Instant::now();
+            relay_step(rig, t);
+        }
+
+        fn fired(&self) -> bool {
+            self.fired.load(Ordering::Acquire)
+        }
+    }
+
+    impl Drop for HeldLoad {
+        fn drop(&mut self) {
+            self.done.store(true, Ordering::Release);
+            plx_play_feed::ffi_host::release_load_for_test();
+            if let Some(watchdog) = self.watchdog.take() {
+                plx_base::task::join("held-load-watchdog", watchdog);
+            }
+        }
+    }
+
+    /// **The first-picture bound passes while the native Load has not returned** (review R1-1).
+    /// The watch is sampled ahead of the Load gate, so it can be the first to give the play up;
+    /// the teardown of a play whose Load is still inside the native call joins that Load on the
+    /// frame thread unless the Load was first timed out, and a Load that never returns then
+    /// freezes the app at the deadline. The frame that passes the bound must return by itself,
+    /// with the Load parked, the relay not asked again and the play no longer the relay's.
+    #[test]
+    fn a_load_that_never_returns_does_not_freeze_the_deadline_frame() {
+        let _serial = plx_base::testlock::serial();
+        plx_base::eventlog::with_private_log(|| {
+            let relay;
+            let Some(mut rig) = Rig::new() else { return };
+            relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+            let held = HeldLoad::hold();
+            let mut t = 0;
+            play_relayed(&mut rig, &mut t);
+            poll_until("the Load did not reach the native call", || {
+                plx_play_feed::ffi_host::load_in_flight_for_test()
+            });
+            let mut frames = 0;
+            while route::is_relayed(&rig.app.player.session) && !route::play_pending() {
+                frames += 1;
+                assert!(frames <= 1300, "no fallback 20 s after the start");
+                held.step(&mut rig, &mut t);
+            }
+            assert!(!held.fired(), "the deadline frame waited for the held Load (frame {frames})");
+            assert!(frames >= 1249, "premature fallback after {frames} frames");
+            assert!(
+                rig.app.adapters.player.has_abandoned_load(),
+                "the unfinished Load is parked, not joined"
+            );
+            for _ in 0..5 {
+                held.step(&mut rig, &mut t);
+            }
+            assert!(!held.fired(), "a later frame waited for the held Load");
+            assert_eq!(relay.opens().len(), 1, "the relay is spent for the request");
+            let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+            assert_eq!(log.matches("relay notice: player.relay.failed").count(), 1);
+            // The Load returns at last: its object is released on a later frame.
+            drop(held);
+            poll_until("the returned Load was not reaped", || {
+                relay_step(&mut rig, &mut t);
+                !rig.app.adapters.player.has_abandoned_load()
+            });
+        });
+    }
+
     #[test]
     fn cut_then_gone_resumes_once_at_the_playhead() {
         run(RelayScript::CutAfter(128), |rig, relay, t| {
