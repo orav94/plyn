@@ -9460,6 +9460,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
 
     include!("run_uri_boot_tests.rs");
     include!("run_livetv_tests.rs");
+    include!("run_relay_carried_tests.rs");
     mod watch_party_player_rig {
         include!("watch_party_player_rig_tests.rs");
     }

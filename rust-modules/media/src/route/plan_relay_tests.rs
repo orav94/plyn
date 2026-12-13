@@ -784,3 +784,28 @@ fn a_show_turned_on_that_the_relay_declines_plays_as_before_with_one_notice() {
     assert_eq!(run(SECTION, Some(RelayChoice::Never)), (0, None), "turned Off in a selected library");
     assert_eq!(run(SECTION, None), (1, Some(RelayNotice::Busy)), "the selection alone asks, as before");
 }
+
+#[test]
+fn relay_carried_embedded_pick_keeps_the_open_and_the_row() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let (port, opener) = relay(accepted());
+    let plan = resolve(&mut ps, hd_item, |env| {
+        env.relay = relay_on(RelayFallback::Next, SECTION);
+        env.relay_port = Some(port);
+        let retry = RetryContext {
+            selection: Some(HeldSelection { part_id: 970001, audio_sid: 12, sub_sid: 21 }),
+            ..current_retry_context(&PlaybackSession::IDLE, 61_000_000_000)
+        };
+        env.resume_ns = retry.resume_ns;
+        apply_retry(env, retry);
+    }).plan;
+    assert!(matches!(plan.relay, Some(RelayOutcome::Relayed(_))),
+        "relay={:?} toggle={:?}", plan.relay, plan.relay_toggle);
+    assert!(plan.relay_toggle.is_some());
+    let asked = opener.asked.lock().unwrap();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].start_ms, 61_000);
+    assert_eq!((plan.sub_sid, plan.sub_render_ordinal), (21, Some(0)));
+    assert_eq!(plan.audio.as_ref().map(|a| a.sid), Some(12));
+}

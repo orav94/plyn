@@ -799,3 +799,44 @@ fn a_declined_landing_s_retry_still_replaces_the_live_player() {
         "premise: the retry's landing is not the viewer's");
     the_new_player_replaced_the_old_one(&mut rig, &landing, false, "the declined landing's retry");
 }
+
+/// The flight server has no metadata. Give the resolve a cached detail for its Part,
+/// with the viewer on the second audio and an embedded ASS subtitle.
+fn reload_with_tracks(relayed: bool, on: bool) {
+    use crate::route;
+    use plx_data::metadata::{Detail, Stream};
+    let (mut rig, relay) = pictured(relayed, false, relayed);
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    let audio = |id| Stream { id, index: id, codec: "ac3".into(), channels: 2, ..Default::default() };
+    let detail = Detail {
+        sid: route::cur_sid(&rig.ps), rk: "960001".into(),
+        audio: vec![audio(1), audio(2)],
+        subs: vec![Stream { id: 3, index: 3, codec: "ass".into(), ..Default::default() }],
+        ..Default::default()
+    };
+    route::set_carried_audio_for_test(&mut rig.ps, route::CarriedAudio::from_stream(&detail.audio[1], 1));
+    route::commit_subtitle_selection(&mut rig.ps, 0, 3, true);
+    plx_data::metadata::install_for_test(meta.state_mut(), Some(detail));
+    assert_eq!((route::cur_audio_sid(&rig.ps), route::cur_sub_sid(&rig.ps)), (2, 3));
+    if relayed && on {
+        assert!(route::set_relay_preset(&mut rig.ps, &mut meta, RelayPreset::BB, Some(PLAYHEAD_NS), Some(false)));
+    } else {
+        assert!(route::request_viewer_reconfigure(&mut rig.ps, &mut meta,
+            route::ViewerReconfigure::Relay(on), Some(PLAYHEAD_NS), Some(false)));
+    }
+    let landing = land(&mut rig);
+    the_new_player_replaced_the_old_one(&mut rig, &landing, false, "with tracks");
+    assert_eq!(route::relay_toggle(&rig.ps), Some(on));
+    assert_eq!(route::relayed_play(&rig.ps).is_some(), on);
+    assert_eq!(relay.opened_at_ms(), if on { vec![(PLAYHEAD_NS / 1_000_000) as u64] } else { vec![] });
+    assert_eq!((route::cur_audio_sid(&rig.ps), route::cur_sub_sid(&rig.ps)), (2, 3));
+}
+
+#[test]
+fn relay_carried_switch_off() { reload_with_tracks(true, false); }
+
+#[test]
+fn relay_carried_switch_on() { reload_with_tracks(false, true); }
+
+#[test]
+fn relay_carried_preset() { reload_with_tracks(true, true); }

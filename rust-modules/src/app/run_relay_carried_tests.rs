@@ -1,0 +1,50 @@
+#[test]
+fn relay_carried_on_lands_in_the_app_loop() {
+    use plx_media::route::{self, RelayAccepted, RelayAnswer, RelayOpenRequest, RelayOpener};
+    use plx_plex::plex::session::{self, RelayChoiceEntry, RelayEngine};
+
+    struct Recorder(Mutex<Vec<u64>>);
+    impl RelayOpener for Recorder {
+        fn open(&self, request: &RelayOpenRequest) -> RelayAnswer {
+            self.0.lock().unwrap().push(request.start_ms);
+            RelayAnswer::Accepted(RelayAccepted {
+                url: "http://127.0.0.1:9/stream.mkv".into(),
+                session: "carried".into(), width: 3840, height: 2160, preset: "A+A".into(),
+            })
+        }
+    }
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            route::restore_relay_engine(RelayEngine::Off);
+            route::unseed_memory_for_test::<RelayChoiceEntry>();
+        }
+    }
+
+    let _serial = plx_base::testlock::serial();
+    let Some(mut rig) = Rig::serving_with(show_fixture) else { return };
+    let _session = seated_with_empty_memory("relay-carried");
+    let _reset = Reset;
+    route::seed_memory_for_test::<RelayChoiceEntry>(&session::Session {
+        client_id: "cid-1".into(), account_token: "acct".into(), ..Default::default()
+    });
+    assert!(session::set_relay_address("192.168.1.20"));
+    route::restore_relay_engine(RelayEngine::On);
+    let recorder = Arc::new(Recorder(Mutex::new(Vec::new())));
+    rig.app.player.session.install_relay_port(route::RelayPort::new(recorder.clone()));
+    rig.play_show_episode_one();
+    rig.pick_subtitle(1015);
+    let ps = &mut rig.app.player.session;
+    assert_eq!(route::cur_sub_sid(ps), 1015);
+    assert_eq!(route::relay_toggle(ps), Some(false));
+    assert!(route::request_viewer_reconfigure(ps, rig.app.runtime.metadata_mut(),
+        route::ViewerReconfigure::Relay(true), Some(17_000_000_000), Some(false)));
+    let mut t = 0;
+    poll_until("Relay On did not land", || {
+        step(&mut rig.app, &mut t, Vec::new());
+        !route::play_pending()
+    });
+    assert_eq!(route::relay_toggle(&rig.app.player.session), Some(true));
+    assert_eq!(*recorder.0.lock().unwrap(), [17_000]);
+    assert_eq!(route::cur_sub_sid(&rig.app.player.session), 1015);
+}
