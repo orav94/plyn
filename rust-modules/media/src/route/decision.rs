@@ -13337,8 +13337,10 @@ fn request_after_release(ps: &mut PlaybackSession,
 ///
 /// The watch is one Engine's (the physical attempt of the session's attempt view). A re-plan owns
 /// the outcome of the play it replaces ([`relayed_play_replaced`]). A seek clears the frame count
-/// but not the session's first picture. The queued span is the playable audio/video overlap, not
-/// allocated queue bytes.
+/// but not the session's first picture, so it does not restart the first-picture wait; and, as
+/// before these bounds, the wait for a seek's own first frame is not sampled as a hold: the
+/// reader's silence and its one reopen answer a seek the relay cannot serve. The queued span is
+/// the playable audio/video overlap, not allocated queue bytes.
 pub fn relay_starved(ps: &mut PlaybackSession, now_ms: u32) -> bool {
     use super::relay_fallback::RelayFrame;
     use plx_playback_contract::readout::PlaybackState;
@@ -13351,7 +13353,7 @@ pub fn relay_starved(ps: &mut PlaybackSession, now_ms: u32) -> bool {
         let state = crate::player::state(ps);
         if raw.frames == 0 && crate::player::seen_frame(ps) != Some(true) {
             RelayFrame::Opening { paused: state == PlaybackState::Paused }
-        } else if state == PlaybackState::Buffering {
+        } else if raw.frames > 0 && state == PlaybackState::Buffering {
             RelayFrame::Buffering {
                 received: raw.diag.net_rx,
                 queued_ms: crate::player::observed_playable_buffer_ms(ps).unwrap_or(0),
