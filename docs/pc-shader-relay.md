@@ -200,8 +200,12 @@ each frame): the first picture has 20 seconds from the first frame the started E
 even if bytes keep arriving. A viewer's pause suspends that wait. After a picture, the watch
 fires on 8 seconds of Buffering without new bytes or growth in the playable queue, or on more
 than 20 seconds of Buffering in any rolling minute. A hold whose queue grows on every frame is
-filling and is left alone, however long. A new Engine (a reload, the return from an app switch)
-starts the watch over. The reader itself allows 8 seconds of silence and one reopen with another
+filling and is left alone, however long. A seek in flight is not sampled; once it has settled,
+Buffering with no frame yet counts in full towards those 20 seconds, whatever arrives, and its
+silence is left to the reader. A new Engine (a reload, the return from an app switch)
+starts the watch over. A bound that passes while the native Load has not returned is delivered
+as that Load's timeout, so the teardown parks the Load instead of joining it on the frame
+thread. The reader itself allows 8 seconds of silence and one reopen with another
 8 seconds including connection and response headers, so an accepted and silent reopen fails
 within about 16 seconds. Only video queued since the reopen renews that allowance: header bytes
 do not.

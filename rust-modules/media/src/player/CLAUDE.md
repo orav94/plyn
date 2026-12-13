@@ -675,8 +675,13 @@ something.
   constructor, and a new attempt (a reload, the return from an app switch) starts it over. It
   allows 20 s for a first picture excluding a viewer's pause. Then it allows 8 s of Buffering
   without bytes or a growing playable queue, or 20 s of Buffering in any minute. A hold whose
-  queue grows every frame is exempt from both Buffering limits. The app's loop pumps only a
-  started play, so the watch does not run between a landing and its start.
+  queue grows every frame is exempt from both Buffering limits. A seek in flight (Seeking) is not
+  sampled; once it has settled, Buffering with no frame yet counts whole towards the 20 s, and
+  only its silence is left to the reader. A bound that passes while the Load thread has not
+  returned does not tear the Engine down (that teardown would join the Load on the frame
+  thread): the pump raises the feed's Load-timeout flags (`FeedCommand::NoteFailure`) and the
+  next frame's `load_failed` branch hands the play on, parking the Load. The app's loop pumps
+  only a started play, so the watch does not run between a landing and its start.
   **A relayed play being replaced is not failing** (`route::relayed_play_replaced`: relayed, and a
   play request pending, e.g. the player menu's Relay preset pick): the new request's
   `begin_attempt` gave it a fresh `OpenRecovery`, so a refusal or a starvation of the OLD source
