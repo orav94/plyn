@@ -13383,32 +13383,57 @@ pub(in crate::app) mod lifecycle_regression_tests {
         let _serial = plx_base::testlock::serial();
         let mut rig = Rig::new().expect("fixture worker");
         let _mode = NextEpisodeGuard::set(plx_media::route::NextEpisodeMode::Countdown);
-        let mut t = playing_inside_final_credits(&mut rig);
+        playing_live_at(&mut rig, 30_000);
+        plx_data::metadata::set_playing_markers_for_test(
+            rig.app.runtime.metadata_mut().state_mut(),
+            vec![plx_data::metadata::Marker {
+                kind: plx_data::metadata::MarkerKind::Credits,
+                start_ms: 20_000,
+                end_ms: 60_000,
+                final_seg: true,
+            }],
+        );
         rig.hold_answers();
         let app = &mut rig.app;
+        // Keep a live Feed for Pause and Resume. As in playing_inside_final_credits,
+        // supply the picture ourselves. The queue server serves no decodable video,
+        // so leave its pump idle while stepping the real app loop and screen.
+        let step_credits = |app: &mut App, t: &mut u32| {
+            plx_media::player::swap_state_for_test(&mut app.player.session, plx_media::player::PlaybackState::Playing);
+            publish_feed_fixture_facts(&mut app.player.session, |facts| {
+                facts.started = Some(false);
+                facts.position_ns = Some(30_000_000_000);
+                facts.duration_ns = Some(60_000_000_000);
+                facts.status = Some(plx_media::player::PlaybackState::Playing);
+            });
+            step(app, t, vec![]);
+        };
+        let mut t = 16;
+        step_credits(app, &mut t);
+        step_credits(app, &mut t);
         let countdown = plx_appkit::up_next::COUNTDOWN_MS;
         t += countdown / 2;
-        step(app, &mut t, vec![]);
+        step_credits(app, &mut t);
         assert!(super::super::bridge::player(&app.pages).unwrap().up_next.armed());
         assert!(plx_media::player::transport::set_transport_paused(
             &mut app.player.session, &mut app.adapters.player, true,
         ));
-        step(app, &mut t, vec![]);
-        step(app, &mut t, vec![]);
+        step_credits(app, &mut t);
+        step_credits(app, &mut t);
         t += countdown;
-        step(app, &mut t, vec![]);
+        step_credits(app, &mut t);
         assert!(!plx_media::route::play_pending(), "advanced while paused");
         assert!(!super::super::bridge::player(&app.pages).unwrap().up_next.expired(t));
         assert!(plx_media::player::transport::set_transport_paused(
             &mut app.player.session, &mut app.adapters.player, false,
         ));
-        step(app, &mut t, vec![]);
-        step(app, &mut t, vec![]);
+        step_credits(app, &mut t);
+        step_credits(app, &mut t);
         t += countdown / 2 - 500;
-        step(app, &mut t, vec![]);
+        step_credits(app, &mut t);
         assert!(!plx_media::route::play_pending(), "the remainder was lost");
         t += 600;
-        step(app, &mut t, vec![]);
+        step_credits(app, &mut t);
         assert!(plx_media::route::play_pending(), "the remainder did not run out");
     }
 
