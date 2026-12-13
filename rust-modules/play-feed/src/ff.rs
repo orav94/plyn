@@ -73,9 +73,12 @@ impl SourceBudget {
     /// Every source but the relay's: 15 s of silence, then three reopens.
     pub const ORDINARY: Self = Self { silence: BODY_SILENCE, heal_attempts: BODY_HEAL_ATTEMPTS };
     /// A relayed source (CONTRACT, "First byte"): 8 s of silence is a cut, then one reopen, then
-    /// the failure that hands the play to the next player. A relay that goes silent is let go after
-    /// 8 s, or about 16 s when its one reopen is accepted and then silent too, where the ordinary
-    /// budget (15 s, three reopens) would freeze the picture for up to a minute.
+    /// the failure that hands the play to the next player. The reopen has one deadline of the same
+    /// 8 s, from its connect through the response head to its first body byte (a relayed seek's
+    /// request has it too, to its response head), so a relay that goes silent is let go after 8 s,
+    /// or about 16 s when its one reopen is accepted and then silent too, where the ordinary
+    /// budget (15 s, three reopens) would freeze the picture for up to a minute. Bytes alone do
+    /// not renew the reopen: a video AU queued since it was charged does (`HealBudget`).
     pub const RELAYED: Self = Self { silence: std::time::Duration::from_secs(8), heal_attempts: 1 };
 
     pub fn for_source(relayed: bool) -> Self {
@@ -1548,16 +1551,31 @@ impl HealBudget {
         self.limit == SourceBudget::RELAYED.heal_attempts
     }
 
-    /// An ordinary body refills at each byte. On the relay use the last video
-    /// AU timestamp published by this demux session as the progress key instead.
-    /// A partial header (including bytes drained into the bounce) moves the
-    /// offset but cannot change that timestamp. A seek clears the video tail.
+    /// An ordinary body's budget is per byte offset and refills at each byte. On the relay
+    /// the key is the last video AU timestamp this demux session published: a partial
+    /// header (including bytes drained into the bounce) moves the offset but cannot change
+    /// that timestamp, so it buys no second reopen. A seek clears the video tail to -1.
     fn take_for_body(&mut self, off: i64, observer: &dyn DemuxObserver) -> bool {
         if self.relayed() {
             let Some(clocks) = observer.hls_buffer_clocks() else { return false; };
             self.take(clocks.video_tail_ns)
         } else {
             self.take(off)
+        }
+    }
+
+    /// A read that brought bytes: an ordinary body's budget is whole again. The relay's is
+    /// whole again only once a video AU was queued since its reopen was charged. The key
+    /// alone cannot say so at the next cut: every seek puts the tail back at -1, where a
+    /// cut before the first picture (or after an earlier seek) was already charged.
+    fn refill_after_read(&mut self, observer: &dyn DemuxObserver) {
+        if !self.relayed() {
+            *self = HealBudget::limited(self.limit);
+        } else if self.spent > 0 {
+            let queued = observer.hls_buffer_clocks().map_or(-1, |clocks| clocks.video_tail_ns);
+            if queued >= 0 && queued != self.at {
+                *self = HealBudget { at: queued, spent: 0, limit: self.limit };
+            }
         }
     }
 }
@@ -1780,9 +1798,7 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
             if let Some(watchdog) = &mut s.transport_watchdog {
                 watchdog.reset();
             }
-            if !s.heal.relayed() {
-                s.heal = HealBudget::limited(s.heal.limit);
-            }
+            s.heal.refill_after_read(s.observer.as_ref());
             s.body_active_us = s
                 .body_active_us
                 .saturating_add(elapsed_since(read_started).as_micros().max(1) as u64);

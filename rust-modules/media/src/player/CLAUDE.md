@@ -669,10 +669,14 @@ something.
   fallback), at the playhead (else the request's resume), with the viewer's pause, tracks and speed,
   and one notice a request (`route::take_relay_notice`, raised as the TV toast). Its reader gives a
   silent source up sooner (`plx_play_feed::SourceBudget::RELAYED`: 8 s, one reopen with another
-  8 s including connection and headers). The watch runs from the first started pump tick, including
-  the wait for the constructor. It allows 20 s for a first picture excluding an idle viewer pause.
-  Then it allows 8 s of Buffering without bytes or a growing playable queue, or 20 s of Buffering
-  in any minute. A queue that grows every frame is exempt from both Buffering limits.
+  8 s including connection and headers; only video queued since the reopen renews it). The watch
+  (`route::relay_starved`, sampled in `pump_frame` ahead of the constructor gate) is one Engine's:
+  it runs from the first started pump tick of a physical attempt, including the wait for the
+  constructor, and a new attempt (a reload, the return from an app switch) starts it over. It
+  allows 20 s for a first picture excluding a viewer's pause. Then it allows 8 s of Buffering
+  without bytes or a growing playable queue, or 20 s of Buffering in any minute. A hold whose
+  queue grows every frame is exempt from both Buffering limits. The app's loop pumps only a
+  started play, so the watch does not run between a landing and its start.
   **A relayed play being replaced is not failing** (`route::relayed_play_replaced`: relayed, and a
   play request pending, e.g. the player menu's Relay preset pick): the new request's
   `begin_attempt` gave it a fresh `OpenRecovery`, so a refusal or a starvation of the OLD source

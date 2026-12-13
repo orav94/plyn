@@ -195,9 +195,13 @@ A relayed stream that fails after it was planned is not handled here: the relay'
 ladder" in `rust-modules/media/src/player/CLAUDE.md`) hands the play to the next player
 (`RecoveryEffect::NextPlayer`) with one notice per request.
 
-The first picture has 20 seconds from the first started pump tick, even if bytes keep arriving.
-An idle viewer pause suspends that wait. After a picture, the watch fires on 8 seconds of
-Buffering without new bytes or growth in the playable queue, or more than 20 seconds of
-Buffering in any rolling minute. A queue that grows every frame can keep filling indefinitely.
-The reader itself allows 8 seconds of silence and one reopen with another 8 seconds including
-connection and response headers. Only new video progress renews that reopen allowance.
+The bound on a relayed play (`route::relay_starved`, one watch per Engine, sampled by the pump
+each frame): the first picture has 20 seconds from the first frame the started Engine is pumped,
+even if bytes keep arriving. A viewer's pause suspends that wait. After a picture, the watch
+fires on 8 seconds of Buffering without new bytes or growth in the playable queue, or on more
+than 20 seconds of Buffering in any rolling minute. A hold whose queue grows on every frame is
+filling and is left alone, however long. A new Engine (a reload, the return from an app switch)
+starts the watch over. The reader itself allows 8 seconds of silence and one reopen with another
+8 seconds including connection and response headers, so an accepted and silent reopen fails
+within about 16 seconds. Only video queued since the reopen renews that allowance: header bytes
+do not.

@@ -65,7 +65,11 @@ pub(crate) struct RelayRequestState {
 /// A relayed picture may be held Buffering without a byte or a longer playable
 /// queue for the same time as the reader's silence budget.
 pub const RELAY_STARVED_MS: u32 = 8_000;
+/// No first picture this long after the Engine's first pumped frame is the relay's failure,
+/// whatever arrived meanwhile. A viewer's pause is not counted.
 const FIRST_PICTURE_MS: u32 = 20_000;
+/// More Buffering than this in total inside any [`WINDOW_MS`] is the relay's failure. A hold
+/// whose queue grew on every frame is filling and is not counted.
 const BUFFERING_MS: u32 = 20_000;
 const WINDOW_MS: u32 = 60_000;
 
