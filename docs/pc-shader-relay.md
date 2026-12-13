@@ -72,11 +72,11 @@ reload door (`ViewerReconfigure::RelayPreset`), unless the pick names the preset
 the relay's to say. A re-plan refused because another one is in flight leaves the play as it is,
 with the value stored for the next play. Nothing is remembered per show or per play.
 
-**Replacing a relayed play is not a failure of it.** Cutting the old relay session can make the
-playing source fail or starve while the re-plan is in flight. The player reads such a failure as
-belonging to the play being replaced (`route::relayed_play_replaced`: the play is relayed and a
-play request is pending) and holds the connecting state, so the viewer sees no relay notice, no
-fallback to the next player and no error; the re-plan's own outcome decides what plays.
+**A preset pick can close the old relay connection immediately.** While the replacement
+resolves and prepares its resume, the player treats a cut or stalled stream as belonging to
+the outgoing relayed play (`route::relayed_play_replaced`). The viewer sees the connecting
+state without a relay notice, fallback to the next player or error. The replacement's own
+outcome decides what plays.
 
 **The re-plan replaces the player once its resume is ready.** A relayed play, and the Standard play an On
 flip starts from, is a Feed (Standard) play, so the reload door lands its re-plan over a live

@@ -688,12 +688,12 @@ something.
   next frame's `load_failed` branch hands the play on, parking the Load. The app's loop pumps
   only a started play. A re-plan that lands over a live Feed keeps that Feed addressed, so
   the loop continues to pump it while the replacement prepares its resume.
-  **A relayed play being replaced is not failing** (`route::relayed_play_replaced`: relayed, and a
-  play request pending, e.g. the player menu's Relay preset pick): the new request's
-  `begin_attempt` gave it a fresh `OpenRecovery`, so a refusal or a starvation of the OLD source
-  while the re-plan flies would otherwise run the new ladder to `fail_engine_for_good`. The pump's
-  `recover_failed_open` answers `OpenRecoveryRun::Flying` and holds the connecting state instead:
-  no relay notice, no fallback, no Error; the re-plan's landing decides what plays
+  **A relay disconnect during replacement belongs to the outgoing play.**
+  `route::relayed_play_replaced` checks the current play while the resolve is pending and the
+  held outgoing play after landing, until teardown. A preset pick can close the old source
+  immediately. Running the new request's fresh recovery ladder on that failure would call
+  `fail_engine_for_good`. Instead, `recover_failed_open` answers `OpenRecoveryRun::Flying`
+  and holds the connecting state without a relay notice, fallback or Error
   (`relay_handoff_pump_tests.rs`).
   **The ladder** (the order of `OpenRecovery::decide`): (1) a pending Original trial's
   rollback, which narrows the attempt first by the facet the refusal named, because its rebase, the next

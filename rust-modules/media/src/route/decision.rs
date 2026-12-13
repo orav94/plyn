@@ -13541,14 +13541,15 @@ pub fn relay_starved(ps: &mut PlaybackSession, now_ms: u32) -> bool {
     ps.relay_request.starved(now_ms, sample)
 }
 
-/// **A relayed play a newer resolve is replacing**: the play on screen is relayed and a resolve the
-/// request door accepted is in flight (a Relay preset pick's re-plan, `ViewerReconfigure::RelayPreset`,
-/// whose `open` makes the relay end the old session at once). The old Engine stays owned until the
-/// replacement starts, and a failure of its source is the replacement's consequence, not the relay's
-/// failure: the pump holds the spinner rather than run the ladder, so it is not handed to the next
-/// player, raises no notice and spends nothing. The re-plan's own outcome decides what plays.
+/// A preset pick can cut the outgoing relay connection as soon as it opens
+/// another one. The replacement owns that outcome through physical teardown.
+/// After landing, the installed plan may already describe a Standard play
+/// while the Engine still reads the outgoing relay stream.
 pub fn relayed_play_replaced(ps: &PlaybackSession) -> bool {
-    is_relayed(ps) && play_pending()
+    match &ps.replaced_play.landed {
+        Some(held) => is_relayed(&held.session),
+        None => is_relayed(ps) && play_pending(),
+    }
 }
 
 /// **The relay notice the viewer is owed**, once: a relay that was unavailable or busy when this
