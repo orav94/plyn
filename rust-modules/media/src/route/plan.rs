@@ -2269,7 +2269,12 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                     container_plays: streamable,
                     quality_allows_original,
                     link_allows_original,
-                    subtitle_burn: env.sub_sid > 0,
+                    // A retry carries a selection, even on direct play. The override pick
+                    // already checks the exact embedded track for Feed. With no embedded
+                    // pick, the landing restores the sidecar selected by the override.
+                    subtitle_burn: env.sub_sid > 0 && source_sub_pick.map(|(id, _)| id)
+                        .or_else(|| playing.and_then(plx_data::metadata::server_selected_sidecar).map(|s| s.id))
+                        != Some(env.sub_sid),
                     session: &session,
                     client_id: client.client_identifier(),
                 };

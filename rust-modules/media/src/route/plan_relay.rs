@@ -37,7 +37,8 @@ pub(in crate::route) struct RelayFacts<'a> {
     pub container_plays: bool,
     pub quality_allows_original: bool,
     pub link_allows_original: bool,
-    /// A subtitle the server would have to burn in.
+    /// The carried subtitle cannot be drawn on the relay's direct play.
+    /// A server burn cannot ride the relay stream.
     pub subtitle_burn: bool,
     /// The playback session identifier the open forwards (`psid`).
     pub session: &'a str,
@@ -132,7 +133,8 @@ fn title_refusal(facts: &RelayFacts<'_>) -> Option<RelayNotOffered> {
 /// on and the title passes every gate the row cannot override, whatever the library selection and
 /// the remembered choice say and whether or not the relay was already refused in this play request
 /// (a flip asks afresh). An open the relay declined by design ([`crate::route::RelayReason::unavailable`]
-/// false) offers no row: the relay was never going to play it. `None` with the relay off.
+/// false) offers no row: the relay was never going to play it. A subtitle the app
+/// draws keeps the row across reloads. `None` with the relay off.
 pub(in crate::route) fn relay_toggle_offer(
     env: &ResolveEnv,
     facts: &RelayFacts<'_>,

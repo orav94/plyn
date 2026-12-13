@@ -5,7 +5,8 @@
 //! address, and the title passes every qualification rule but the profile's library selection and
 //! its own remembered choice, which are the two things the row overrides. A title that can never be
 //! relayed (HDR, Dolby Vision, too large, Live TV, a preview, audio the server must convert, a
-//! Quality or link that forbids the original, a relay that declined it by design) offers no row.
+//! Quality or link that forbids the original, a subtitle requiring a server burn, a relay that
+//! declined it by design) offers no row. A carried subtitle the app draws keeps the switch.
 //!
 //! A flip is remembered per show (an episode's grandparent `ratingKey`), or per item for a movie,
 //! in the seated profile's `relay_choices` memory, and the title is re-planned at the viewer's
