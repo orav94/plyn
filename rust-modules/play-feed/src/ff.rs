@@ -1541,8 +1541,32 @@ pub const BODY_HEAL_ATTEMPTS: u8 = 3;
 /// How long a direct-play socket read waits for a byte before the transfer counts as cut.
 const BODY_SILENCE: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// Reopen the source at the byte reached, through the same path a seek takes.
-fn heal_at_offset(s: &mut AvioState) -> bool {
+impl HealBudget {
+    /// The transport passes the two source budgets to AVIO as a silence and
+    /// a limit. The limit identifies the policy even with a shortened silence.
+    fn relayed(&self) -> bool {
+        self.limit == SourceBudget::RELAYED.heal_attempts
+    }
+
+    /// An ordinary body refills at each byte. On the relay use the last video
+    /// AU timestamp published by this demux session as the progress key instead.
+    /// A partial header (including bytes drained into the bounce) moves the
+    /// offset but cannot change that timestamp. A seek clears the video tail.
+    fn take_for_body(&mut self, off: i64, observer: &dyn DemuxObserver) -> bool {
+        if self.relayed() {
+            let Some(clocks) = observer.hls_buffer_clocks() else { return false; };
+            self.take(clocks.video_tail_ns)
+        } else {
+            self.take(off)
+        }
+    }
+}
+
+/// Reopen at the delivered byte through the same path a seek takes. Carry the
+/// relay's absolute deadline through the response head to its first body read.
+fn heal_at_offset(s: &mut AvioState, deadline: &mut Option<std::time::Instant>) -> bool {
+    if !s.heal.take_for_body(s.off, s.observer.as_ref()) { return false; }
+    *deadline = s.heal.relayed().then(|| std::time::Instant::now() + s.body_silence);
     let at = s.off;
     plx_base::eventlog::log(&format!("ff: body ended early at byte {at} of {}, reopening there", s.size));
     seek_cb(s as *mut AvioState as *mut c_void, at, SEEK_SET) == at
@@ -1551,6 +1575,7 @@ fn heal_at_offset(s: &mut AvioState) -> bool {
 pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
     unsafe {
         let s = &mut *(op as *mut AvioState);
+        let mut reopen_deadline = None;
         loop {
             // interrupt: bail out of a blocked read on teardown (aborted) only. A seek does NOT
             // interrupt the read — the demux thread services it itself between two av_read_frame
@@ -1573,7 +1598,7 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
                 // the first byte not yet delivered: reopen there as a cut read would. `seek_cb`
                 // clears `io_failed` on success and refuses a reopen that is not a 206 from the
                 // byte; the per-offset budget bounds a server that keeps cutting.
-                if s.may_heal_at_offset() && s.heal.take(s.off) && heal_at_offset(s) {
+                if s.may_heal_at_offset() && heal_at_offset(s, &mut reopen_deadline) {
                     continue;
                 }
                 return AVERROR_IO;
@@ -1610,7 +1635,10 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
             // silent that long while the PMS catches up, and cannot be reopened at a byte (its
             // restart would answer 200 from the head). It keeps the pre-heal behaviour.
             let direct_play = s.acquisition.is_none();
-            let silence_deadline = (s.may_heal_at_offset() && blocking_deadline.is_none()).then(|| std::time::Instant::now() + s.body_silence);
+            let silence_deadline = reopen_deadline.or_else(|| {
+                (s.may_heal_at_offset() && blocking_deadline.is_none())
+                    .then(|| std::time::Instant::now() + s.body_silence)
+            });
             let live_deadline = blocking_deadline.map(|deadline| deadline.at).or(silence_deadline);
             // Both sources use the same three-way return — >0 bytes, 0 clean end, <0 error — so
             // the EOF decision below stays one branch rather than one per transport.
@@ -1710,7 +1738,7 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
                 // checkpoint and deadlines bound the transfer, but `cs.seek` reopens through
                 // `start()` with neither, and a failed segment is the HLS retry policy's to answer.
                 // The plaintext socket heals sized bodies only (see the silence deadline above).
-                if s.may_heal_at_offset() && s.heal.take(s.off) && heal_at_offset(s) {
+                if s.may_heal_at_offset() && heal_at_offset(s, &mut reopen_deadline) {
                     continue;
                 }
                 if let Src::Curl(cs) = &mut s.src {
@@ -1718,7 +1746,7 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
                         .body_failure()
                         .is_some_and(|f| matches!(f.rc, 18 | 55 | 56 | 92));
                     let inside = s.off >= 0 && (s.size < 0 || s.off < s.size);
-                    if direct_play && cut && inside && s.heal.take(s.off) {
+                    if direct_play && cut && inside && s.heal.take_for_body(s.off, s.observer.as_ref()) {
                         if cs.seek(s.off) {
                             continue;
                         }
@@ -1733,7 +1761,7 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
             // rather than resetting it): reopen at the byte reached. One that no reopen crosses is
             // still not the end of the file: it is the transfer failing, for the pump to answer.
             if r == 0 && direct_play && s.size > 0 && s.off >= 0 && s.off < s.size {
-                if s.heal.take(s.off) && heal_at_offset(s) {
+                if heal_at_offset(s, &mut reopen_deadline) {
                     continue;
                 }
                 plx_base::eventlog::log(&format!(
@@ -1752,7 +1780,9 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
             if let Some(watchdog) = &mut s.transport_watchdog {
                 watchdog.reset();
             }
-            s.heal = HealBudget::limited(s.heal.limit);
+            if !s.heal.relayed() {
+                s.heal = HealBudget::limited(s.heal.limit);
+            }
             s.body_active_us = s
                 .body_active_us
                 .saturating_add(elapsed_since(read_started).as_micros().max(1) as u64);
@@ -1842,7 +1872,7 @@ pub extern "C" fn seek_cb(op: *mut c_void, offset: i64, whence: c_int) -> i64 {
                     path: &from,
                     credentials: None,
                     range_from: Some(target),
-                    deadline: None,
+                    deadline: s.heal.relayed().then(|| reopen_began + s.body_silence),
                     same_origin_only: false,
                     credential_gate: s.credential_gate,
                 };
