@@ -319,6 +319,16 @@ impl DemuxRun {
         DemuxRun { video, audio, thread: Some(thread), hs }
     }
 
+    /// Join a short fixture that fits in both queues and return its private demux log.
+    fn finish_log(&mut self) -> String {
+        let until = Instant::now() + FIRST_AUDIO_DEADLINE;
+        while !self.finished() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.thread.take().unwrap().join().unwrap()
+    }
+
     /// Whether the demux thread has returned (end of file, a failure, or a stop).
     fn finished(&self) -> bool {
         self.thread.as_ref().is_none_or(|t| t.is_finished())
@@ -415,7 +425,7 @@ fn prepare_with_audio(tag: &str, acodec: &'static str, make: impl FnOnce(&Path) 
 }
 
 /// [`prepare_with_audio`] with a seek armed before the first read (`seek_ns`, content time; -1 for
-/// none): what a resume publishes, and what the demuxer services before it reads anything.
+/// none): what a resume publishes, and what the demuxer services after checking the origin but before delivering any packet.
 fn prepare_at(tag: &str, acodec: &'static str, seek_ns: i64, make: impl FnOnce(&Path) -> PathBuf) -> Option<Prepared> {
     if !tool_present("ffmpeg") || !tool_present("ffprobe") {
         // A skip is for a developer machine; CI installs the tools, and a gate that skips there
@@ -1499,12 +1509,7 @@ fn matroska_clock_starts_at_zero_and_seeks_back_to_the_first_keyframe() {
                 "offset={offset}, seek={seek}, first video={pts}, audio={audio}");
             assert!((190_000_000..=200_000_000).contains(&(audio - pts)));
             assert!(&bytes == first.get_or_insert_with(|| bytes.clone()), "seek changed the first keyframe");
-            let until = Instant::now() + FIRST_AUDIO_DEADLINE;
-            while !p.run.finished() {
-                assert!(Instant::now() < until);
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            let events = p.run.thread.take().unwrap().join().unwrap();
+            let events = p.run.finish_log();
             assert!(events.contains("the stream's clock starts at"), "{events}");
             if seek == 0 {
                 assert!(events.contains("ff: seek 0s rv=0"), "{events}");
@@ -1535,11 +1540,31 @@ fn matroska_audio_delay_does_not_move_video_below_zero() {
     assert_eq!(key, 1);
     assert_eq!(pts, 0, "first video={pts}, first audio={audio}");
     assert!((1_490_000_000..=1_510_000_000).contains(&audio));
-    let until = Instant::now() + FIRST_AUDIO_DEADLINE;
-    while !p.run.finished() {
-        assert!(Instant::now() < until);
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let events = p.run.thread.take().unwrap().join().unwrap();
+    let events = p.run.finish_log();
     assert!(!events.contains("the stream's clock starts at"), "{events}");
+}
+
+/// The origin probe must replay every audio packet it reads before the
+/// first picture. E-AC-3 at 48 kHz carries 32 ms per frame.
+#[test]
+#[ignore = "needs host FFmpeg and the ffmpeg CLI"]
+fn matroska_clock_replays_the_audio_prefix_before_video() {
+    let _g = plx_base::testlock::serial();
+    let Some(mut p) = prepare_with("audio-prefix", |dir| {
+        let out = dir.join("prefix.mkv");
+        assert!(Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-itsoffset", "0.4", "-f", "lavfi", "-i", "color=s=320x180:r=25:d=2"])
+            .args(["-f", "lavfi", "-i", "sine=sample_rate=48000:duration=2"])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-c:a", "eac3", "-output_ts_offset", "10"])
+            .arg(&out).status().unwrap().success());
+        out
+    }) else { return };
+    assert!((9.99..=10.0).contains(&p.first_audio_s));
+    let (video, key) = first_video_au(&mut p.run, FIRST_AUDIO_DEADLINE).unwrap();
+    assert_eq!(key, 1);
+    assert!((400_000_000..=410_000_000).contains(&video), "first video={video}");
+    for i in 0..14 {
+        let (audio, _) = first_audio_au_bytes(&mut p.run, FIRST_AUDIO_DEADLINE).unwrap();
+        assert_eq!(audio, i * 32_000_000);
+    }
 }
