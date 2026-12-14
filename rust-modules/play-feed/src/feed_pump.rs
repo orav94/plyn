@@ -1379,7 +1379,11 @@ fn maybe_begin_progressive_rebuffer(mt: &MainThread, eng: &mut Engine, hooks: &N
     let reserve_ms = progressive_reserve_ns(position_ns, video, Some(audio)).map(|ns| ns / 1_000_000);
     let facts = progressive_stall_facts(eng, vq, aq);
     let blocked = eng.feed_pace.video_blocked.or(eng.feed_pace.audio_blocked);
-    if let Some(head) = blocked.filter(|_| !facts.clock_unavailable()) {
+    if facts.clock_unavailable() || eng.feed_pace.stalled.is_some_and(|(pos, _, _)| pos != position_ns) {
+        eng.feed_pace.stalled = None;
+    }
+    let retry = eng.feed_pace.stalled;
+    if let Some(head) = blocked.or(retry.map(|(_, head, _)| head)).filter(|_| !facts.clock_unavailable()) {
         // The pending AU is itself held data, even if popping it emptied the
         // FIFO. A starvation hold here would hide the stall from the watch.
         // Before the first callback, start timing only after a picture and
@@ -1389,6 +1393,15 @@ fn maybe_begin_progressive_rebuffer(mt: &MainThread, eng: &mut Engine, hooks: &N
             now.wrapping_sub(*eng.feed_pace.awaiting_callback_ms.get_or_insert(now))
         });
         if silent_ms >= 3000 && FEED_TX.feed_allowed() {
+            let attempts = retry.map_or(0, |(_, _, count)| count);
+            if attempts >= 3 {
+                if !FEED_SHARED.demux_io_failed.load(Acquire) {
+                    log(&format!("feed: clock still silent after {attempts} primes pos={position_ns}"));
+                    note_failure(FailureFlag::DemuxIoFailed);
+                }
+                return;
+            }
+            eng.feed_pace.stalled = Some((position_ns, head, attempts + 1));
             log(&format!(
                 "feed: throttle watchdog head={head} pos={position_ns} qv={}B qa={}B",
                 crate::aq::aq_bytes(vq), crate::aq::aq_bytes(aq)

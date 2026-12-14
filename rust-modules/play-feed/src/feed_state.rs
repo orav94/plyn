@@ -47,6 +47,9 @@ pub struct FeedPace {
     pub(crate) video_blocked: Option<i64>,
     pub(crate) audio_blocked: Option<i64>,
     pub(crate) burst: bool,
+    /// (position at first attempt, blocked head, number of prime ticks).
+    /// Keep watching even if the burst emptied both queues.
+    pub(crate) stalled: Option<(i64, i64, u8)>,
     pub(crate) awaiting_callback_ms: Option<u32>,
 }
 
