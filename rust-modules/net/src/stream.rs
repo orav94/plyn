@@ -13,9 +13,8 @@
 //! Failures the legacy `0`/`-1` return cannot carry are reported to the event log instead: a
 //! non-2xx response (where the code is known and the socket is about to close) and a body that came
 //! up short of its `Content-Length` ([`short_body_line`]). [`http_open_until_result`] additionally
-//! preserves the setup failure's typed cause for deadline-aware callers. A truncated body is still
-//! handed to its caller, and no line built here carries a query string, which is [`log_endpoint`]'s
-//! rule and the reason it exists.
+//! preserves the setup failure's typed cause for deadline-aware callers. The control plane rejects
+//! incomplete bodies after logging the short read. [`log_endpoint`] strips queries from every line.
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_uchar, c_void};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -238,9 +237,8 @@ fn short_body_line(
 /// the control plane needs both (a `401` is a token problem and a refusal is a reachability one;
 /// `plex::probe::Outcome` exists to keep those apart). Their replacement composes this module's
 /// primitives directly: [`crate::http`]'s plaintext arm, which is now this function's only caller
-/// and the reason it did not go with them. The three fields it reads are private, so the notice
-/// could not have been reproduced from outside.
-/// Returns true if the transfer ended short of the declared length or with a read error.
+/// and the reason it did not go with them. The three fields it reads are private.
+/// Returns true for a read error or a non-chunked transfer shorter than its declared length.
 pub fn note_short_body(method: &str, path: &str, hs: &HttpStream, recv_err: bool) -> bool {
     if let Some(line) = short_body_line(
         method,
@@ -1244,6 +1242,7 @@ pub fn http_open_with_body_cancellable(
 /// [`http_open`] with the whole-chain connect and stalled-I/O ceiling selected by the caller.
 /// Candidate discovery is the one caller that knows whether a connection is local or remote; the
 /// ordinary request path keeps [`CONNECT_TIMEOUT_MS`] and never infers a tier from an address.
+/// The probe carries the same absolute deadline through the open and subsequent body reads.
 #[allow(clippy::too_many_arguments)]
 pub fn http_open_probe(
     hs: *mut HttpStream,
@@ -1272,7 +1271,7 @@ pub fn http_open_probe(
 }
 
 /// Open a candidate media request inside one absolute setup snapshot. Unlike
-/// [`http_open_probe`], this bound applies to the whole connect/send/header chain and is removed
+/// a probe, this bound applies only to the connect/send/header chain and is removed
 /// after successful headers; body reads receive their own current projection from the caller.
 ///
 /// The result records the cause at the transport seam, before a higher layer can cross `deadline`
@@ -1831,37 +1830,6 @@ fn http_open_with_timeouts_and_body_guarded(
     }
 }
 
-fn response_status(hdr: &[u8]) -> c_int {
-    // Parse status line + Content-Length + chunked. HEADERS ARE BYTES, not UTF-8 (RFC 9110
-    // §5.5: field values are octets, and a recipient must not reject the message for them).
-    // This used to run on `from_utf8(...).unwrap_or("")`, which meant ONE stray byte anywhere
-    // in the block — a Latin-1 character in a filename echoed back in a header, a mojibake
-    // title in an `X-Plex-*` round-trip — collapsed the WHOLE header block to "", left
-    // `status` at 0, and made the `status < 200` check below close a perfectly good 200 and
-    // report it as a transport failure. The bytes we actually care about are all ASCII, so
-    // reading them as bytes costs nothing and cannot be poisoned from a distance.
-    if hdr.starts_with(b"HTTP/1.") {
-        // `hdr[9..]` (a fixed index straight after "HTTP/1.x ") was also a panic: on the old
-        // `&str` it split a multi-byte char whose bytes straddled index 9, and on a byte slice
-        // it would still be an out-of-range index on a truncated line. `get` makes it total.
-        let rest = hdr.get(9..).unwrap_or(&[]);
-        let ndig = rest.iter().take_while(|b| b.is_ascii_digit()).count();
-        // RFC 9110 §15: status-code is exactly 3DIGIT. Requiring that (rather than folding a
-        // digit run of any length) keeps the well-formed case bit-identical while making the
-        // accumulate below unable to overflow. Anything else stays 0 — which is what the old
-        // `parse().unwrap_or(0)` produced for a malformed line too, and 0 fails the check
-        // below exactly as before.
-        return if ndig == 3 {
-            rest[..3]
-                .iter()
-                .fold(0 as c_int, |acc, &b| acc * 10 + (b - b'0') as c_int)
-        } else {
-            0
-        };
-    }
-    0
-}
-
 unsafe fn perform_http_request(
     hs: &mut HttpStream,
     fd: c_int,
@@ -1953,12 +1921,23 @@ unsafe fn perform_http_request(
     // byte beyond each head and spend the same open deadline across the entire exchange.
     let cap = hs.buf.len();
     let mut interim = 0;
+    let mut search_from = 0;
     hs.blen = 0;
     let hdr_end = loop {
         let len = hs.blen as usize;
-        if let Some(pos) = hs.buf[..len].windows(4).position(|w| w == b"\r\n\r\n") {
-            let end = pos + 4;
-            let status = response_status(&hs.buf[..end]);
+        if let Some(pos) = hs.buf[search_from..len].windows(4).position(|w| w == b"\r\n\r\n") {
+            let end = search_from + pos + 4;
+            // Header fields may contain non-UTF-8 octets. Only the status digits are ASCII
+            // here. A short line, a split multibyte character or a longer digit run is invalid.
+            let hdr = &hs.buf[..end];
+            let rest = hdr.get(9..).unwrap_or_default();
+            let status = if hdr.starts_with(b"HTTP/1.")
+                && rest.iter().take_while(|b| b.is_ascii_digit()).count() == 3
+            {
+                rest[..3].iter().fold(0 as c_int, |acc, &b| acc * 10 + (b - b'0') as c_int)
+            } else {
+                0
+            };
             if !(100..200).contains(&status) || status == 101 {
                 hs.status = status;
                 break end;
@@ -1970,8 +1949,10 @@ unsafe fn perform_http_request(
             }
             hs.buf.copy_within(end..len, 0);
             hs.blen -= end as c_int;
+            search_from = 0;
             continue;
         }
+        search_from = len.saturating_sub(3); // the delimiter can straddle two receives
         if len >= cap - 1 {
             close_owned(hs);
             return Err(if hs.interrupted() { HttpOpenError::Aborted } else { HttpOpenError::Transport });

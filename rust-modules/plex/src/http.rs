@@ -64,12 +64,9 @@
 //! `plx_net::net::headers`: a line that ends a header, or names one the transport writes itself
 //! (`Host`, `User-Agent`, `Content-Length`, `Transfer-Encoding`), is refused rather than sent.
 //!
-//! **A short body is reported on one arm only.** `stream.rs` logs a line when a response ends
-//! before its `Content-Length` (`note_short_body` — the difference between "the JSON would not
-//! parse" and "the server never answered"), and the plaintext arm below calls it; the TLS arm
-//! cannot, because libcurl owns that framing and `net.rs` sees only the assembled body. The gap is
-//! narrower than it looks: `plex::client::get_json` logs the status, the byte count and serde's own
-//! error whenever a 2xx will not parse, over either transport.
+//! **Short bodies.** Plain HTTP rejects a read error or incomplete framing as a transport
+//! failure and logs `SHORT BODY`. TLS delegates framing to libcurl. Complete but malformed JSON
+//! still reaches the parser, which logs the status, byte count and parse error.
 use crate::plex::{CredentialPolicy, Origin, Scheme, ResolvePin};
 pub use plx_net::net::StreamEnd;
 
@@ -179,8 +176,7 @@ const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BodyPolicy {
-    Api(plx_net::net::Timeouts),
-    Bulk,
+    Buffered(plx_net::net::Timeouts),
     Probe { max: usize, timeout_s: i32, learn_pin: bool },
     /// `connect_ms`: a connect ceiling shorter than the transport's ordinary one, or `None`.
     Deadline { at: std::time::Instant, connect_ms: Option<i32> },
@@ -221,7 +217,7 @@ pub fn request(
     headers: &[&str],
     pin: Option<&ResolvePin>,
 ) -> Option<Reply> {
-    request_with(origin, path, method, headers, BodyPolicy::Api(plx_net::net::API), None, None, None, pin).response()
+    request_with(origin, path, method, headers, BodyPolicy::Buffered(plx_net::net::API), None, None, None, pin).response()
 }
 
 /// POST with an explicit request body (`Content-Length` is written from `body.len()`; caller
@@ -239,7 +235,7 @@ pub fn post_body(
         path,
         Method::Post,
         headers,
-        BodyPolicy::Api(plx_net::net::API),
+        BodyPolicy::Buffered(plx_net::net::API),
         Some(body),
         None,
         None,
@@ -263,7 +259,7 @@ pub fn post_body_cancellable(
         path,
         Method::Post,
         headers,
-        BodyPolicy::Api(plx_net::net::API),
+        BodyPolicy::Buffered(plx_net::net::API),
         Some(body),
         Some(cancel),
         None,
@@ -291,7 +287,7 @@ pub(crate) fn post_body_cancellable_if(
         path,
         Method::Post,
         headers,
-        BodyPolicy::Api(plx_net::net::API),
+        BodyPolicy::Buffered(plx_net::net::API),
         Some(body),
         Some(cancel),
         Some(still_valid),
@@ -314,7 +310,7 @@ pub fn request_bulk(
     headers: &[&str],
     pin: Option<&ResolvePin>,
 ) -> Option<Reply> {
-    request_with(origin, path, method, headers, BodyPolicy::Bulk, None, None, None, pin).response()
+    request_with(origin, path, method, headers, BodyPolicy::Buffered(plx_net::net::BULK), None, None, None, pin).response()
 }
 
 /// A small control-plane request inside an already-running transaction reserve. Plaintext composes
@@ -843,15 +839,14 @@ fn plaintext(
     });
     let now = std::time::Instant::now();
     let (deadline, limit) = match body_policy {
-        BodyPolicy::Api(t) => {
+        BodyPolicy::Buffered(t) => {
             let total = if t.total_ms > 0 {
                 std::time::Duration::from_millis(t.total_ms as u64)
             } else {
                 std::time::Duration::from_secs(t.total_s as u64)
             };
-            (Some(now + total), Some(MAX_RESPONSE_BYTES))
+            ((!total.is_zero()).then(|| now + total), Some(MAX_RESPONSE_BYTES))
         }
-        BodyPolicy::Bulk => (None, Some(MAX_RESPONSE_BYTES)),
         BodyPolicy::Probe { timeout_s, max, .. } => (
             Some(now + std::time::Duration::from_secs(timeout_s.max(0) as u64)), Some(max),
         ),
@@ -1076,8 +1071,7 @@ fn tls(
     // the second shape into `CURLOPT_CUSTOMREQUEST`.
     let body: Option<&[u8]> = req_body.or_else(|| matches!(method, Method::Post).then_some(&[][..]));
     let (timeouts, max_body, caller_owns_timeout) = match body_policy {
-        BodyPolicy::Api(t) => (t, Some(MAX_RESPONSE_BYTES), false),
-        BodyPolicy::Bulk => (plx_net::net::BULK, Some(MAX_RESPONSE_BYTES), false),
+        BodyPolicy::Buffered(t) => (t, Some(MAX_RESPONSE_BYTES), false),
         BodyPolicy::Deadline { at, connect_ms } => {
             let now = std::time::Instant::now();
             if now >= at {
@@ -1515,7 +1509,7 @@ mod tests {
             let _ = s.write_all(b"0\r\n\r\n");
         });
         let started = Instant::now();
-        let policy = BodyPolicy::Api(plx_net::net::Timeouts { total_ms: 250, ..plx_net::net::API });
+        let policy = BodyPolicy::Buffered(plx_net::net::Timeouts { total_ms: 250, ..plx_net::net::API });
         let outcome = request_with(&Origin::http("127.0.0.1", port.into()), "/x", Method::Get,
             &[], policy, None, None, None, None);
         let elapsed = started.elapsed();
@@ -1527,7 +1521,7 @@ mod tests {
     #[test]
     fn http_body_api_and_bulk_reject_an_oversized_unframed_stream() {
         use std::io::{Read, Write};
-        for policy in [BodyPolicy::Api(plx_net::net::API), BodyPolicy::Bulk] {
+        for policy in [BodyPolicy::Buffered(plx_net::net::API), BodyPolicy::Buffered(plx_net::net::BULK)] {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             let server = testnet::serve_once(listener, CLIENT_WAIT, |mut s| {
