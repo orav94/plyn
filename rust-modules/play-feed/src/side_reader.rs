@@ -83,11 +83,14 @@ pub use plx_playback_contract::subtitle::{ReadCfg, RunEnd, SideReaderJobPort, Si
 
 // ---- the reader thread and its state ----------------------------------------------------------
 
-/// Reopens after a read error before the failure is raised.
+/// Reopens allowed in a row without a packet before the failure is raised.
 const MAX_REOPENS: u32 = 3;
-/// How long the reader waits between looks at the anchor, and between a failure and its reopen.
+/// How long the reader waits between looks at the anchor.
 const POLL: Duration = Duration::from_millis(50);
-const BACKOFF: Duration = Duration::from_millis(500);
+/// A short pause for a dropped socket, longer for consecutive failures.
+const BACKOFF: [Duration; MAX_REOPENS as usize] = [
+    Duration::from_millis(500), Duration::from_secs(2), Duration::from_secs(8),
+];
 /// How far before the playhead a reopen starts reading, so a cue already on screen comes back.
 const REOPEN_LEAD_NS: i64 = 15_000_000_000;
 
@@ -153,7 +156,7 @@ pub fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
 
-/// How many times the reader gave up (every reopen failed, or the Part has no such track, or it
+/// How many times the reader gave up (every reopen in a row failed, or the Part has no such track, or it
 /// could not start) that no stop has voided; `0` when none stands. A counter, not a level: the
 /// player's readout holds how many it has taken (`FeedRaw::side_failures`), so a failure is reported
 /// once. Each raise makes the count differ from every count taken before it; a stop voids what was
@@ -431,14 +434,15 @@ fn run(spec: Spec, stop: Arc<SideStop>, job: &dyn SideReaderJobPort) {
                 failed_reading(clock_only, "subside: failed");
                 return;
             }
-            RunEnd::Failed => {
+            RunEnd::Failed { progressed } => {
+                if progressed { reopens = 0; }
                 reopens += 1;
                 if reopens > MAX_REOPENS {
                     failed_reading(clock_only, "subside: failed");
                     return;
                 }
                 plx_base::eventlog::log(&format!("subside: reopen n={reopens}"));
-                nap(&stop, BACKOFF);
+                nap(&stop, BACKOFF[(reopens - 1) as usize]);
             }
         }
     }
@@ -580,8 +584,9 @@ mod tests {
     }
     struct ScriptedJob {
         passes: AtomicU32,
+        progressed: bool,
     }
-    static SCRIPTED: ScriptedJob = ScriptedJob { passes: AtomicU32::new(0) };
+    static SCRIPTED: ScriptedJob = ScriptedJob { passes: AtomicU32::new(0), progressed: true };
 
     impl SideReaderJobPort for ScriptedJob {
         fn read_once(
@@ -591,9 +596,8 @@ mod tests {
             on_exact_delta: &dyn Fn(i64),
         ) -> RunEnd {
             if self.passes.fetch_add(1, Ordering::AcqRel) < 4 {
-                // Each pass got past the scan and delivered packets before its socket died.
-                *delta = Some(0);
-                return RunEnd::Failed;
+                if self.progressed { *delta = Some(0); }
+                return RunEnd::Failed { progressed: self.progressed };
             }
             JOB.read_once(cfg, stop, anchor, delta, resume_part_ns, playpos, clock, retention, on_exact_delta)
         }
@@ -628,6 +632,21 @@ mod tests {
         assert_eq!(SCRIPTED.passes.load(Ordering::Acquire), 5);
         assert_eq!(lines.iter().filter(|l| l.starts_with("subside: reopen")).count(), 4);
         assert!(!lines.iter().any(|l| l == "subside: failed"));
+    }
+
+    #[test]
+    fn four_failures_in_a_row_raise_the_burn_once() {
+        let _g = plx_base::testlock::serial();
+        static STALLED: ScriptedJob = ScriptedJob { passes: AtomicU32::new(0), progressed: false };
+        *FEED_SHARED.side_anchor.lock().unwrap() = Some(Anchor::of(0, &[1, 2, 3]));
+        let started = Instant::now();
+        assert!(start(spec(1), &STALLED));
+        wait_until_the_reader_ends();
+        let raised = (take_failure(), take_failure());
+        stop("test-stalled");
+        assert_eq!(raised, (true, false));
+        assert_eq!(STALLED.passes.load(Ordering::Acquire), 4);
+        assert!(started.elapsed() >= Duration::from_secs(10));
     }
 
     struct MeasuredJob;

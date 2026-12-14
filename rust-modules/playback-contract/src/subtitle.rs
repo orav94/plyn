@@ -275,8 +275,8 @@ pub struct ReadCfg<'a> {
 pub enum RunEnd {
     /// The stop was set (or the Part ended and the reader idled until it was).
     Stopped,
-    /// A transport or demux error: worth reopening.
-    Failed,
+    /// A transport or demux error. A packet returned after the seek breaks a run of failures.
+    Failed { progressed: bool },
     /// Retrying cannot help: the Part has no such track, no video stream, or the open was refused.
     Unusable,
     /// A [`ReadCfg::clock_only`] pass finished its scan (matched or not): nothing is left to read.
