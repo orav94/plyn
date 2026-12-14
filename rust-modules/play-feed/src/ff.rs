@@ -40,25 +40,26 @@ fn pcm_output_does_not_mismatch_the_compressed_source() {
 pub struct DemuxTransport {
     range: Arc<dyn RangeFactory>,
     credential_gate: plx_net::stream::redirect::CredentialGate,
-    budget: SourceBudget,
+    relayed: bool,
 }
 impl DemuxTransport {
     pub fn new(range: Arc<dyn RangeFactory>,
         credential_gate: plx_net::stream::redirect::CredentialGate) -> Self {
-        Self { range, credential_gate, budget: SourceBudget::ORDINARY }
+        Self { range, credential_gate, relayed: false }
     }
 
     /// The same transport with the progressive-body patience of its source:
     /// [`SourceBudget::RELAYED`] for a relayed source, [`SourceBudget::ORDINARY`] for every other.
     pub fn for_source(self, relayed: bool) -> Self {
-        Self { budget: SourceBudget::for_source(relayed), ..self }
+        Self { relayed, ..self }
     }
 
     /// What the progressive reader's [`AvioState`] is given from this transport: the silence that
     /// counts as a cut, and the reopen budget (an ordinary source's is per byte, a relayed
     /// source's per queued video: [`HealBudget`]).
     pub fn body_patience(&self) -> (std::time::Duration, HealBudget) {
-        (self.budget.silence, HealBudget::limited(self.budget.heal_attempts))
+        let budget = SourceBudget::for_source(self.relayed);
+        (budget.silence, HealBudget::limited(budget.heal_attempts))
     }
 }
 
@@ -2293,7 +2294,8 @@ impl NalInput {
     }
 }
 
-/// Progressive container origin in ns from FFmpeg's microsecond start_time.
+/// Progressive origin in ns from the earliest of the container start_time,
+/// first packet and first selected video timestamp, in microseconds.
 /// Preserve small encoder delays and reorder offsets in configured streams.
 /// Start-code captures retain their existing rule of removing any positive
 /// origin. Unknown or negative start times never move a stream forward.
@@ -2304,6 +2306,74 @@ pub fn stream_origin_ns(start_time_us: i64, input: NalInput) -> i64 {
         start_time_us.saturating_mul(1_000)
     } else {
         0
+    }
+}
+
+/// FFmpeg owns the packet layout and payload, including any side data. Keep the
+/// actual allocation until it is replayed or a seek discards the prefix.
+struct PrefixPacket(*mut AVPacket);
+
+impl Drop for PrefixPacket {
+    fn drop(&mut self) {
+        unsafe { av_packet_free(&mut self.0) }
+    }
+}
+
+#[derive(Default)]
+struct OriginProbe {
+    prefix: std::collections::VecDeque<PrefixPacket>,
+    read_error: Option<c_int>,
+}
+
+impl OriginProbe {
+    /// The bundled Matroska probe can report the start of delayed audio as
+    /// start_time. Check the first packet and first video before serving even
+    /// an armed resume. A minimum below threshold can only decrease further.
+    unsafe fn origin(&mut self, fmt: *mut AVFormatContext, vi: c_int, input: NalInput) -> i64 {
+        let mut start_us = fmt_start_time(fmt);
+        // Bound the prefix before video by one audio lane, including packet
+        // headers for empty packets. On exhaustion keep the source clock
+        // rather than risk moving an unseen first picture below zero.
+        let mut remaining = crate::feed_state::AQ_AUDIO_BYTES as usize;
+        while stream_origin_ns(start_us, input) != 0 && remaining > 0 {
+            let pkt = av_packet_alloc();
+            if pkt.is_null() {
+                return 0;
+            }
+            let owned = PrefixPacket(pkt);
+            let result = av_read_frame(fmt, pkt);
+            if result < 0 {
+                self.read_error = Some(result);
+                return 0;
+            }
+            let si = (*pkt).stream_index;
+            let first = self.prefix.is_empty();
+            self.prefix.push_back(owned);
+            if first || si == vi {
+                let Some(ns) = subs::live_stream(fmt, si).and_then(|st| pts_ns_opt(pkt, st)) else {
+                    return 0;
+                };
+                start_us = start_us.min(ns / 1_000);
+                if si == vi {
+                    return stream_origin_ns(start_us, input);
+                }
+            }
+            remaining = remaining.saturating_sub(std::mem::size_of::<AVPacket>() + (*pkt).size.max(0) as usize);
+        }
+        0
+    }
+
+    /// Swap allocations, never AVPacket structs. The empty scratch packet
+    /// is freed by PrefixPacket and the caller owns the returned packet.
+    unsafe fn read(&mut self, fmt: *mut AVFormatContext, pkt: &mut *mut AVPacket) -> c_int {
+        if let Some(mut saved) = self.prefix.pop_front() {
+            std::mem::swap(pkt, &mut saved.0);
+            0
+        } else if let Some(error) = self.read_error.take() {
+            error
+        } else {
+            av_read_frame(fmt, *pkt)
+        }
     }
 }
 
@@ -7661,19 +7731,6 @@ pub fn demux(
                     VideoFraming::AnnexB { .. } => NalInput::of_extradata(extradata),
                     VideoFraming::Av1 | VideoFraming::Vp9 => NalInput::LengthPrefixed,
                 };
-                // Relay groups and start_ms share the source clock, even when
-                // the first group has no packet near zero.
-                let origin_ns = if transport.budget == SourceBudget::RELAYED {
-                    0
-                } else {
-                    stream_origin_ns(fmt_start_time(fmt), nal_input)
-                };
-                if origin_ns != 0 {
-                    session.media().record(&format!(
-                        "ff: the stream's clock starts at {}ms; rebased to 0",
-                        origin_ns / 1_000_000
-                    ));
-                }
                 if nal_input == NalInput::StartCodes && framing == (VideoFraming::AnnexB { hevc: true }) {
                     session.media().record(
                         "ff: HEVC with start codes and no hvcC record (a transport or elementary stream) has no framing here; refusing the stream",
@@ -7922,12 +7979,27 @@ pub fn demux(
                 let mut annexb_wait_key = (nal_input == NalInput::StartCodes).then_some(0u32);
                 let mut annexb_rejected = 0u32;
 
-                let pkt = av_packet_alloc();
+                let mut pkt = av_packet_alloc();
                 if pkt.is_null() {
                     session.media().record("ff: packet_alloc failed");
                     avformat_close_input(&mut fmt);
                     free_avio(avio);
                     break;
+                }
+
+                let mut probe = OriginProbe::default();
+                // Relay groups and start_ms share the source clock, even when
+                // the first group has no packet near zero.
+                let origin_ns = if transport.relayed {
+                    0
+                } else {
+                    probe.origin(fmt, vi, nal_input)
+                };
+                if origin_ns != 0 {
+                    session.media().record(&format!(
+                        "ff: the stream's clock starts at {}ms; rebased to 0",
+                        origin_ns / 1_000_000
+                    ));
                 }
 
                 let mut anchor_taken = false;
@@ -7957,6 +8029,7 @@ pub fn demux(
                     // reload. Seeking here needs no interrupt at all, so nothing can race it.
                     let seek_ns = session.clock().take_seek_ns().unwrap_or(-1);
                     if seek_ns >= 0 {
+                        probe = OriginProbe::default();
                         // These are content from the old seek epoch until the first new packets land.
                         // Reset both the buffer facts and the transfer-window hysteresis together so
                         // a seek cannot splice old reserve into a new low-rate observation.
@@ -8000,7 +8073,7 @@ pub fn demux(
                         }
                         session.media().publish(DemuxEffect::FirstAudioPts(i64::MIN));
                     }
-                    let r = av_read_frame(fmt, pkt);
+                    let r = probe.read(fmt, &mut pkt);
                     if r < 0 && crate::aq::aq_is_aborted(aq_p) {
                         break;
                     }
@@ -8392,8 +8465,8 @@ pub fn demux(
 
                 // cleanup this stream (we own pb, so close_input won't free the AVIO)
                 sub_tracks.close(); // reopened fresh on the next outer pass
-                let mut pkt_m = pkt;
-                av_packet_free(&mut pkt_m);
+                drop(probe);
+                av_packet_free(&mut pkt);
                 avformat_close_input(&mut fmt);
                 free_avio(avio);
                 let _ = &state; // keep the AvioState alive until after free_avio
