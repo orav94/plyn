@@ -80,6 +80,16 @@ pub struct HttpStream {
     /// after the open reports the status; the socket itself is already closed by then.
     location_len: c_int,
     location: [u8; LOCATION_CAP],
+    /// A wait can end between hex digits, in an extension, or just before LF.
+    chunk_size_line: ChunkSizeLine,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct ChunkSizeLine {
+    value: i64,
+    digits: u8,
+    in_suffix: bool,
 }
 
 /// Longest `Location` kept. Presigned CDN URLs run to a couple of KiB; one that does not fit is
@@ -159,6 +169,7 @@ impl HttpStream {
         self.status = 0;
         self.chunked = 0;
         self.chunk_left = 0;
+        self.chunk_size_line = ChunkSizeLine::default();
         self.keep_alive = 0;
         self.body_done = 0;
         self.trailer_line_has_content = 0;
@@ -516,33 +527,28 @@ unsafe fn hs_next_chunk(
     deadline: Option<Instant>,
     pacer: &mut Pacer,
 ) -> Result<i64, c_int> {
-    let mut b;
     loop {
-        b = hs_getb(hs, deadline, pacer)?.ok_or(-1)?;
-        if b != b'\r' && b != b'\n' {
-            break;
+        let b = hs_getb(hs, deadline, pacer)?.ok_or(-1)?;
+        let line = &mut hs.chunk_size_line;
+        if line.digits == 0 && matches!(b, b'\r' | b'\n') {
+            continue; // Previous chunk's trailing CRLF.
+        }
+        if !line.in_suffix {
+            if let Some(d) = char::from(b).to_digit(16) {
+                if line.digits == 16 { return Err(-1); }
+                line.value = line.value.checked_mul(16)
+                    .and_then(|v| v.checked_add(i64::from(d))).ok_or(-1)?;
+                line.digits += 1;
+                continue;
+            }
+            if line.digits == 0 { return Err(-1); }
+            line.in_suffix = true;
+        }
+        // Even a zero size needs its line ending before trailer processing can begin.
+        if b == b'\n' {
+            return Ok(std::mem::take(line).value);
         }
     }
-    let mut sz: i64 = 0;
-    let mut digits = 0;
-    loop {
-        let d = match b {
-            b'0'..=b'9' => (b - b'0') as i64,
-            b'a'..=b'f' => (b - b'a' + 10) as i64,
-            b'A'..=b'F' => (b - b'A' + 10) as i64,
-            _ => break,
-        };
-        digits += 1;
-        if digits > 16 { return Err(-1); }
-        sz = sz.checked_mul(16).and_then(|v| v.checked_add(d)).ok_or(-1)?;
-        b = hs_getb(hs, deadline, pacer)?.ok_or(-1)?;
-    }
-    if digits == 0 { return Err(-1); }
-    // Even a zero size needs its line ending before trailer processing can begin.
-    while b != b'\n' {
-        b = hs_getb(hs, deadline, pacer)?.ok_or(-1)?;
-    }
-    Ok(sz)
 }
 
 /// After the last-chunk size line, consume trailer fields and the terminating CRLF so the next
@@ -2445,6 +2451,10 @@ fn hs_chunk_size_line_ready(hs: &HttpStream) -> bool {
         return false;
     }
     let buf = &hs.buf[start..end];
+    if hs.chunk_size_line.digits != 0 {
+        // A previous read consumed the size prefix. Even a lone LF ends that line.
+        return buf.contains(&b'\n');
+    }
     let Some(i) = buf.iter().position(|&b| b != b'\r' && b != b'\n') else {
         return false;
     };
