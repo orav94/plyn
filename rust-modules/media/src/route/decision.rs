@@ -9925,15 +9925,17 @@ fn retire_unstarted_landing(ps: &mut PlaybackSession) {
         identities.push(encoder.clone());
         if !logical.is_empty() && logical != encoder { identities.push(logical.clone()); }
     }
-    if identities.is_empty() && live.is_none() { return; }
-    let client = cur_client(ps);
-    retire_plan_resources(AbandonedPlanResources {
-        sid: cur_sid(ps),
-        client,
-        token_hold: client.map(|c| c.hold_token_for_teardown()),
-        identities,
-        live: live.map(|live| (live, if encoder.is_empty() { logical } else { encoder })),
+    let resources = (!identities.is_empty() || live.is_some()).then(|| {
+        let client = cur_client(ps);
+        AbandonedPlanResources {
+            sid: cur_sid(ps),
+            client,
+            token_hold: client.map(|c| c.hold_token_for_teardown()),
+            identities,
+            live: live.map(|live| (live, if encoder.is_empty() { logical } else { encoder })),
+        }
     });
+    retire_plan_with_relays(resources, ps.relay_close.take().into_iter().collect());
 }
 
 /// The first accepted edit keeps the running request's budget. A second press
@@ -12313,22 +12315,24 @@ static PLAY_SLOT: Mutex<Option<PlayLanding>> = Mutex::new(None);
 static PLAY_RESUME: Mutex<Option<(u32, i64)>> = Mutex::new(None);
 
 fn retire_plan_resources(resources: AbandonedPlanResources) {
-    let current = plx_plex::plex::client_for(resources.sid);
-    let Some(client) = current.or(resources.client) else {
-        return;
-    };
-    let _token_hold = match current {
-        Some(live_client) => {
-            let hold = live_client.hold_token_for_teardown();
-            drop(resources.token_hold);
-            hold
-        }
-        None => resources
-            .token_hold
-            .unwrap_or_else(|| client.hold_token_for_teardown()),
-    };
-    // Transfer live retirement into the resolve fence before the abandoning worker can exit.
-    let worker = resources.live.as_ref().map(|_| ResolveWorker::enter());
+    retire_plan_with_relays(Some(resources), Vec::new());
+}
+
+/// A discarded open can outlive its Plex client or have no PMS resources
+/// at all. Use the same abandonment worker in either case.
+fn retire_plan_with_relays(resources: Option<AbandonedPlanResources>, closes: Vec<RelayClose>) {
+    let pms = resources.and_then(|resources| {
+        let current = plx_plex::plex::client_for(resources.sid);
+        let client = current.or(resources.client)?;
+        let token_hold = match current {
+            Some(live_client) => live_client.hold_token_for_teardown(),
+            None => resources.token_hold.unwrap_or_else(|| client.hold_token_for_teardown()),
+        };
+        // Transfer live retirement into the resolve fence before the abandoning worker can exit.
+        let worker = resources.live.as_ref().map(|_| ResolveWorker::enter());
+        Some((client, token_hold, worker, resources.live, resources.identities))
+    });
+    if pms.is_none() && closes.is_empty() { return; }
     // Thread creation failure is rarer than cancellation and must not turn into a permanent
     // server allocation, so a refused worker stops them inline. The normal path keeps this
     // network work off the main thread.
@@ -12336,29 +12340,30 @@ fn retire_plan_resources(resources: AbandonedPlanResources) {
         "abandon-stop",
         const { &plx_base::task::BlockingLabel::new("abandoned plan stop (worker thread refused)") },
         move || {
-            let _token_hold = _token_hold;
-            let _worker = worker;
-            // The recording first: it holds a tuner, which nothing else here would give back.
-            if let Some((live, session)) = &resources.live {
-                let ok = client.live_timeline(live, plx_plex::plex::TimelineState::Stopped, 0, session);
-                plx_base::eventlog::log(&format!("livetv: abandoned session stopped ok={}", ok as i32));
+            if let Some((client, _token_hold, _worker, live, identities)) = pms {
+                // The recording first: it holds a tuner, which nothing else here would give back.
+                if let Some((live, session)) = &live {
+                    let ok = client.live_timeline(live, plx_plex::plex::TimelineState::Stopped, 0, session);
+                    plx_base::eventlog::log(&format!("livetv: abandoned session stopped ok={}", ok as i32));
+                }
+                for identity in identities {
+                    let _ = client.transcode_stop(&identity);
+                }
             }
-            for identity in resources.identities {
-                let _ = client.transcode_stop(&identity);
+            for close in closes {
+                close.run();
             }
         },
     );
 }
 
-/// Retire every exact PMS identity created by a resolve that will never be installed.
+/// Retire the PMS identities and accepted relay opens of a resolve that will never be installed.
 ///
 /// A cold Remote probe can admit a Streaming Resource under `Plan::sess` before the plan owns an
 /// engine, and a transcode plan additionally owns `Plan::tsession`. Generation cancellation only
 /// decides whether the UI may install the value; it does not make either server object disappear.
 fn retire_abandoned_plan(plan: Plan) {
-    if let Some(resources) = abandoned_plan_resources(&plan) {
-        retire_plan_resources(resources);
-    }
+    retire_plan_with_relays(abandoned_plan_resources(&plan), plan.relay_closes);
 }
 
 /// Trace generation owned by the plan that is actually installed. It deliberately remains the
@@ -14182,6 +14187,10 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
         .filter(|_| source_ready)
         .and_then(|play| plan.relay_closes.iter().rposition(|c| c.id() == play.session))
         .map(|index| plan.relay_closes.swap_remove(index));
+    // A discarded open belongs to no player, even on a playable Standard landing.
+    if !plan.relay_closes.is_empty() {
+        retire_plan_with_relays(None, std::mem::take(&mut plan.relay_closes));
+    }
     let resolve_failed = !source_ready && plan.verdict.is_none();
     // A REFUSED plan installs too (its verdict feeds the error read-out) but selected nothing, so
     // only a playable one makes the selection below known.

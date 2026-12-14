@@ -2650,7 +2650,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // direct play's picks, because the relayed file keeps every track in the source's order;
             // the video is the relay's HEVC, with the source's frame rate and no Dolby Vision. A track
             // list with no direct-play pick cannot be relayed after all: the resolve goes on as today
-            // (the relay's session is replaced by the next open or ends on its own).
+            // (the resolve worker carries the discarded acceptance to retirement on the plan).
             if let Some(accepted) = relay.accepted.as_ref().filter(|_| audio_sel.is_some() || tracks.is_empty()) {
                 log_memory(false);
                 let none = plx_data::metadata::Dovi::NONE;
