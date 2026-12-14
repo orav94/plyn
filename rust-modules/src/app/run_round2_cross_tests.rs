@@ -5,8 +5,12 @@
 /// nor requests the successor; the relayed play is handed to the next player at its playhead.
 #[test]
 fn round2_a_restored_play_that_ends_early_is_judged_by_the_early_end_rule() {
-    use plx_media::route::{self, ViewerReconfigure};
     let _serial = plx_base::testlock::serial();
+    plx_base::eventlog::with_private_log(round2_restored_play_ends_early);
+}
+
+fn round2_restored_play_ends_early() {
+    use plx_media::route::{self, ViewerReconfigure};
     const AT: i64 = 17_000_000_000;
     let _relay;
     let refuse = Arc::new(AtomicBool::new(false));
@@ -86,5 +90,5 @@ fn round2_a_restored_play_that_ends_early_is_judged_by_the_early_end_rule() {
     );
     assert!(super::super::bridge::player(&rig.app.pages).is_some(), "the player stays up");
     let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
-    assert_eq!(log.matches("relay notice: player.relay.failed").count(), 1);
+    assert_eq!(log.matches("relay notice: player.relay.failed").count(), 1, "one relay notice");
 }
