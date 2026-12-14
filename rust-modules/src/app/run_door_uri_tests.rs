@@ -178,6 +178,16 @@ mod door_uri {
                 Some(player::attempt_view::Backend::Feed)
             );
             check_stop(rig, before, 12_000);
+
+            // Rig::drop stops the successor, but only the frame loop can
+            // finish its off-frame Unload before the host sink is disarmed.
+            let back = back_from_dismissed_transport(&mut rig.app, *t + 16);
+            step(&mut rig.app, t, vec![back]);
+            assert!(!rig.app.adapters.player.is_live());
+            poll_until("the Feed successor did not release its native slot", || {
+                poll_player_release(&mut rig.app);
+                !rig.app.adapters.player.release_busy() && route::control_phase_label() != "Stopping"
+            });
         });
         assert!(
             !plx_play_feed::shared::FEED_SHARED.native_releasing(),
