@@ -1551,9 +1551,24 @@ fn readout_at_the_real_end_of_a_rebased_file() {
     use plx_playback_contract::feed::{PresentationTick, Stage};
 
     let _g = plx_base::testlock::serial();
-    for ext in ["mp4", "mkv"] {
+    for ext in ["mp4", "mkv", "fragmented.mp4"] {
         let Some(mut p) = prepare_with("readout-clock", |dir| {
             let out = dir.join(format!("offset.{ext}"));
+            if ext == "fragmented.mp4" {
+                // An init segment and the last four seconds of a capture.
+                // The fragment decode times still start 100 seconds in.
+                assert!(Command::new("ffmpeg").current_dir(dir)
+                    .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=160x90:r=25:d=104",
+                        "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=104",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-g", "50", "-threads", "1",
+                        "-c:a", "eac3", "-hls_segment_type", "fmp4", "-hls_time", "2",
+                        "-hls_list_size", "0", "clip.m3u8"]).status().unwrap().success());
+                let mut file = std::fs::File::create(&out).unwrap();
+                for part in ["init.mp4", "clip50.m4s", "clip51.m4s"] {
+                    file.write_all(&std::fs::read(dir.join(part)).unwrap()).unwrap();
+                }
+                return out;
+            }
             assert!(Command::new("ffmpeg")
                 .args(["-nostdin", "-v", "error", "-i"]).arg(generate_ordinary(dir))
                 .args(["-c", "copy", "-output_ts_offset", "3600"])
@@ -1574,7 +1589,14 @@ fn readout_at_the_real_end_of_a_rebased_file() {
             rebuffering: false, duration_ns, nothing_in_flight: true,
         }));
         assert!(readout.ended(), "{ext} tail={tail} duration={duration_ns} early={}", readout.ended_early());
-        assert_eq!(duration_ns, 4_000_000_000, "{ext}");
+        assert!(!events.contains("ff: demux read failed"), "{events}");
+        assert!(!FEED_SHARED.demux_io_failed.load(Ordering::Acquire));
+        if ext == "fragmented.mp4" {
+            // The last audio frame can extend up to 32 ms beyond the video.
+            assert!((4_000_000_000..=4_032_000_000).contains(&duration_ns), "{ext} {duration_ns}");
+        } else {
+            assert_eq!(duration_ns, 4_000_000_000, "{ext}");
+        }
     }
 }
 
