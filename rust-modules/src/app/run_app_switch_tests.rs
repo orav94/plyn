@@ -115,13 +115,14 @@ mod app_switch {
                     && (r.contains("state=paused") || r.contains("state=stopped"))
             })
             .collect();
-        assert_eq!(reports.len(), expected.len(), "{reports:?}");
+        assert_eq!(reports.len(), expected.len(), "expected {expected:?}");
         for (line, state) in reports.iter().zip(expected) {
             assert!(
                 line.contains(&format!("state={state}&"))
                     && line.contains("ratingKey=1&")
-                    && line.contains("time=17000&"),
-                "{line}"
+                    && line.contains("time=17000&")
+                    && line.contains("duration=60000&"),
+                "expected {state} at the saved position"
             );
         }
     }
@@ -144,6 +145,10 @@ mod app_switch {
         let t = picture(&mut rig);
         edge(&mut rig, t, 0x103);
         edge(&mut rig, t, 0x104);
+        poll_until("paused never reached the mock", || {
+            requests_matching(&rig, "state=paused", 0) == 1
+        });
+        assert!(!route::timeline_stop_landed());
         assert!(
             reply.try_recv().is_err(),
             "park waited for the paused response"
@@ -151,6 +156,55 @@ mod app_switch {
         release.send(()).unwrap();
         route::drain_scrobble();
         check_reports(&rig, &["paused"]);
+        assert!(relay.closes().is_empty());
+    }
+
+    #[test]
+    fn refused_fresh_request_leaves_the_player() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::new().unwrap();
+        rig.request_at(POSITION);
+        rig.accept_start();
+        let mut t = 0;
+        edge(&mut rig, t, 0x104);
+        rig.release.send(()).unwrap();
+        assert!(route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+        backgrounded_iteration(&mut rig.app, &mut t);
+        assert!(matches!(rig.app.route(), AppArg::Player));
+        route::force_applying_for_test(4242);
+        foreground(&mut rig, t);
+        relay_step(&mut rig, &mut t);
+        assert!(!matches!(rig.app.route(), AppArg::Player));
+        assert!(!route::play_pending() && !rig.app.player.lifecycle.awaiting_load());
+    }
+
+    #[test]
+    fn decoder_park_posts_once_and_a_failed_pause_does_not_prevent_the_wake() {
+        let _serial = plx_base::testlock::serial();
+        let relay;
+        let mut rig = Rig::serving_with(|r| {
+            if r.contains("state=paused") {
+                return "!503".into();
+            }
+            queue_body(r, true).into()
+        })
+        .unwrap();
+        relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        let mut t = picture(&mut rig);
+        rig.note_decoder_revoked();
+        relay_step(&mut rig, &mut t);
+        assert!(rig.app.player.lifecycle.awaiting_load());
+        route::drain_scrobble();
+        check_reports(&rig, &["paused"]);
+        rig.app.ev = encode_key(
+            crate::app::events::host_flavor(),
+            plx_ui::consts::SDLK_DOWN,
+            0,
+            true,
+        );
+        edge(&mut rig, t, SDL_KEYDOWN);
+        started(&mut rig, &mut t);
+        assert_eq!(relay.opens().len(), 1);
         assert!(relay.closes().is_empty());
     }
 
