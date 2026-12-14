@@ -9,7 +9,7 @@
 //! viewer is owed a notice. [`RelayPort`] tracks accepted sessions across resolves so the last
 //! retirement can pause encoding without racing a replay. Only the IO workers use this port.
 
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use plx_plex::plex::session::{RelayCache, RelayPreset};
 
@@ -293,19 +293,29 @@ impl RelayClose {
     }
 }
 
+struct RelayControl {
+    opener: Arc<dyn RelayOpener>,
+    gate: RwLock<()>,
+    sessions: Mutex<Vec<Weak<RelaySession>>>,
+}
+
 /// The composition installs one port. Each resolve gets a private list of its
 /// acceptances, sharing the IO gate with earlier resolves and retirements.
 /// The frame only clones or moves these values. It never takes the gate.
 #[derive(Clone)]
 pub struct RelayPort {
-    opener: Arc<dyn RelayOpener>,
-    sessions: Arc<Mutex<Vec<Weak<RelaySession>>>>,
+    control: Arc<RelayControl>,
     accepted: Arc<Mutex<Vec<Arc<RelaySession>>>>,
 }
 
 impl RelayPort {
     pub fn new(opener: Arc<dyn RelayOpener>) -> Self {
-        Self { opener, sessions: Arc::default(), accepted: Arc::default() }
+        let control = Arc::new(RelayControl {
+            opener,
+            gate: RwLock::default(),
+            sessions: Mutex::default(),
+        });
+        Self { control, accepted: Arc::default() }
     }
 
     pub(super) fn for_resolve(&self) -> Self {
@@ -313,11 +323,13 @@ impl RelayPort {
     }
 
     pub fn open(&self, request: &RelayOpenRequest) -> RelayAnswer {
-        // Keep the check and the wire operations in one order. If a close
-        // already left, this open cannot return a stream until it finishes.
-        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        let answer = self.opener.open(request);
+        // Concurrent resolves may still open in parallel. A close must wait
+        // for all their answers to register, and an open for any close on
+        // the wire to finish before it can return a stream.
+        let _gate = self.control.gate.read().unwrap_or_else(|e| e.into_inner());
+        let answer = self.control.opener.open(request);
         if let RelayAnswer::Accepted(play) = &answer {
+            let mut sessions = self.control.sessions.lock().unwrap_or_else(|e| e.into_inner());
             sessions.retain(|weak| weak.strong_count() != 0);
             let session = sessions.iter().filter_map(Weak::upgrade)
                 .find(|s| s.base_url == request.base_url && s.id == play.session)
@@ -340,9 +352,9 @@ impl RelayPort {
     }
 
     fn close(&self, session: Arc<RelaySession>) {
-        let _gate = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let _gate = self.control.gate.write().unwrap_or_else(|e| e.into_inner());
         if let Some(last) = Arc::into_inner(session) {
-            self.opener.close(&last.base_url, &last.id);
+            self.control.opener.close(&last.base_url, &last.id);
         }
     }
 }
@@ -577,6 +589,52 @@ mod tests {
             String::from_utf8_lossy(&head).lines().next().unwrap_or("").to_owned()
         });
         (base, handle)
+    }
+
+    #[test]
+    fn discarding_a_duplicate_preserves_only_the_matching_live_session() {
+        #[derive(Default)]
+        struct Recorder(Mutex<Vec<(String, String)>>);
+
+        impl RelayOpener for Recorder {
+            fn open(&self, request: &RelayOpenRequest) -> RelayAnswer {
+                RelayAnswer::Accepted(RelayAccepted {
+                    session: request.part.clone(),
+                    url: format!("{}/stream.mkv", request.base_url),
+                    width: 1920,
+                    height: 1080,
+                    preset: "A+A".into(),
+                })
+            }
+
+            fn close(&self, base: &str, id: &str) {
+                self.0.lock().unwrap().push((base.into(), id.into()));
+            }
+        }
+
+        let recorder = Arc::new(Recorder::default());
+        let port = RelayPort::new(recorder.clone());
+        let accept = |base: &str, part: &str| {
+            let resolve = port.for_resolve();
+            resolve.open(&RelayOpenRequest {
+                base_url: base.into(),
+                part: part.into(),
+                ..request()
+            });
+            resolve.take_accepted().pop().unwrap()
+        };
+        let live = accept(BASE, "same");
+        accept(BASE, "same").run();
+        assert!(recorder.0.lock().unwrap().is_empty());
+        let other = "http://192.168.1.20:8788";
+        accept(other, "same").run();
+        accept(BASE, "different").run();
+        live.run();
+        assert_eq!(*recorder.0.lock().unwrap(), [
+            (other.into(), "same".into()),
+            (BASE.into(), "different".into()),
+            (BASE.into(), "same".into()),
+        ]);
     }
 
     #[test]
