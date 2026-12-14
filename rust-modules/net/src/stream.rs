@@ -2123,6 +2123,20 @@ pub fn http_read_until(
             return 0;
         }
         if hs.chunked != 0 {
+            if hs.chunk_left == 0 {
+                match hs_next_chunk(hs, deadline, pacer) {
+                    // As in the drain, remember the zero line before waiting for trailers.
+                    Ok(0) => hs.chunk_left = -1,
+                    Ok(cs) => hs.chunk_left = cs,
+                    Err(e) => {
+                        if e == -1 {
+                            hs.keep_alive = 0;
+                            close_owned(hs);
+                        }
+                        return e;
+                    }
+                }
+            }
             if hs.chunk_left < 0 {
                 match hs_skip_chunked_trailers(hs, deadline, pacer) {
                     Ok(()) => {
@@ -2130,27 +2144,8 @@ pub fn http_read_until(
                         return 0;
                     }
                     Err(e) => {
-                        hs.keep_alive = 0;
-                        close_owned(hs);
-                        return e;
-                    }
-                }
-            }
-            if hs.chunk_left <= 0 {
-                match hs_next_chunk(hs, deadline, pacer) {
-                    Ok(0) => match hs_skip_chunked_trailers(hs, deadline, pacer) {
-                        Ok(()) => {
-                            finish_body(hs);
-                            return 0;
-                        }
-                        Err(e) => {
-                            hs.keep_alive = 0;
-                            close_owned(hs);
-                            return e;
-                        }
-                    },
-                    Ok(cs) => hs.chunk_left = cs,
-                    Err(e) => {
+                        // A deadline or checkpoint ends only this wait. The next read resumes
+                        // the trailer line on the same socket.
                         if e == -1 {
                             hs.keep_alive = 0;
                             close_owned(hs);
