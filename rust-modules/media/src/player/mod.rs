@@ -3466,6 +3466,8 @@ mod tests {
         // The pump's sample carries `started` and the playhead into the session's facts.
         FEED_SHARED.seen_frame.store(true, Relaxed);
         FEED_SHARED.playpos_ns.store(42_000_000_000, Relaxed);
+        FEED_SHARED.duration_ns.store(60_000_000_000, Relaxed);
+        FEED_SHARED.file_size.store(100_000_000, Relaxed);
         assert!(ps.ingest_feed_facts(attempt, plx_play_feed::feed_pump::native_feed_facts()));
         assert_eq!(is_started(&ps), Some(true), "the sample read the feed's store");
         assert!(set_play_rate(&mut ps, &mut pa, 1500));
