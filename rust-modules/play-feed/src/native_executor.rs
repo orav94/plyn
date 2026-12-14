@@ -501,6 +501,7 @@ pub fn launch_native_open(
         pcm_sink_lead_ns: lead_at_start,
         pcm_lead_pending: lead_pending,
         feed_pace: FeedPace::default(),
+        splice: Default::default(),
         seek_base_pts: 0,
         prime_play: false,
         startup_controlled: true,
@@ -989,8 +990,8 @@ pub fn progressive_hold_releases(queue_full: bool, producer_done: bool) -> Optio
 // ahead (audio buffer is cheap and it's the master clock) without unbounded race on odd muxes.
 pub use crate::feed_state::MAX_FEED_AHEAD_NS;
 pub use plx_playback_contract::feed::AUDIO_SLACK_NS;
-// A fed pts this far below a lane's high-water is a stale pre-seek AU (past the B-frame reorder
-// distance) → drop it rather than feed a backward jump.
+// Beyond B-frame reorder, treat isolated late AUs as stale. A sustained
+// video restart at a keyframe instead re-anchors both lanes.
 pub const STALE_BACKJUMP_NS: i64 = 2_000_000_000;
 // In-place-seek rebase guard: a first-keyframe this far from the seek target is a stale pre-reopen
 // frame from the drifted read position, not the real post-seek keyframe. av_seek(BACKWARD) lands
@@ -1609,7 +1610,12 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
     };
     let slice = FeedSlice::begin(hooks.feed_clock_us);
     let mut fed = 0;
-    while fed < 120 {
+    let mut examined = 0;
+    while fed < 120 && examined < 120 {
+        examined += 1;
+        if eng.pending_video.is_none() && eng.splice.key_pts.is_none() {
+            eng.pending_video = eng.splice.video.pop_front();
+        }
         // Feed each AU, throttled to ~MAX_FEED_AHEAD_NS ahead of the presented position per lane
         // (see the throttle below) rather than greedily to BufferFull.
         if eng.pending_video.is_none() {
@@ -1786,8 +1792,41 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         }
         let mut fp = pts + shared.pts_shift.load(Ordering::Relaxed) + pts_nudge_ns();
         if fp < eng.max_fed_video_pts - STALE_BACKJUMP_NS {
-            eng.pending_video = None; // stale (a big backward jump)
+            // One old keyframe can be seek debris. Retain at most one
+            // queue budget and 120 units while proving half a second of
+            // stale video. Never restart the decoder on a dependent frame.
+            let splice = &mut eng.splice;
+            if key != 0 && splice.key_pts.is_none() {
+                splice.key_pts = Some(pts);
+            }
+            let Some(start) = splice.key_pts else {
+                eng.pending_video = None;
+                continue;
+            };
+            splice.bytes = splice.bytes.saturating_add(len as usize);
+            if splice.video.len() >= 120 || splice.bytes > AQ_VIDEO_BYTES as usize {
+                *splice = Default::default();
+                eng.pending_video = None;
+                continue;
+            }
+            splice.video.push_back(eng.pending_video.take().unwrap());
+            if pts.saturating_sub(start) >= 500_000_000 {
+                let mark = eng.max_fed_video_pts.max(eng.max_fed_audio_pts);
+                let shift = mark.saturating_add(1).saturating_sub(start);
+                let old_shift = shared.pts_shift.swap(shift, Ordering::Relaxed);
+                splice.old_audio_from = Some(eng.max_fed_video_pts.saturating_sub(old_shift)
+                    .saturating_sub(STALE_BACKJUMP_NS));
+                splice.key_pts = None;
+                splice.bytes = 0;
+                plx_base::eventlog::log(&format!(
+                    "feed: backward jump key={start} mark={mark} pts_shift={shift}"
+                ));
+            }
             continue;
+        }
+        if eng.splice.key_pts.is_some() {
+            // The very next normal timestamp disproves an isolated late key.
+            eng.splice = Default::default();
         }
         if fp < 0 {
             fp = 0;
@@ -2014,6 +2053,16 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
         }
         let n = eng.pending_audio.as_ref().unwrap().0;
         let (es, _key, pts, len, data) = unsafe { aq::au_fields(n) };
+        // Audio may still have the old tail queued when video crosses
+        // the splice. It must never advance the mark under the new shift.
+        if let Some(old) = eng.splice.old_audio_from {
+            if pts >= old {
+                eng.pending_audio = None;
+                fed += 1;
+                continue;
+            }
+            eng.splice.old_audio_from = None;
+        }
         let mut fp = pts + shift;
         let first_pts = shared.first_audio_pts.load(Ordering::Acquire);
         let opens = first_pts != i64::MIN && pts == first_pts;
@@ -2040,7 +2089,11 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
             continue;
         }
         if fp < eng.max_fed_audio_pts - STALE_BACKJUMP_NS {
-            eng.pending_audio = None; // stale (a big backward jump)
+            if eng.splice.key_pts.is_some() {
+                break; // keep the restart until video publishes the shift
+            }
+            eng.pending_audio = None; // isolated late audio
+            fed += 1;
             continue;
         }
         if fp < 0 {

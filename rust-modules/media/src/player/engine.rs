@@ -1266,6 +1266,7 @@ mod prime_livelock_tests {
             pcm_sink_lead_ns: 0,
             pcm_lead_pending: false,
             feed_pace: FeedPace::default(),
+            splice: Default::default(),
             seek_base_pts: 0,
             prime_play: true,
             startup_controlled: false,

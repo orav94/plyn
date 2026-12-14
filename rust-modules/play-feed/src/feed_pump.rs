@@ -759,6 +759,7 @@ pub fn apply_inplace_seek_post(feed: &mut FeedResources, t: i64, now: u32) {
                                // real presented pts lands, instead of comparing the new fed pts against the STALE pre-seek
                                // presented position (which would wrongly break feeding on a forward in-place seek).
         FEED_SHARED.pres_fed.store(PRES_NONE, Relaxed);
+        eng.splice = Default::default();
         eng.feed_pace = FeedPace::default(); // the run-on belongs to the pre-seek report
         FEED_SHARED.frames.store(0, Relaxed); // count only POST-seek frames (rebind + resume re-pause gate)
                                          // …and forget the last presentation stamp with it. The plane goes dark across a seek by

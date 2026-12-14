@@ -119,6 +119,16 @@ impl Drop for AuBox {
     }
 }
 
+/// Keep the possible splice's decoding key and its dependants until the
+/// video timestamps confirm the jump. Replay uses the normal pending slot.
+#[derive(Default)]
+pub struct Splice {
+    pub(crate) video: std::collections::VecDeque<AuBox>,
+    pub(crate) bytes: usize,
+    pub(crate) key_pts: Option<i64>,
+    pub(crate) old_audio_from: Option<i64>,
+}
+
 /// A Segment seek remains unresolved after Play until the sink and clock both follow its AUs.
 pub struct SegmentLanding {
     pub(crate) epoch: u32,
@@ -217,6 +227,7 @@ pub struct Engine {
     /// The feed-ahead throttle's reference position, run on between the pipeline's 5 Hz
     /// position reports (see [`FeedPace`]).
     pub feed_pace: FeedPace,
+    pub splice: Splice,
     pub seek_base_pts: i64,     // fed pts of the first post-seek keyframe (prime measures buffer
     // depth as max_fed_video_pts - seek_base_pts, since the in-place seek feeds REAL pts, not 0-based)
     // prime-then-play: after a seek/resume the pipeline is PAUSED and data is buffered before
