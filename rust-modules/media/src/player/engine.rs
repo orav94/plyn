@@ -6919,6 +6919,50 @@ mod discontinuity_tests {
     }
 
     #[test]
+    fn restarted_audio_waits_through_a_longer_video_tail() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        host::reset_seek_probe_for_test(None);
+        // Audio ends at 12.9 s. Video crosses that mark while still
+        // feeding the old segment, three pictures before the restart.
+        for i in 1..=32 {
+            rig.push(10 * S + i * STEP, false, i <= 29);
+        }
+        for i in 0..=50 {
+            rig.push(i * STEP, i == 0, true);
+        }
+        for _ in 0..46 {
+            rig.tick(true);
+        }
+        let shift = FEED_SHARED.pts_shift.load(Relaxed);
+        assert!(shift.abs_diff(13 * S + 2 * STEP) <= 1);
+        for (lane, tail) in [(2, 29), (1, 32)] {
+            let pts = host::feed_log_for_test(lane);
+            assert_eq!(pts.len(), tail + 51, "lane {lane} lost restarted packets");
+            for (i, value) in pts[tail..].iter().enumerate() {
+                assert!(value.abs_diff(shift + i as i64 * STEP) <= 1);
+            }
+        }
+    }
+
+    #[test]
+    fn isolated_audio_drop_after_video_margin_is_logged() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        host::reset_seek_probe_for_test(None);
+        let text = plx_base::eventlog::with_private_log(|| {
+            rig.push(0, false, true);
+            for i in 1..=6 {
+                rig.push(10 * S + i * STEP, false, i == 6);
+            }
+            rig.tick(false);
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert_eq!(host::feed_log_for_test(2), [10 * S + 6 * STEP]);
+        assert_eq!(text.matches("feed: dropped isolated stale audio").count(), 1);
+    }
+
+    #[test]
     fn stale_key_without_timestamp_progress_exhausts_probe_once() {
         let _serial = plx_base::testlock::serial();
         let mut rig = Rig::playing();
