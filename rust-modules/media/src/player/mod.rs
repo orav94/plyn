@@ -2307,8 +2307,10 @@ pub fn set_play_rate(
     ps.accept_requested_rate(permille);
     ps.step_readout(readout::ReadoutEvent::RateSelected { permille });
     log(&format!("rate: {permille} requested"));
-    if is_started(ps) != Some(true) {
-        return true; // nothing on screen: the next Load applies it
+    if is_started(ps) != Some(true) || crate::route::replaced_play_held(ps) {
+        // The next Load applies the pick. A Feed still running under a
+        // landed replacement belongs to the outgoing play, so leave it alone.
+        return true;
     }
     ps.step_readout(readout::ReadoutEvent::RateReloadArmed);
     let target = intended_pos_ns(ps).max(0);
