@@ -25,7 +25,11 @@ mod app_switch {
 
     fn interrupted_request(resume: i64) {
         let _serial = plx_base::testlock::serial();
+        // Use the fixture clock sink so the native Load can actually settle.
+        let _sink;
         let mut rig = Rig::new().unwrap();
+        _sink = RelayRig::install(&mut rig, RelayScript::Accepting);
+        route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
         rig.request_at(resume);
         rig.accept_start();
         assert!(route::play_pending());
