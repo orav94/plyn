@@ -49,6 +49,11 @@ fn the_room_s_commands_run_through_the_player_s_own_doors() {
         eprintln!("SKIPPED the_room_s_commands_run_through_the_player_s_own_doors: fixture worker refused");
         return;
     };
+    // The host fixture has no demuxer to publish this seekable film's metadata.
+    let shared = &plx_play_feed::shared::FEED_SHARED;
+    shared.duration_ns.store(60_000_000_000, Ordering::Relaxed);
+    shared.file_size.store(100_000_000, Ordering::Relaxed);
+    plx_media::player::publish_feed_sample_for_test(&mut rig.app.player.session, &mut rig.app.adapters.player);
     let mut player = live(&mut rig);
     assert_eq!(player.run(PlayerAction::Pause), Ok(Some(Expect::Paused)));
     assert!(player.observe().reads.paused);

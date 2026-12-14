@@ -994,10 +994,8 @@ pub use plx_playback_contract::feed::AUDIO_SLACK_NS;
 // Beyond B-frame reorder, treat isolated late AUs as stale. A sustained
 // video restart at a keyframe instead re-anchors both lanes.
 pub const STALE_BACKJUMP_NS: i64 = 2_000_000_000;
-// In-place-seek rebase guard: a first-keyframe this far from the seek target is a stale pre-reopen
-// frame from the drifted read position, not the real post-seek keyframe. av_seek(BACKWARD) lands
-// AT/BEFORE the target, so a valid anchor is never ahead and is at most ~one GOP behind — hence a
-// tight AHEAD bound and a looser BEHIND bound (to tolerate sparse keyframes). Capped by MAX_REBASE_DROPS.
+// Only producers without reopen marks need the bounded timestamp heuristic.
+// A marked backward seek can legitimately land an arbitrarily long GOP early.
 pub const SEEK_STALE_AHEAD_NS: i64 = 6_000_000_000;
 pub const SEEK_STALE_BEHIND_NS: i64 = 30_000_000_000;
 pub const MAX_REBASE_DROPS: i32 = 240;
@@ -1368,11 +1366,6 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
     // demuxer proved audioless may use the video-only escape; `abuf <= 0` alone is starvation, not
     // evidence that no audio exists.
     let audio_expected = shared.hls_audio_expected.load(Ordering::Acquire) || playable_abuf > 0;
-    let decoder_ready = if audio_expected {
-        accepted_vbuf >= PRIME_NS && accepted_abuf >= PRIME_AUDIO_NS
-    } else {
-        accepted_vbuf >= PRIME_VIDEO_MAX_NS
-    };
     let recovery = shared.hls_recovery();
     let live_drawdown_us = shared.hls_live_drawdown_us.load(Ordering::Acquire);
     // A downshift has no discretionary trial reserve, yet it can queue candidate AUs while an
@@ -1423,6 +1416,16 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
         ));
     }
     let queue_parked = aq::aq_would_park(vq) || aq::aq_would_park(aq_audio);
+    // A fresh landing may have less than a full audio prime left. If the
+    // producer cannot advance until Play, accept that positive span. Keep
+    // the video floor and never count a silent gap or an empty expected lane.
+    let short_audio = prime_kind == HlsPrimeKind::Fresh
+        && (producer_done || queue_parked) && accepted_abuf > 0;
+    let decoder_ready = if audio_expected {
+        accepted_vbuf >= PRIME_NS && (accepted_abuf >= PRIME_AUDIO_NS || short_audio)
+    } else {
+        accepted_vbuf >= PRIME_VIDEO_MAX_NS
+    };
     let boundary_ready = match prime_kind {
         // A bursty live runway (or a slow segment on a high-bitrate stream) can exceed even the
         // headroom-raised queue capacity: once a queue is at its hard byte cap the demuxer is
@@ -1676,7 +1679,11 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
                 // true EOF (producer done + video lane drained): signal end-of-stream ONCE so the
                 // pipeline drains its last frames instead of hanging on them (Kodi keys EOS to the
                 // video drain). Keyed on the video lane only.
-                if eof != 0 && !eng.eos_pushed && eng.stage >= Stage::Streaming {
+                // A failed reopen also closes the queues. Its next action is
+                // a Load, and an EOS here could finish the item first.
+                if eof != 0 && !eng.eos_pushed && eng.stage >= Stage::Streaming
+                    && !(eng.flushed && shared.demux_seek_failed())
+                {
                     unsafe { (hooks.sink)().push_eos(mt) };
                     eng.eos_pushed = true;
                     plx_base::eventlog::log("EOS pushed at true EOF");
@@ -1699,16 +1706,18 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
             if es == 1 && key != 0 {
                 let completing_in_place_seek = eng.flushed;
                 let mut segment_installed = false;
-                // In-place seek: drop a keyframe that landed well AHEAD of the target — it's a stale
-                // frame from the pre-flush read position (the reopen+av_seek hasn't taken effect yet),
-                // not the real post-seek keyframe. Capped so a failed av_seek can't hang the rebase.
+                // A pre-flush push can finish after the drain. The packet's
+                // reopen number decides even when the old PTS looks plausible.
                 if eng.flushed {
                     let target = shared.seek_target_ns.load(Ordering::Relaxed);
-                    let stale = target >= 0
-                        && (pts - target > SEEK_STALE_AHEAD_NS
-                            || target - pts > SEEK_STALE_BEHIND_NS);
-                    if stale && eng.rebase_drops < MAX_REBASE_DROPS {
-                        eng.rebase_drops += 1;
+                    let stale = match unsafe { aq::au_seek_epoch(n) } {
+                        Some(epoch) => epoch != shared.demux_seek_epoch.load(Ordering::Relaxed),
+                        None => target >= 0 && eng.rebase_drops < MAX_REBASE_DROPS
+                            && (pts.saturating_sub(target) > SEEK_STALE_AHEAD_NS
+                                || target.saturating_sub(pts) > SEEK_STALE_BEHIND_NS),
+                    };
+                    if stale {
+                        eng.rebase_drops = eng.rebase_drops.saturating_add(1);
                         if eng.rebase_drops == 1 {
                             plx_base::eventlog::log(&format!(
                                 "rebase: dropping stale kf pts={}s (target {}s)",
@@ -1975,7 +1984,7 @@ pub fn audio_lead_in(fp: i64, opens: bool, start: Option<i64>) -> bool {
 /// When a fresh stream starts with leading video cuts before its first audio packet arrives
 /// (`audio_start_fp` > `seek_base_pts`), measuring `max_fed_audio_pts - seek_base_pts` counts
 /// silent video gap time as audio buffer. Anchoring on `start.max(seek_base_pts)` once audio
-/// opens requires `PRIME_AUDIO_NS` of actual audio frames before starting the clock.
+/// opens measures actual audio even for a short final prime at EOF or a parked queue.
 pub fn audio_prime_base_pts(audio_start_fp: Option<i64>, seek_base_pts: i64) -> i64 {
     audio_start_fp.map_or(seek_base_pts, |start| start.max(seek_base_pts))
 }

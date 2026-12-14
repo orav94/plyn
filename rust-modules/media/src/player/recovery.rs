@@ -246,6 +246,8 @@ pub struct OpenFacts {
     /// Pump tick and intended playhead sampled together at the failed read.
     pub now_ms: u32,
     pub offset_ns: i64,
+    /// This Engine has a seek in flight after picture, or an in-place seek already landed.
+    pub pictured_seek: bool,
     /// An HLS->Original trial holds a live encoder for exactly this outcome
     /// (`route::original_recovery_pending`).
     pub pending_original: bool,
@@ -574,6 +576,10 @@ impl OpenRecovery {
             reported: false,
             state: State::Opening,
         }
+    }
+
+    pub(super) fn in_outage(&self) -> bool {
+        matches!(self.state, State::Outage(_))
     }
 
     /// The pump checks this before draining even a late successful rebuild.
@@ -920,10 +926,13 @@ impl OpenRecovery {
                 .filter(|f| self.start.without(f) != *self.start).cloned();
             return RecoveryDecision::Rollback { audio };
         }
-        if refusal == LoadRefusal::SourceFailed && (!facts.no_frames || matches!(self.state, State::Outage(_))) {
+        if refusal == LoadRefusal::SourceFailed && (!facts.no_frames || facts.pictured_seek || self.in_outage()) {
             let outage = match &self.state {
                 State::Outage(o) => *o,
-                State::Playing(Some(o)) if facts.offset_ns.saturating_sub(o.offset_ns) <= OUTAGE_PROGRESS_NS => *o,
+                // A new viewer seek can also move backwards. Its reload must
+                // never be redirected to a previous outage's position.
+                State::Playing(Some(o)) if !facts.pictured_seek
+                    && facts.offset_ns.saturating_sub(o.offset_ns) <= OUTAGE_PROGRESS_NS => *o,
                 State::Opening | State::Proving { .. } | State::Playing(_) => Outage {
                     since: facts.now_ms, offset_ns: facts.offset_ns, next: 0, stage: SourceStage::Waiting,
                 },
@@ -2329,6 +2338,21 @@ mod tests {
             assert_eq!(run(&mut m, ev), (Handled::No, vec![]));
         }
         assert_eq!(m.phase(), Phase::Opening);
+    }
+
+    #[test]
+    fn outage_unresolved_backward_seek_on_a_recovered_engine_restarts_the_budget() {
+        let mut m = machine();
+        run(&mut m, RecoveryEvent::FirstPicture);
+        let cut = |now_ms, offset_ns, pictured_seek| refused(LoadRefusal::SourceFailed, OpenFacts {
+            now_ms, offset_ns, pictured_seek, direct: true, ..facts(false, false, pictured_seek)
+        });
+        assert_eq!(run(&mut m, cut(0, 17_000_000_000, false)).1,
+            [RecoveryEffect::ReloadSource { offset_ns: 17_000_000_000, direct: true }]);
+        run(&mut m, RecoveryEvent::LoadStarted);
+        run(&mut m, RecoveryEvent::FirstPicture);
+        assert_eq!(run(&mut m, cut(OUTAGE_BOUND_MS + 1, 3_000_000_000, true)).1,
+            [RecoveryEffect::ReloadSource { offset_ns: 3_000_000_000, direct: true }]);
     }
 
     #[test]

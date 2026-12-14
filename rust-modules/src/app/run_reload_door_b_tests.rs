@@ -76,6 +76,7 @@ mod reload_door_b {
         let mut rig = Rig::new().unwrap();
         _relay = RelayRig::install(&mut rig, RelayScript::Accepting);
         play_relayed(&mut rig, &mut 0);
+        FEED_SHARED.file_size.store(100_000_000, Ordering::Relaxed);
         let mut t = picture(&mut rig);
         rig.hold_answers();
         flip(&mut rig);

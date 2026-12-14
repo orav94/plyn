@@ -727,17 +727,45 @@ pub fn ended(ps: &crate::route::PlaybackSession) -> Option<bool> {
         _ => ps.attempt_view().facts().ended,
     }
 }
+/// The same facts gate admission and the pump's take. A transcode restarts
+/// at an offset and needs no byte address.
+fn seek_blocker(ps: &crate::route::PlaybackSession) -> Option<&'static str> {
+    if duration_ns(ps).unwrap_or(0) <= 0 {
+        Some("unknown duration")
+    } else if !crate::route::is_transcoding(ps) && ps.readout().raw().file_size <= 0 {
+        Some("unknown file size")
+    } else {
+        None
+    }
+}
+
+/// Once a picture has appeared the demuxer has published its metadata.
+/// Until then preserve the intent even when the Load has already started.
 pub fn request_seek(
     ps: &mut crate::route::PlaybackSession,
     pa: &mut adapter::PlayerAdapter,
     ns: i64,
-) {
+) -> bool {
     // A live channel has no seekable timeline: the HLS reader follows the edge and reads no target,
     // so an armed seek would hold the spinner up for the rest of the playback.
     if crate::route::is_live(ps) {
         log("seek: refused on a live channel");
-        return;
+        return false;
     }
+    // A reload retains the duration, but the size is unknown until the
+    // next response. seen_frame resets on every Load, unlike the duration.
+    if is_started(ps) == Some(true) && seen_frame(ps) == Some(true) {
+        if let Some(reason) = seek_blocker(ps) {
+            log(&format!("seek: refused, {reason}"));
+            return false;
+        }
+    }
+    enqueue_seek(ps, pa, ns);
+    true
+}
+
+fn enqueue_seek(ps: &mut crate::route::PlaybackSession, pa: &mut adapter::PlayerAdapter, ns: i64) {
+    let ns = duration_ns(ps).filter(|&d| d > 0).map_or(ns, |d| ns.min(d));
     report::note_seek_for(crate::route::playback_trace_generation());
     crate::route::note_user_seek_intent(ns);
     // One intent, one event, one command. The event un-ends a stream that had drained, numbers the
@@ -767,6 +795,8 @@ pub fn request_seek(
 /// were acquired, four rung commits landed, and the loop held 60 fps for another 84 seconds. The
 /// stream was fine; only the app's account of it was stuck.
 ///
+/// The pump also takes and abandons a pending seek whose metadata never arrived, unless a
+/// speed reload must go ahead. Taking it first clears the pending slot and the Feed gate.
 /// A flag set by the requester and cleared only on the success path is a wedge waiting to happen.
 /// This exists so every give-up path can say so in one word, rather than each remembering a store
 /// — which is the arrangement that failed. Since the move into the readout the flag is not stored
@@ -2174,6 +2204,8 @@ pub fn intended_pos_ns(ps: &crate::route::PlaybackSession) -> i64 {
 /// An addressed intended playhead for operations that must not restart a film at zero when the
 /// backend has not yet reported a position. UI widgets may use their existing zero placeholder;
 /// a viewer reconfiguration requires this proof before replacing the current executor.
+/// The Feed can retain a landed seek's display target for the HUD. Only an unconfirmed
+/// target overrides the clock, even if a later rebuffer makes the HUD busy again.
 pub fn intended_pos_known_ns(ps: &crate::route::PlaybackSession) -> Option<i64> {
     if ps.attempt_view().backend() == Some(attempt_view::Backend::Uri) {
         if let Some(seek_ns) = seek_display_ns(ps).or_else(|| seek_pending(ps)) {
@@ -2188,11 +2220,10 @@ pub fn intended_pos_known_ns(ps: &crate::route::PlaybackSession) -> Option<i64> 
             || facts.status == Some(PlaybackState::Playing) {
             if let Some(position) = facts.position_ns { return Some(position); }
         }
+    } else if let Some(target) = ps.readout().unconfirmed_seek_target() {
+        return Some(target);
     }
-    let t = seek_display_ns(ps);
-    if loading(ps) && t.is_some() {
-        t
-    } else if let Some(offset_ns) = crate::route::recovery_flight_offset_ns() {
+    if let Some(offset_ns) = crate::route::recovery_flight_offset_ns() {
         // A resume/recovery flight is out and has not landed: `playpos_ns` is still the zero
         // `reset_session` left (it is seeded at the landing), so the flight's own offset is where
         // the viewer is. Without it a Home press mid-resume saves 0 and the restore plays from the
@@ -2292,7 +2323,8 @@ pub fn effective_playback_rate(ps: &crate::route::PlaybackSession) -> Option<i32
 /// as a native audio-track switch, and while the speed is not 1x every direct-play seek reloads
 /// too (`pump::seek_must_reload`), so each session starts on a fresh timeline.
 ///
-/// Returns whether anything was requested: picking the speed already set does nothing.
+/// Returns false for an unchanged or unavailable rate, or when the
+/// running play cannot accept the seek needed to reload at that speed.
 pub fn set_play_rate(
     ps: &mut crate::route::PlaybackSession,
     pa: &mut adapter::PlayerAdapter,
@@ -2305,17 +2337,18 @@ pub fn set_play_rate(
         log(&format!("rate: {permille} not offered for this playback"));
         return false;
     }
+    // A held replacement applies the pick at the next Load. Leave the
+    // outgoing Feed alone. Otherwise secure the reload before changing rate.
+    let reload = is_started(ps) == Some(true) && !crate::route::replaced_play_held(ps);
+    if reload && !request_seek(ps, pa, intended_pos_ns(ps).max(0)) {
+        return false;
+    }
     ps.accept_requested_rate(permille);
     ps.step_readout(readout::ReadoutEvent::RateSelected { permille });
     log(&format!("rate: {permille} requested"));
-    if is_started(ps) != Some(true) || crate::route::replaced_play_held(ps) {
-        // The next Load applies the pick. A Feed still running under a
-        // landed replacement belongs to the outgoing play, so leave it alone.
-        return true;
+    if reload {
+        ps.step_readout(readout::ReadoutEvent::RateReloadArmed);
     }
-    ps.step_readout(readout::ReadoutEvent::RateReloadArmed);
-    let target = intended_pos_ns(ps).max(0);
-    request_seek(ps, pa, target);
     true
 }
 plx_base::devtrig::latched_flag!(
@@ -2429,10 +2462,12 @@ pub(crate) fn fall_back_from_speed(
     why: &str,
 ) {
     log(&format!("speed: FALLING BACK to 1x — {why}; speed is off until the app restarts"));
-    // One decision, one event: the latch, the viewer back at 1x and the reload that lands there.
+    // Keep the requested rate until feed_start_rate compares it with
+    // the latched offer and raises the one return-to-Normal notice.
     ps.step_readout(readout::ReadoutEvent::SpeedRefused);
-    let target = intended_pos_ns(ps).max(0);
-    request_seek(ps, pa, target);
+    // This reload is mandatory even without seek metadata. The pump
+    // bounds the wait and can restart at 1x without an in-place seek.
+    enqueue_seek(ps, pa, intended_pos_ns(ps).max(0));
 }
 
 /// Back to 1x — called on a new item, like [`reset_audio_track`]: a speed is a choice about what
@@ -3435,6 +3470,8 @@ mod tests {
         // The pump's sample carries `started` and the playhead into the session's facts.
         FEED_SHARED.seen_frame.store(true, Relaxed);
         FEED_SHARED.playpos_ns.store(42_000_000_000, Relaxed);
+        FEED_SHARED.duration_ns.store(60_000_000_000, Relaxed);
+        FEED_SHARED.file_size.store(100_000_000, Relaxed);
         assert!(ps.ingest_feed_facts(attempt, plx_play_feed::feed_pump::native_feed_facts()));
         assert_eq!(is_started(&ps), Some(true), "the sample read the feed's store");
         assert!(set_play_rate(&mut ps, &mut pa, 1500));

@@ -520,6 +520,8 @@ pub struct PlayerAdapter {
     /// no Feed, the set is the contract's [`UriOnlySet`]. The adapter reaches it only through
     /// [`PhysicalSet`].
     pub(super) physical: Box<dyn PhysicalSet>,
+    /// First pump tick blocked solely on metadata for this attempt and seek epoch.
+    blocked_seek: Option<(AttemptId, u32, u32)>,
     /// The sink the seam is reached through, composed beside the set ([`Self::install_physical`],
     /// [`Self::install_display_sink`]) and read through [`Self::display_sink`]. Until the
     /// composition installs one it refuses every verb ([`inert_sink`]).
@@ -634,6 +636,7 @@ impl PlayerAdapter {
         Self {
             mt,
             physical: Box::new(UriOnlySet::new()),
+            blocked_seek: None,
             sink: inert_sink,
             start_hooks: None,
             #[cfg(test)]
@@ -872,12 +875,12 @@ impl PlayerAdapter {
     }
 
     /// The app's one seek door. URI uses the addressed runner; Feed retains its existing
-    /// coalescing/reload planner. An unavailable physical backend refuses without global writes.
+    /// coalescing/reload planner. Propagate a refusal before the caller waits for a landing.
+    /// An unavailable physical backend refuses without global writes.
     pub fn request_seek(&mut self, ps: &mut crate::route::PlaybackSession, target_ns: i64) -> bool {
         if let Some(accepted) = self.seek_uri(ps, target_ns) { return accepted; }
         if !ps.backends().feed { return false; }
-        super::request_seek(ps, self, target_ns);
-        true
+        super::request_seek(ps, self, target_ns)
     }
 
     /// Playback-rate conversion is a Feed capability. A URI attempt never mutates the Feed
@@ -2294,6 +2297,20 @@ impl PlayerAdapter {
         can_retry: bool) -> plx_playback_contract::feed::StuckSeekAction {
         self.physical.feed().map_or(plx_playback_contract::feed::StuckSeekAction::Reload,
             |feed| feed.retry_stuck_seek(now, target_ns, can_retry))
+    }
+
+    pub(super) fn blocked_seek_due(&mut self, blocked: Option<(AttemptId, u32)>, now: u32, budget: u32) -> bool {
+        let Some((attempt, epoch)) = blocked else {
+            self.blocked_seek = None;
+            return false;
+        };
+        if let Some((owner, request, since)) = self.blocked_seek {
+            if (owner, request) == (attempt, epoch) {
+                return now.wrapping_sub(since) >= budget;
+            }
+        }
+        self.blocked_seek = Some((attempt, epoch, now));
+        false
     }
 
     pub(super) fn pending_seek_ready(&mut self, seek_reloads: bool) -> bool {

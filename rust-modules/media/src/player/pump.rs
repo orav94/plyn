@@ -263,13 +263,21 @@ enum OpenRecoveryRun {
     Quiet,
 }
 
+// The in-place flush zeroes frames for the landing, but seen_frame survives until Load.
+fn pictured_seek(ps: &crate::route::PlaybackSession) -> bool {
+    ps.readout().seeking() && super::seen_frame(ps) == Some(true)
+}
+
 /// What the ladder decides on, read at the moment of a failure ([`super::recovery::OpenFacts`]).
 /// `native_audio` is what the caller's failure names ([`native_audio_fact`]); the branches which
 /// are not a pipeline refusal pass `None`.
 fn open_facts(ps: &crate::route::PlaybackSession, native_audio: Option<plx_os::devcaps::Facet>) -> super::recovery::OpenFacts {
     super::recovery::OpenFacts {
         now_ms: 0,
-        offset_ns: ps.readout().raw().seek_target_ns.unwrap_or_else(|| super::intended_pos_ns(ps)).max(0),
+        offset_ns: super::intended_pos_ns(ps).max(0),
+        // A recovered Load resets the landing epoch. A nonzero one here
+        // means the viewer has since moved, possibly behind the old outage.
+        pictured_seek: pictured_seek(ps) || ps.readout().raw().seek_landed_epoch != 0,
         pending_original: crate::route::original_recovery_pending(),
         auto_original: crate::route::auto_original_watch(ps).is_some(),
         no_frames: ps.readout().raw().frames == 0,
@@ -569,10 +577,9 @@ fn release_failed_relay(ps: &mut crate::route::PlaybackSession,
         return;
     };
     let phase = if played { crate::route::UriFailurePhase::Runtime } else { crate::route::UriFailurePhase::Startup };
-    // A seek in flight is where the viewer is (the pump zeroed the Engine's frames and position for
-    // it); else the intended playhead.
+    // Before the first picture the request owns the resume position.
     let known_position_ns = if played {
-        ps.readout().raw().seek_target_ns.or_else(|| super::intended_pos_known_ns(ps))
+        super::intended_pos_known_ns(ps)
     } else { None };
     if !ps.can_retry_relay_after_release(attempt, phase, known_position_ns) {
         super::log("relay: no next player for this request; failing the Engine");
@@ -1269,7 +1276,10 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // Preserve the old per-frame ordering: diagnostic mirror, side-reader failure, then Load
     // settlement. Borrowing the Engine only for each step lets the adapter land its owned inbox.
     pa.publish_feed_diag(now, &LAST_FRAMES);
-    if ps.readout().side_reader_failed() {
+    // The reader can exhaust its own retries while the main source is
+    // offline. Teardown voids that reader's failure. A replacement reader
+    // that fails before picture can still report it once recovery ends.
+    if ps.readout().side_reader_failed() && !ps.open_recovery().in_outage() {
         ps.step_readout(super::readout::ReadoutEvent::Taken { edge: super::readout::Edge::SideReaderFailed });
         crate::route::side_subtitles_failed(ps);
     }
@@ -1837,8 +1847,8 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // the pending target stays exactly where it is and the retranscode/native-audio tail re-checks it
     // once the claim lands (`commit_or_carry_seek`).
     // Route owns the pending target and commits it before the native demux can read a retry.
-    if pa.stuck_seek_due(now, ps.readout().feed_allowed(), crate::route::flight_outstanding(),
-        seek_stuck_budget_ms(crate::route::is_relayed(ps))) {
+    let seek_budget = seek_stuck_budget_ms(crate::route::is_relayed(ps));
+    if pa.stuck_seek_due(now, ps.readout().feed_allowed(), crate::route::flight_outstanding(), seek_budget) {
         let taken = super::take_pending_seek(ps, pa);
         let pending = taken.map_or(-1, |t| t.target_ns);
         // The feed's own in-place target rides the sample (`FeedRaw::seek_target_ns`): the seek it
@@ -1854,7 +1864,20 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
             }
             plx_playback_contract::feed::StuckSeekAction::Reload => {
                 super::log(&format!("seek: in-place stuck → reload at {}s", tgt / 1_000_000_000));
-                settle_reload(super::engine::reload_at(ps, pa, tgt), "stuck in-place seek reload", ps);
+                // The reopen may be the first read to meet an outage. Spend the
+                // immediate reload with this Engine's picture history, before
+                // the replacement can fail cold. Other routes keep their own rules.
+                if pictured_seek(ps) && !seek_reloads(seek_mode(ps))
+                    && !crate::route::is_relayed(ps) && !crate::route::is_transcoding(ps)
+                    && !crate::route::is_live(ps) && !crate::route::preview_request(ps)
+                    && !crate::route::original_recovery_pending()
+                {
+                    let loading = ps.readout().raw().load.loading();
+                    let run = recover_failed_open(ps, loading, now, super::recovery::LoadRefusal::SourceFailed, None, "");
+                    finish_open_recovery(ps, pa, run);
+                } else {
+                    settle_reload(super::engine::reload_at(ps, pa, tgt), "stuck in-place seek reload", ps);
+                }
                 return;
             }
         }
@@ -1865,15 +1888,33 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // only and seek by RESTARTING the transcode at a time &offset (below). Direct-play
     // seeks in place via av_seek.
     let is_transcode = crate::route::is_transcoding(ps);
-    if pa.pending_seek_ready(seek_reloads(seek_mode(ps)))
-        && t >= 0
+    // Coalesce until the engine can accept the seek. Neither a flight nor
+    // Original recovery may lose its target to the metadata timeout.
+    let ready = t >= 0
+        && pa.pending_seek_ready(seek_reloads(seek_mode(ps)))
         && !crate::route::original_recovery_pending()
-        && !crate::route::flight_outstanding() // see the SEEK_STUCK_MS branch's doc above
-        // coalesce: don't stack in-place seeks. Not in `Reload` mode: a refused native `Seek`
-        // leaves the engine flushed and re-posts the target for exactly this branch to reload at.
-        && super::duration_ns(ps).unwrap_or(0) > 0
-        && (is_transcode || ps.readout().raw().file_size > 0)
-    {
+        && !crate::route::flight_outstanding();
+    let blocked = ready && super::seek_blocker(ps).is_some();
+    // An outage retry owns the wait for its source until picture or deadline.
+    let time_metadata = blocked && !ps.open_recovery().in_outage();
+    let waiting = ps.attempt_view().attempt()
+        .filter(|_| time_metadata && super::is_started(ps) == Some(true))
+        .map(|attempt| (attempt.contract_id(), ps.readout().seek_epoch()));
+    if pa.blocked_seek_due(waiting, now, seek_budget) {
+        // Take both pending copies first. Abandonment settles the display
+        // epoch but does not itself reopen the Feed gate.
+        super::take_pending_seek(ps, pa);
+        if ps.readout().rate_reload() {
+            ps.step_readout(super::readout::ReadoutEvent::RateReloadTaken);
+            crate::route::commit_user_seek();
+            own_seek_under_pause(ps, pa, t);
+            settle_reload(super::engine::reload_at(ps, pa, t), "speed reload without seek metadata", ps);
+            return;
+        }
+        super::log("seek: metadata unavailable, abandoning pending seek");
+        super::abandon_seek(ps, pa);
+    }
+    if ready && !blocked {
         // Taken here so BOTH branches consume this seek's requests; the feed's copy goes with it.
         let coalesced = super::take_pending_seek(ps, pa).map_or(0, |taken| taken.coalesced);
         // Consumed by whichever branch lands this seek: a transcode seek is a fresh Load anyway.

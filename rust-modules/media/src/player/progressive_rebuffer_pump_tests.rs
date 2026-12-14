@@ -480,6 +480,8 @@ fn seek_in_place(target_ns: i64, land_to_ns: i64) -> (Rig, SeekGuard) {
     plx_play_feed::seek::set_seek_mode(plx_playback_contract::feed::SeekMode::NativeSeek);
     let mut rig = Rig::with_media(20 * S, 20 * S).with_virtual_wall();
     ffi_host::force_object_ready_for_test(true);
+    // The first 20 seconds are queued, but the file extends past the post-seek packets.
+    FEED_SHARED.duration_ns.store(land_to_ns + 10 * S, Relaxed);
     FEED_SHARED.file_size.store(50_000_000_000, Relaxed);
     for _ in 0..15 {
         rig.step();

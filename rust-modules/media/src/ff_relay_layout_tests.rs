@@ -400,6 +400,7 @@ struct Misbehave {
 struct Log {
     seen: Mutex<Vec<Seen>>,
     conns: AtomicUsize,
+    refuse_ranges: AtomicBool,
 }
 
 impl Log {
@@ -486,7 +487,8 @@ fn serve(mut s: std::net::TcpStream, conn: usize, body: &[u8], how: Misbehave, l
             }
             Some(n) => {
                 std::thread::sleep(how.range_delay);
-                let from = (n + how.range_skew).min(size);
+                let skew = if log.refuse_ranges.load(Ordering::Acquire) { 1 } else { how.range_skew };
+                let from = (n + skew).min(size);
                 (format!("206 Partial Content\r\n{common}Content-Range: bytes {from}-{}/{size}\r\nContent-Length: {}\r\n", size - 1, size - from), from, false)
             }
             None if how.no_length => ("200 OK\r\nConnection: close\r\n".to_owned() + common, 0, true),
@@ -546,6 +548,8 @@ struct Au {
     video: bool,
     key: bool,
     pts_ms: i64,
+    pts_ns: i64,
+    seek_epoch: Option<u32>,
 }
 
 /// `ff::demux` running over two lanes, torn down however the test leaves.
@@ -634,11 +638,12 @@ impl Lanes {
             let node = plx_play_feed::aq::aq_pop(lane, std::ptr::null_mut());
             if !node.is_null() {
                 let (_es, key, pts, _len, _data) = unsafe { plx_play_feed::aq::au_fields(node) };
+                let seek_epoch = unsafe { plx_play_feed::aq::au_seek_epoch(node) };
                 unsafe { libc::free(node as *mut c_void) };
                 if video {
                     self.last_video_ms = Some(pts / NS_PER_MS);
                 }
-                return Some(Au { video, key: key != 0, pts_ms: pts / NS_PER_MS });
+                return Some(Au { video, seek_epoch, key: key != 0, pts_ns: pts, pts_ms: pts / NS_PER_MS });
             }
         }
         None
@@ -681,21 +686,34 @@ impl Lanes {
         plx_play_feed::aq::aq_bytes(&mut *self.video) == 0 && plx_play_feed::aq::aq_bytes(&mut *self.audio) == 0
     }
 
-    /// Wait until the demuxer stops filling the lanes (parked on a cap), without popping.
+    /// Stream discovery can read into slot 2. A short backward avio_seek there can
+    /// reopen half a buffer early instead of requesting the cue itself. Observe
+    /// slot 3's keyframe before measuring a seek back to slot 2, so that even
+    /// the start of the AVIO buffer is well beyond the target.
+    fn read_past_first_target(&mut self, shift_ms: i64) {
+        let until = Instant::now() + DEADLINE;
+        loop {
+            let (au, _) = self.first_video();
+            if au.pts_ms >= 3 * GROUP_MS + shift_ms {
+                assert_eq!((au.pts_ms, au.key), (3 * GROUP_MS + shift_ms, true));
+                return;
+            }
+            assert!(Instant::now() < until, "never reached slot 3");
+        }
+    }
+
+    /// Observe backpressure instead of guessing from a quiet interval.
     fn wait_parked(&mut self) {
         let until = Instant::now() + DEADLINE;
-        let mut last = (-1, -1);
-        let mut stable_since = Instant::now();
         loop {
-            let now = (plx_play_feed::aq::aq_bytes(&mut *self.video), plx_play_feed::aq::aq_bytes(&mut *self.audio));
-            if now != last {
-                (last, stable_since) = (now, Instant::now());
-            } else if now.0 > 0 && stable_since.elapsed() > Duration::from_millis(300) {
-                assert!(!self.finished(), "the demuxer ended instead of parking: the lanes are too wide for the fixture");
+            assert!(!self.finished(), "the demuxer ended instead of parking: the lanes are too wide for the fixture");
+            if plx_play_feed::aq::aq_would_park(&mut *self.video)
+                || (plx_play_feed::aq::aq_bytes(&mut *self.video) > 0 && plx_play_feed::aq::aq_would_park(&mut *self.audio))
+            {
                 return;
             }
             assert!(Instant::now() < until, "the demuxer never parked");
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -714,7 +732,6 @@ impl Lanes {
     }
 
     fn seek_where(&mut self, target_ms: i64, window_ms: Option<i64>) -> (Au, Duration) {
-        self.wait_parked();
         let armed = Instant::now();
         FEED_SHARED.seek_to_ns.store(target_ms * NS_PER_MS, Ordering::Release);
         let mut prev = self.last_video_ms;
@@ -894,6 +911,7 @@ fn seeks_land(layout: &Layout, shift_ms: i64, how: Misbehave) -> Vec<Duration> {
     let mut lanes = Lanes::local(relay.port, Caps::Narrow);
     let (first, _) = lanes.first_video();
     assert_eq!((first.pts_ms, first.key), (shift_ms, true), "playback starts on group 0's keyframe");
+    lanes.read_past_first_target(shift_ms);
     let last = layout.groups as i64 - 1;
     let targets = [
         (2 * GROUP_MS + shift_ms, 2),         // a group's first frame
@@ -903,6 +921,7 @@ fn seeks_land(layout: &Layout, shift_ms: i64, how: Misbehave) -> Vec<Duration> {
     ];
     let mut took = Vec::new();
     for (target_ms, group) in targets {
+        lanes.wait_parked();
         let before = relay.log.seen().len();
         let (au, elapsed) = lanes.seek(target_ms);
         let after: Vec<Seen> = relay.log.seen()[before..].to_vec();
@@ -1064,6 +1083,7 @@ fn a_live_relay_stream_is_measured() {
     let (first, to_first) = lanes.first_video();
     eprintln!("live: open → first video AU {first:?} in {to_first:?}; requests {:?}", log.ranges());
     for target in targets {
+        lanes.wait_parked();
         let before = log.seen().len();
         let (au, took) = lanes.seek_within(target, 2 * group_ms);
         let after: Vec<Option<u64>> = log.seen()[before..].iter().map(|s| s.range).collect();
@@ -1181,6 +1201,7 @@ fn a_relayed_cut_after_a_seek_is_reopened_when_video_was_queued_since_the_last_c
     let origin = plx_plex::plex::Origin::http("127.0.0.1", i32::from(relay.port));
     let mut lanes = Lanes::start_as(origin, "/v1/s/fixture/stream.mkv", Caps::Narrow, true);
     let _ = lanes.first_video();
+    lanes.read_past_first_target(0);
     lanes.wait_parked();
     let until = Instant::now() + DEADLINE;
     // The first seek: its answer is cut, and the demuxer waits in the held reopen.
@@ -1289,4 +1310,104 @@ fn a_late_relay_origin_keeps_the_group_clock() {
     assert!(matches!(keyframes(&aus).as_slice(), [1200..=1240]));
     assert!(aus.iter().all(|au| au.pts_ms >= 1000));
     assert!(!lanes.events.lock().unwrap().contains("the stream's clock starts at"));
+}
+
+struct RestoreSeekMarks;
+impl Drop for RestoreSeekMarks {
+    fn drop(&mut self) {
+        FEED_SHARED.demux_seek_epoch.store(0, Ordering::Relaxed);
+        FEED_SHARED.failed_seek_epoch.store(0, Ordering::Relaxed);
+    }
+}
+
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI"]
+fn seek_prime_only_post_seek_video_carries_the_new_mark() {
+    let _g = plx_base::testlock::serial();
+    let Some(fx) = fixture("seek-mark") else { return };
+    let layout = fixed_layout(&fx.source, Padding::Small, 0);
+    arm(2, -1);
+    let _restore = RestoreSeekMarks;
+    let relay = Relay::start(layout.bytes, Misbehave::default());
+    let mut lanes = Lanes::local(relay.port, Caps::Narrow);
+    assert_eq!(lanes.first_video().0.seek_epoch, Some(0));
+    lanes.read_past_first_target(0);
+    lanes.wait_parked();
+    FEED_SHARED.demux_seek_epoch.store(12, Ordering::Relaxed);
+    let (landing, _) = lanes.seek(2 * GROUP_MS);
+    assert!(landing.key);
+    assert_eq!((landing.pts_ms, landing.seek_epoch), (2 * GROUP_MS, Some(12)));
+}
+
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI"]
+fn seek_prime_refused_forward_reopen_reports_the_failed_seek() {
+    let _g = plx_base::testlock::serial();
+    // Matroska returns success even after a refused Range. MPEG-TS binary
+    // seek propagates a negative av_seek_frame result. Let probing finish
+    // before refusing the forward seek's requests.
+    if !tool_present("ffmpeg") {
+        assert!(std::env::var_os("CI").is_none(), "seek-failed: the ffmpeg CLI is missing under CI");
+        eprintln!("SKIP seek-failed: the ffmpeg command line tool is not installed");
+        return;
+    }
+    let _restore = RestoreSeekMarks;
+    let _ffmpeg = bind_host_ffmpeg();
+    let dir = Scratch::new("seek-failed");
+    let status = Command::new("ffmpeg").current_dir(&dir.0)
+        .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=12",
+               "-c:v", "libx264", "-preset", "ultrafast", "-g", "50", "-threads", "2", "seek.ts"])
+        .status().unwrap();
+    assert!(status.success());
+    arm(1, -1);
+    let relay = Relay::start(std::fs::read(dir.0.join("seek.ts")).unwrap(), Misbehave::default());
+    let mut lanes = Lanes::local(relay.port, Caps::Narrow);
+    lanes.first_video();
+    lanes.wait_parked();
+    let before = relay.log.seen().len();
+    relay.log.refuse_ranges.store(true, Ordering::Release);
+    FEED_SHARED.demux_seek_epoch.store(17, Ordering::Relaxed);
+    FEED_SHARED.seek_to_ns.store(4 * GROUP_MS * NS_PER_MS, Ordering::Release);
+    let rest = lanes.drain_to_end();
+    let failed = FEED_SHARED.failed_seek_epoch.load(Ordering::Acquire);
+    assert_eq!(failed, 17);
+    assert!(!FEED_SHARED.demux_io_failed.load(Ordering::Acquire));
+    let events = lanes.events.lock().unwrap().clone();
+    assert!(relay.log.ranges()[before..].iter().any(Option::is_some));
+    assert!(events.contains("seek_cb reopen refused"));
+    let result = events.lines().find(|l| l.contains("ff: seek 8s rv=")).expect("seek result");
+    eprintln!("{result}, subsequent keys {:?}", keyframes(&rest));
+    assert!(events.contains("ff: seek failed"), "the demuxer must report a failed seek: {result}");
+    assert!(keyframes(&rest).is_empty(), "no landing from the old position");
+}
+
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI"]
+fn seek_prime_first_vorbis_packet_is_not_the_first_pcm_au() {
+    let _g = plx_base::testlock::serial();
+    let Some(fx) = fixture("seek-vorbis") else { return };
+    let dir = &fx._scratch.0;
+    let status = Command::new("ffmpeg").current_dir(dir)
+        .args(["-nostdin", "-v", "error", "-y", "-i", "source.mkv",
+               "-itsoffset", "11", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=1",
+               "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-ac", "2", "-c:a", "vorbis",
+               "-strict", "-2", "-b:a", "192k", "late.mkv"]).status().unwrap();
+    assert!(status.success());
+    arm(2, -1);
+    struct ResetPcm;
+    impl Drop for ResetPcm {
+        fn drop(&mut self) { plx_play_feed::set_pcm_out(None, false); }
+    }
+    let _reset = ResetPcm;
+    plx_play_feed::set_pcm_out(Some(plx_play_feed::ff_pcm::PcmOut::exact(48_000, 16, 2)), true);
+    let relay = Relay::start(std::fs::read(dir.join("late.mkv")).unwrap(), Misbehave::default());
+    let mut lanes = Lanes::local(relay.port, Caps::Wide);
+    let aus = lanes.drain_to_end();
+    let events = lanes.events.lock().unwrap().clone();
+    assert!(events.contains("vorbis -> PCM decoding on"), "{}", events.lines().filter(|l| l.contains("ff:")).collect::<Vec<_>>().join("\n"));
+    let first = aus.iter().find(|a| !a.video).unwrap().pts_ns;
+    assert!(first >= 10_900 * NS_PER_MS);
+    let mark = FEED_SHARED.first_audio_pts.load(Ordering::Acquire);
+    assert_eq!(mark, first, "the first AU must open the late audio lead-in");
+    assert!(plx_play_feed::native_executor::audio_lead_in(first, mark == first, None));
 }
