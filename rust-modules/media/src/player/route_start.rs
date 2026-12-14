@@ -906,6 +906,14 @@ pub fn stop_for_replacement(ps: &mut crate::route::PlaybackSession, pa: &mut sup
     true
 }
 
+/// The lifecycle has exchanged the suspended session for a fresh request.
+/// End the old session like Back, retaining the visit for that request.
+pub fn expire_parked_playback(ps: &mut crate::route::PlaybackSession, pa: &mut PlayerAdapter,
+    saved_ns: i64, duration_ns: i64) {
+    let kind = StopKind::Expired { saved_ns, duration_ns };
+    teardown(ps, pa, Teardown::Stop(kind), plx_playback_contract::StopReason::Stop);
+}
+
 /// The per-frame door of a server stop, for whichever backend plays: when the server has ended
 /// this logical playback, retire it ([`super::accept_server_stop`]) and release what plays it.
 pub fn retire_if_server_stopped(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::PlayerAdapter) -> bool {
@@ -931,9 +939,9 @@ pub(super) fn release_server_stopped_engine(
 
 /// Suspend for an app-switch: tear the pipeline down (webOS reclaims the video plane while we're
 /// backgrounded) but PRESERVE the playback session: keep the URL and the transcode session, and
-/// post no `stopped` for it. After this teardown the app queues a paused report
-/// for a started play. The foreground restore can use the same-item reload
-/// (begin_resume + start_bufferfeed), the known-good path, instead of resurrecting a stopped session.
+/// post no `stopped` for it here. After this teardown the app queues a paused report
+/// for a started play. A short park can use the same-item reload. After 15 minutes
+/// the lifecycle stops the parked session and the next claim resolves again.
 /// The one play a suspend does end is a play a re-plan replaced and still holds
 /// (`route::ReplacedPlay`, an app switch while the landed resume flies). The Engine or URI attempt
 /// taken here was the last thing playing it, so it gets its `stopped` at the position it reached,
@@ -1592,23 +1600,25 @@ pub(super) fn begin_teardown(ps: &mut crate::route::PlaybackSession, pa: &mut Pl
             // The session owns the final position in both cases, even without a live Engine.
             let feed_seek = uri_attempt.is_none()
                 .then(|| ps.readout().unconfirmed_seek_target()).flatten();
-            let mut final_report = None;
-            if uri_attempt.is_some() && pa.finalize_uri_once() {
+            // Suspend reset Feed's readout. A parked URI keeps its attempt
+            // and still goes through the same finalize-once gate as Back.
+            let sample = if let StopKind::Expired { saved_ns, duration_ns } = kind {
+                (uri_attempt.is_none() || pa.finalize_uri_once()).then_some((saved_ns, duration_ns))
+            } else if uri_attempt.is_some() && pa.finalize_uri_once() {
                 let facts = ps.attempt_view().facts();
-                let pos = final_position_ns(ps, facts.position_ns);
-                let dur = facts.duration_ns.unwrap_or(0);
-                crate::player::report::ended(ps, pos, dur);
-                let rk = crate::route::cur_rk(ps);
-                final_report = (!rk.is_empty() && dur > 0)
-                    .then(|| (rk, pos / 1_000_000, dur / 1_000_000));
+                Some((final_position_ns(ps, facts.position_ns), facts.duration_ns.unwrap_or(0)))
             } else if ps.backends().feed
                 && (feed_seek.is_some() || crate::route::engine_failure(ps).is_some()) {
                 let dur = super::duration_ns(ps).unwrap_or(0);
-                let pos = final_position_ns(ps, feed_seek);
+                Some((final_position_ns(ps, feed_seek), dur))
+            } else {
+                None
+            };
+            let final_report = sample.and_then(|(pos, dur)| {
                 crate::player::report::ended(ps, pos, dur);
                 let rk = crate::route::cur_rk(ps);
-                final_report = (!rk.is_empty() && dur > 0).then(|| (rk, pos / 1_000_000, dur / 1_000_000));
-            }
+                (!rk.is_empty() && dur > 0).then(|| (rk, pos / 1_000_000, dur / 1_000_000))
+            });
             crate::route::scrobble_stop(ps, final_report, uri_report_th.take());
             crate::route::begin_engine_teardown(false);
             crate::route::drop_original_recovery(ps);

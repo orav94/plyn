@@ -103,7 +103,7 @@ Feed; a URI failure keeps the one handoff to Feed.
 
 An accepted relay open stays with its plan and then the playback it serves. The stop worker
 pauses the relay after the play's Plex work, and the abandonment worker handles discarded opens.
-A park keeps the session. A lost-session reopen keeps its old reference until the new plan lands
+A park keeps the session until expiry. A lost-session reopen keeps its old reference until the new plan lands
 or the visit ends. Only the last reference to an origin and session id sends a close, and a new
 open waits on its resolve worker for any close already on the wire.
 
@@ -1271,7 +1271,11 @@ something.
   re-exports all three; details in the `docs/agent-reference.md` gotchas): OS
   background suspends the active backend preserving the session. A started play with a
   known duration queues `paused` at the intended position on the stop worker. Its fence
-  orders the next reporter behind it. A first resolve interrupted before a route exists
+  orders the next reporter behind it. The first `ParkTick` at or after 15 minutes, including
+  one delivered on wake before the frame pump, expires that session. The ordered stop
+  uses the saved sample even though the Engine is gone. The visit keeps its request and
+  clock intent for a fresh resolve at the exact position. A shorter park keeps the ordinary
+  restore and its playing rewind. A first resolve interrupted before a route exists
   parks its request instead. The foreground claim resolves it again at its exact target
   or exits Player if the request is refused. With overlapping resume workers, publication
   keeps the newer flight's answer even if the suspended worker finishes last.

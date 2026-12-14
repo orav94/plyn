@@ -2668,6 +2668,9 @@ pub(crate) enum StopKind {
     /// failure screen's [`PlaybackSession::held_pick`] are what the replacement plays, so this stop
     /// never clears them.
     Replacement,
+    /// Like Replacement, the visit continues. Suspend already released the
+    /// Engine, so the park supplies the final sample for this server session.
+    Expired { saved_ns: i64, duration_ns: i64 },
 }
 
 /// A full stop retires the logical playback after capturing its final report. A late timeline
@@ -10156,8 +10159,14 @@ pub(crate) fn replaced_play_report(ps: &PlaybackSession, position_ns: i64) -> Op
 /// A re-plan waiting on its resume still presents the outgoing Engine. Suspend
 /// stops that Engine and the replacement has yet to earn a timeline of its own.
 pub fn park_report_duration_ns(ps: &PlaybackSession) -> Option<i64> {
-    if replaced_play_held(ps) || preview_request(ps) || is_live(ps)
-        || crate::player::is_started(ps) != Some(true) {
+    // URI reports Playing without publishing Feed's start flag. Its addressed
+    // observation survives a later viewer pause until the attempt changes.
+    let started = match ps.attempt_view().backend() {
+        Some(crate::player::attempt_view::Backend::Uri) => ps.attempt_view().facts().playing_observed,
+        Some(crate::player::attempt_view::Backend::Feed) => crate::player::is_started(ps),
+        None => None,
+    };
+    if replaced_play_held(ps) || preview_request(ps) || is_live(ps) || started != Some(true) {
         return None;
     }
     crate::player::duration_ns(ps).filter(|d| *d > 0)

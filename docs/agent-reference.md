@@ -1729,7 +1729,10 @@ every thin back-edge with `file:line` (the work list for breaking it up); `--dot
   **foreground**). On background during playback the loop **suspends the buffer-feed** (preserving the
   session) and **PARKS the page stack**: `Dispatcher::suspend`, which sends `ScreenEvent::Suspend`
   down every mounted body and moves nothing. A started play with a duration queues its saved
-  position as `paused` on the ordered stop worker. Home during a first resolve cancels the worker's
+  position as `paused` on the ordered stop worker. After 15 minutes parked, the first tick or
+  wake queues `stopped` at that position and releases the server resources. A return then
+  resolves again at the exact offset with the saved clock intent. A decoder park has the
+  same deadline. Home during a first resolve cancels the worker's
   landing and keeps the request. The DID foreground claim resolves it again at its requested
   offset or leaves Player if the request cannot start.
   **It used to drop to Home and that was a bug**, fixed

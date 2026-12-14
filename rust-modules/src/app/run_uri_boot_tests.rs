@@ -2121,7 +2121,7 @@ mod uri_boot_tests {
             "a URI original installs no stream URL: this is what `begin_resume` reads");
         let saved = intended_pos(&mut rig.app.player.session);
         assert_eq!(saved, 12_000_000_000, "the resume position is the saved one");
-        park_playback(&mut rig.app);
+        park_playback(&mut rig.app, 0);
         // The native session's close completes, as the hub's would.
         bus.0.lock().unwrap().1 = CloseStatus::Released;
         for _ in 0..3 { window_frame(&mut rig); }
@@ -2200,7 +2200,7 @@ mod uri_boot_tests {
         for _ in 0..3 { window_frame(&mut rig); }
         assert_eq!(bus.shapes().len(), 1, "the first open");
         play_uri_to_twelve_seconds(&mut rig, bus);
-        park_playback(&mut rig.app);
+        park_playback(&mut rig.app, 0);
         bus.0.lock().unwrap().1 = CloseStatus::Released;
         for _ in 0..3 { window_frame(&mut rig); }
         assert!(rig.app.player.lifecycle.awaiting_load(), "the session is parked");
@@ -2233,27 +2233,62 @@ mod uri_boot_tests {
         plx_os::tv::plane::installed().reset_for_test();
     }
 
-    #[test]
-    fn expired_uri_park_reports_once_even_on_exit() {
-        let _serial = plx_base::testlock::serial();
+    fn expired_uri_park() -> (Rig, &'static Bus, Frame) {
         let mut rig = Rig::serving(false).unwrap();
         let bus = compose_self_certified(&mut rig);
         rig.request_at(12_000_000_000);
         launch_uri(&mut rig);
         play_uri_to_twelve_seconds(&mut rig, bus);
         let mut fr = Frame::begin(&rig.app.player.session, rig.app.runtime.metadata_view());
+        fr.now = 16;
         event(&mut rig.app, &mut fr, 0x104);
         bus.0.lock().unwrap().1 = CloseStatus::Released;
         fr.now = fr.now.wrapping_add(900_000);
         unsafe { playback_tick(&mut rig.app, &mut fr); }
         plx_media::route::drain_scrobble();
+        let paused: Vec<_> = rig.requests.lock().unwrap().iter()
+            .filter(|r| r.contains("state=paused")).cloned().collect();
+        assert_eq!(paused.len(), 1);
+        assert!(paused[0].contains("time=12000&"));
         let stops = || rig.requests.lock().unwrap().iter()
             .filter(|r| r.contains("state=stopped")).cloned().collect::<Vec<_>>();
         assert_eq!(stops().len(), 1);
         assert!(stops()[0].contains("time=12000&"));
+        (rig, bus, fr)
+    }
+
+    #[test]
+    fn expired_uri_park_reports_once_even_on_exit() {
+        let _serial = plx_base::testlock::serial();
+        let (mut rig, _, _) = expired_uri_park();
         super::end_playback_for_exit(&mut rig.app.player.session, &mut rig.app.adapters.player);
         plx_media::route::drain_scrobble();
-        assert_eq!(stops().len(), 1);
+        assert_eq!(requests_matching(&rig, "state=stopped", 0), 1);
+        plx_os::tv::plane::installed().reset_for_test();
+    }
+
+    #[test]
+    fn expired_uri_park_opens_a_fresh_source_at_the_saved_position() {
+        let _serial = plx_base::testlock::serial();
+        let (mut rig, bus, mut fr) = expired_uri_park();
+        event(&mut rig.app, &mut fr, 0x106);
+        assert!(plx_media::route::play_pending());
+        let mut t = fr.now;
+        poll_until("the expired URI source never reopened", || {
+            step(&mut rig.app, &mut t, vec![]);
+            bus.calls("load") == 2
+        });
+        bus.say("load", r#"{"errorCode":0,"returnValue":true,"errorText":"No Error","mediaId":"m2"}"#);
+        window_frame(&mut rig);
+        bus.say("subscribe", r#"{"audioInfo":{"track":0,"immersive":"none","mediaId":"m2"}}"#);
+        for _ in 0..3 { window_frame(&mut rig); }
+        bus.say("subscribe", r#"{"loadCompleted":{"mediaId":"m2"}}"#);
+        for _ in 0..3 { window_frame(&mut rig); }
+        assert_eq!(bus.calls("seek"), 2);
+        let sought: serde_json::Value = serde_json::from_str(&bus.last_payload("seek")).unwrap();
+        assert_eq!(sought["position"], 12_000);
+        plx_media::route::drain_scrobble();
+        assert_eq!(requests_matching(&rig, "state=stopped", 0), 1);
         plx_os::tv::plane::installed().reset_for_test();
     }
 
@@ -2271,7 +2306,7 @@ mod uri_boot_tests {
         launch_uri(&mut rig);
         for _ in 0..3 { window_frame(&mut rig); }
         play_uri_to_twelve_seconds(&mut rig, bus);
-        park_playback(&mut rig.app);
+        park_playback(&mut rig.app, 0);
         bus.0.lock().unwrap().1 = CloseStatus::Released;
         for _ in 0..3 { window_frame(&mut rig); }
         assert!(rig.app.player.lifecycle.awaiting_load(), "the session is parked");
@@ -2300,7 +2335,7 @@ mod uri_boot_tests {
         launch_uri(&mut rig);
         for _ in 0..3 { window_frame(&mut rig); }
         play_uri_to_twelve_seconds(&mut rig, bus);
-        park_playback(&mut rig.app);
+        park_playback(&mut rig.app, 0);
         bus.0.lock().unwrap().1 = CloseStatus::Released;
         for _ in 0..3 { window_frame(&mut rig); }
         assert!(rig.app.player.lifecycle.awaiting_load(), "the session is parked");

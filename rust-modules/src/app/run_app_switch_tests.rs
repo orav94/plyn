@@ -474,6 +474,29 @@ mod app_switch {
     }
 
     #[test]
+    fn launch_link_supersedes_an_expired_park_without_a_second_stop() {
+        let _serial = plx_base::testlock::serial();
+        let relay;
+        let mut rig = linked_rig("expired_park").unwrap();
+        relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        let mut t = picture(&mut rig);
+        let _ = plx_os::tv::launch::take_all();
+        edge(&mut rig, t, 0x104);
+        t += 900_000;
+        backgrounded_iteration(&mut rig.app, &mut t);
+        plx_os::tv::launch::offer(LINK_777);
+        foreground(&mut rig, t);
+        assert!(!route::play_pending());
+        assert!(run_until_linked(&mut rig, &mut t));
+        settle(&mut rig.app, &mut t);
+        route::drain_scrobble();
+        assert_eq!(rig.app.player.lifecycle.state(), ForegroundState::Idle);
+        assert_eq!(relay.opens().len(), 1);
+        assert_eq!(relay.closes().len(), 1);
+        check_reports(&rig, &["paused", "stopped"]);
+    }
+
+    #[test]
     fn expiry_closes_the_rebased_encoder_then_the_logical_session_once() {
         let _serial = plx_base::testlock::serial();
         let _sink;

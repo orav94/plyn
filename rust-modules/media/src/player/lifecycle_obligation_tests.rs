@@ -5,7 +5,7 @@ fn foreground_state_entry_and_exit_obligations_are_exact_values() {
     use ForegroundClock::Playing;
     let cases = [
         (S::Idle, None, false, false),
-        (S::Suspended { id: 7, saved_ns: 90, clock: Playing }, None, false, false),
+        (S::Suspended { session: None, id: 7, saved_ns: 90, clock: Playing }, None, false, false),
         (S::Claimed { id: 7, claim: ForegroundClaim::Prepare { saved_ns: 90, saved_clock: Playing, resume_ns: 80, clock: Playing } },
             Some(ForegroundEffect::Prepare { id: 7, resume_ns: 80 }), false, false),
         (S::Claimed { id: 7, claim: ForegroundClaim::Load { resume_ns: 80, clock: Playing } },
