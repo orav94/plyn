@@ -3877,8 +3877,8 @@ pub fn hls_open_source(
     aq: *mut AuQueue,
     net: &mut HlsNet,
     deadline: Option<std::time::Instant>,
-    // Consulted by every blocking wait of the open with a deadline. Playlist fetches pass
-    // `NoCheckpoint`; a segment fetch passes its acquisition runtime.
+    // Consulted by every blocking wait. Playlists recheck their reserve in place,
+    // segments consult their acquisition runtime.
     checkpoint: &mut dyn plx_base::checkpoint::Checkpoint,
 ) -> Result<(Src, i64, crate::hls::Resource), HlsExit> {
     if unsafe { crate::aq::aq_is_aborted(aq) } {
@@ -4189,6 +4189,31 @@ pub fn hls_source_read(
     }
 }
 
+/// A reserve projection can go stale during the header wait (notably on Pause).
+/// Recheck on the same connection. Only the independent watchdog owns a hard
+/// transport deadline, and no recheck moves it.
+struct PlaylistReserve<'a> {
+    reserve: Option<&'a mut ReserveDeadlineState>,
+    watchdog: TransportWatchdog,
+    effective: BlockingDeadline,
+    exit: Option<HlsExit>,
+}
+
+impl plx_base::checkpoint::Checkpoint for PlaylistReserve<'_> {
+    fn check(&mut self) -> plx_base::checkpoint::Flow {
+        use plx_base::checkpoint::Flow;
+        if std::time::Instant::now() >= self.effective.at {
+            let wake = observe_hls_deadline(self.reserve.as_deref_mut(), self.effective, &self.watchdog, false);
+            self.exit = classify_hls_deadline(wake);
+            if self.exit.is_some() { return Flow::Stop; }
+            self.effective = self.watchdog.effective(self.reserve.as_deref_mut().and_then(|r| r.active(false)));
+        }
+        Flow::Continue {
+            next_check: (self.effective.owner == BlockingDeadlineOwner::Reserve).then_some(self.effective.at),
+        }
+    }
+}
+
 fn hls_fetch_text(
     resource: &crate::hls::Resource,
     auth: &crate::hls::InheritedAuth,
@@ -4202,52 +4227,28 @@ fn hls_fetch_text(
         .map_err(|_| HlsExit::Failed("playlist credential rejected"))?;
     let started = std::time::Instant::now();
     let mut watchdog = TransportWatchdog::for_origin(&resource.origin);
-    let (mut src, size, landed) = loop {
-        if unsafe { crate::aq::aq_is_aborted(aq) } {
-            return Err(HlsExit::Aborted);
+    if unsafe { crate::aq::aq_is_aborted(aq) } || net.observer.hold_epoch().is_none() {
+        return Err(HlsExit::Aborted);
+    }
+    if reserve.as_deref_mut().is_some_and(|r| r.expire_if_due(false)) {
+        return Err(HlsExit::PrimeExpired);
+    }
+    let effective = watchdog.effective(reserve.as_deref_mut().and_then(|r| r.active(false)));
+    let mut checkpoint = PlaylistReserve { reserve: reserve.as_deref_mut(), watchdog, effective, exit: None };
+    let opened = hls_open_source(resource, &request_path, aq, net, Some(watchdog.deadline), &mut checkpoint);
+    if net.observer.hold_epoch().is_none() || matches!(opened, Err(HlsExit::Aborted)) {
+        return Err(HlsExit::Aborted);
+    }
+    if let Some(exit) = checkpoint.exit { return Err(exit); }
+    let (mut src, size, landed) = match opened {
+        Err(HlsExit::PrimeExpired) => {
+            let wake = observe_hls_deadline(checkpoint.reserve, checkpoint.effective, &watchdog, false);
+            return Err(classify_hls_deadline(wake).unwrap_or(HlsExit::PrimeExpired));
         }
-        if net.observer.hold_epoch().is_none() { return Err(HlsExit::Aborted); }
-        if reserve
-            .as_deref_mut()
-            .is_some_and(|reserve| reserve.expire_if_due(false))
-        {
-            return Err(HlsExit::PrimeExpired);
-        }
-        let reserve_snapshot = reserve
-            .as_deref_mut()
-            .and_then(|reserve| reserve.active(false));
-        let effective = watchdog.effective(reserve_snapshot);
-        // A playlist is not a segment acquisition: it has no reserve-funded guard to consult, and
-        // its own reserve deadline and watchdog already bound every wait. `NoCheckpoint` keeps it
-        // exactly as it was.
-        let opened = hls_open_source(
-            resource,
-            &request_path,
-            aq,
-            net,
-            Some(effective.at),
-            &mut plx_base::checkpoint::NoCheckpoint,
-        );
-        if net.observer.hold_epoch().is_none() { return Err(HlsExit::Aborted); }
-        match opened {
-            Ok(opened) => {
-                // A complete response head is transport progress and begins a fresh inactivity
-                // epoch for the body. Neither a stale reserve wake nor a reconnect attempt does.
-                watchdog.reset();
-                break opened;
-            }
-            Err(HlsExit::PrimeExpired) => {
-                let wake =
-                    observe_hls_deadline(reserve.as_deref_mut(), effective, &watchdog, false);
-                if let Some(error) = classify_hls_deadline(wake) {
-                    return Err(error);
-                }
-                // The wall projection fired while its playhead clock remained unspent. GET is
-                // idempotent, so retry it with the same liveness epoch and a fresh projection.
-            }
-            Err(error) => return Err(error),
-        }
+        result => result?,
     };
+    // A complete response head starts a fresh body inactivity epoch.
+    watchdog.reset();
     if size > MAX_PLAYLIST_BYTES as i64 {
         return Err(HlsExit::Failed("playlist exceeds size cap"));
     }
