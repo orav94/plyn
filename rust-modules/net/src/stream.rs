@@ -1509,8 +1509,8 @@ fn http_stream_plain_impl(
                         break StreamEnd::Consumer;
                     }
                 } else if n == 0 {
-                    // A 0 is a finished body only when the framing says so: a chunked stream the
-                    // peer dropped between chunks also reads 0, and is an abort.
+                    // A peer close on an unsized, unchunked keep-alive stream also returns
+                    // zero without marking the body complete. A cut between chunks returns -1.
                     break if http_body_done(&*hs) { StreamEnd::Closed } else { transport() };
                 } else if n == HTTP_READ_STOPPED {
                     break gate.why.unwrap_or(StreamEnd::Cancelled);
