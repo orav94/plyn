@@ -1682,7 +1682,6 @@ fn watch_party_watch_arm(app: &mut App, fr: &mut Frame) {
 
 /// The landing half of [`play_arm`], run every frame while a request is outstanding.
 fn play_await_tick(app: &mut App, fr: &mut Frame) {
-    use plx_screens::player::input::HUD_LINGER_MS;
     let Some((sid, rk, deadline)) = app.scenarios.play_await.clone() else { return };
     if matches!(app.route(), AppArg::Player) {
         app.scenarios.play_await = None;
@@ -1728,17 +1727,11 @@ fn play_await_tick(app: &mut App, fr: &mut Frame) {
     // The position goes in with the request (the door hands it to the resolve); a refused request
     // leaves the trigger's resume for the next attempt, as it always did.
     let resume = app.scenarios.play_resume_ns.unwrap_or_else(|| plx_data::metadata::resume_ns(resume_ms, dur_ms));
-    if plx_media::route::request_play(&mut app.player.session, app.runtime.metadata_mut(), crate::app::playback::start_caps(), sid, &rk, &part, &vc, &ac, &title, "", None, "", resume) {
+    let play = plx_screens::registry::PlayIntent::Item {
+        sid, rk, part, vcodec: vc, acodec: ac, title, context: String::new(), version: None, show_rk: String::new(),
+    };
+    if crate::app::content::play_feature(app, play, resume) {
         app.scenarios.play_resume_ns = None;
-        crate::app::playback::start_playback(&mut app.player.session,
-            &mut app.adapters.player,
-            resume,
-            crate::app::playback::Origin::Here,
-            HUD_LINGER_MS,
-            None,
-            &mut app.pages,
-            &mut app.runtime.bridge(&mut app.bridge),
-        );
     }
 }
 

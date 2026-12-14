@@ -350,6 +350,13 @@ pub(super) fn clear_engine_for_play(
     }
 }
 
+/// A play from a scenario (including Watch) has no page return spot.
+pub(crate) fn play_feature(app: &mut App, play: plx_screens::registry::PlayIntent, resume_ns: i64) -> bool {
+    play_feature_with(&mut app.player.session, &mut app.adapters.player, &mut app.pages,
+        &mut app.runtime.bridge(&mut app.bridge), &mut super::playback::LivePlaybackResources,
+        play, resume_ns, HUD_LINGER_MS, None)
+}
+
 /// A halt can leave the preview's Load in firmware. Decide before issuing a request,
 /// while the preview still owns its session and the page still owns its return spot.
 /// A held play counts as accepted. A refused request leaves the page in place except
