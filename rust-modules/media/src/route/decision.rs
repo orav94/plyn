@@ -12645,8 +12645,8 @@ pub fn set_live_context(ps: &mut PlaybackSession, context: &str) {
     unsafe { set_c(ps.ctxline.as_mut_ptr(), ps.ctxline.len(), context); }
 }
 
-/// The resolve environment a play REQUEST hands its worker: the snapshot taken AFTER the request
-/// cleared the live selection, the request's own flags, and the retry (if any) applied over it.
+/// The resolve environment a play request hands its worker, with fresh track defaults,
+/// the request's own flags and the retry (if any) applied over it.
 /// MAIN THREAD.
 ///
 /// **`fresh_play` is set here and nowhere else (W4).** A viewer's launch is fresh; a retry is not,
@@ -12658,6 +12658,14 @@ fn request_env(
     retry: Option<RetryContext>,
 ) -> ResolveEnv {
     let mut env = ResolveEnv::snapshot(ps, meta, request.sid, &request.rk);
+    if ps.replaced_play.resolving.is_some() {
+        // A viewer edit leaves the menus and renderer live. Give the planner
+        // the same defaults as begin_track_selection, so only the retry can
+        // supply stream ids for its Part and the new plan chooses how to draw.
+        env.audio_sid = 0;
+        env.sub_sid = 0;
+        env.sub_drawn = None;
+    }
     env.omit_queue_continuous = plx_data::metadata::context_omits_queue_continuous(&request.ctx);
     env.queue_show_rk = request.show_rk.clone();
     env.adopted_play_queue = request.adopted_play_queue;
@@ -13575,9 +13583,8 @@ fn rescue_retry_context(ps: &PlaybackSession, resume_ns: i64) -> RetryContext {
 fn apply_retry(env: &mut ResolveEnv, retry: RetryContext) {
     apply_retry_enhancement(env, retry);
     env.direct_play_mode = retry.direct_play_mode;
-    // `request_play` resets the live selection because that is correct for a new item.  A
-    // retry is the SAME item: override the fresh defaults with the selection captured before
-    // that reset so a rescue does not silently turn subtitles/audio back to server default.
+    // A retry is the same item. Override the fresh defaults with its captured
+    // selection, but keep those defaults in case the plan changes Part.
     // Only a KNOWN selection is carried: with nothing landed the captured pair is the cleared `0`
     // sentinel, and applying it would force subtitles Off over the account's own rule.
     if let Some(held) = retry.selection {
