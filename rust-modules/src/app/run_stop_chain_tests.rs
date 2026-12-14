@@ -94,6 +94,11 @@ mod stop_chain {
     }
 
     fn flip(rig: &mut Rig, t: &mut u32, on: bool) {
+        // A picture can arrive before the start transaction releases the Relay switch.
+        poll_until("the start did not settle before the Relay press", || {
+            relay_step(rig, t);
+            route::control_phase_label() == "Stable"
+        });
         let app = &mut rig.app;
         crate::app::playback::apply_more_action(
             &mut app.player.session, &mut app.adapters.player,
