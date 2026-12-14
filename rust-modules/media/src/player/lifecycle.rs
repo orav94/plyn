@@ -109,6 +109,8 @@ pub enum ForegroundClaim {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ForegroundState<Attempt = crate::route::RouteStartAttempt> {
     Idle,
+    /// A request with no reusable route. Keep the exact target, with no reload rewind.
+    Request { resume_ns: i64, clock: ForegroundClock },
     Suspended {
         id: u64,
         saved_ns: i64,
@@ -152,7 +154,7 @@ pub enum ForegroundState<Attempt = crate::route::RouteStartAttempt> {
 }
 
 /// What the machine is told. Every way into [`ForegroundLifecycle`] is one of these, handed to
-/// [`ForegroundLifecycle::step`]: the three that come from outside the loop (`Park`, `ParkFlight`,
+/// [`ForegroundLifecycle::step`]: the inputs from outside the loop (`Park`, `ParkRequest`, `ParkFlight`,
 /// `Input`) and the answers an effect's execution feeds back (`PrepareAnswered`, `LoadAnswered`,
 /// `FlightStale`, `LoadStatus`, `ClockAnswered`). An answer is addressed by the id (or exact
 /// attempt) of the claim it settles, and one that no longer owns the state is not handled.
@@ -160,6 +162,7 @@ pub enum ForegroundState<Attempt = crate::route::RouteStartAttempt> {
 /// | Event | Accepted in | Next state |
 /// |---|---|---|
 /// | `Park` | any | `Suspended` (a fresh id) |
+/// | `ParkRequest` | any | `Request`, claimed once by `Resolve` on return |
 /// | `ParkFlight` | `PreparePending`, `RecoveryPending` | `Suspended` (same id), effect `DropFlight` |
 /// | `Input` | see [`ForegroundLifecycle::step`] | |
 /// | `PrepareAnswered` | `Claimed{Prepare}` (the synchronous answer), `PreparePending` (the landing) | `Claimed{Load}` and effect `Load`; `Suspended` when refused; `PreparePending` when it is a flight |
@@ -173,6 +176,8 @@ pub enum ForegroundEvent<Attempt = crate::route::RouteStartAttempt> {
     /// intended position; `viewer_paused` is the transport the VIEWER sees ([`super::transport::viewer_paused`]),
     /// read by the caller because the machine reads no global.
     Park { saved_ns: i64, viewer_paused: bool },
+    /// The worker lost its generation before installing a route.
+    ParkRequest { resume_ns: i64 },
     /// An app-switch suspend arrived while a flight was pending: drop it and park the session back
     /// where it was suspended.
     ParkFlight,
@@ -266,7 +271,7 @@ impl<Attempt: Copy> ForegroundState<Attempt> {
                 Some(ForegroundEffect::Load { id, resume_ns, clock }),
             Self::Claimed { id, claim: ForegroundClaim::PlayClock } =>
                 Some(ForegroundEffect::PlayClock { id }),
-            Self::Idle | Self::Suspended { .. } | Self::Prepared { .. } | Self::LoadPending { .. }
+            Self::Idle | Self::Request { .. } | Self::Suspended { .. } | Self::Prepared { .. } | Self::LoadPending { .. }
                 | Self::PreparePending { .. } | Self::RecoveryPending { .. } | Self::ClockPending { .. } => None,
         }
     }
@@ -277,7 +282,7 @@ impl<Attempt: Copy> ForegroundState<Attempt> {
             Self::Claimed { claim: ForegroundClaim::Load { clock, .. }, .. }
                 | Self::RecoveryPending { clock, .. } | Self::LoadPending { clock, .. } =>
                 Some(ForegroundEffect::AfterLoad { attempt, clock, started }),
-            Self::Idle | Self::Suspended { .. } | Self::Claimed { .. } | Self::Prepared { .. }
+            Self::Idle | Self::Request { .. } | Self::Suspended { .. } | Self::Claimed { .. } | Self::Prepared { .. }
                 | Self::PreparePending { .. } | Self::ClockPending { .. } => None,
         }
     }
@@ -286,7 +291,7 @@ impl<Attempt: Copy> ForegroundState<Attempt> {
     fn exit_retire_effect(self) -> Option<ForegroundEffect<Attempt>> {
         match self {
             Self::LoadPending { id, clock, .. } => Some(ForegroundEffect::Retire { id, clock }),
-            Self::Idle | Self::Suspended { .. } | Self::Claimed { .. } | Self::Prepared { .. }
+            Self::Idle | Self::Request { .. } | Self::Suspended { .. } | Self::Claimed { .. } | Self::Prepared { .. }
                 | Self::PreparePending { .. } | Self::RecoveryPending { .. } | Self::ClockPending { .. } => None,
         }
     }
@@ -312,11 +317,11 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
     /// | State | `Playback` | `Exit` |
     /// |---|---|---|
     /// | `Idle` | Idle, `No` | Idle, `No` |
-    /// | `Suspended`, `Prepared`, `PreparePending`, `RecoveryPending`, `Claimed{Prepare\|Load}` | Idle, `Yes` | Idle, `Yes` |
+    /// | `Request`, `Suspended`, `Prepared`, `PreparePending`, `RecoveryPending`, `Claimed{Prepare\|Load}` | Idle, `Yes` | Idle, `Yes` |
     /// | `Claimed{PlayClock}`, `ClockPending` | unchanged, `Yes` | Idle, `Yes` |
     /// | `LoadPending{clock}` | unchanged, `Yes` (its settlement owns it) | Idle, `Yes` and `Retire{clock}` |
     ///
-    /// `DidForegroundSuperseded` claims nothing: `Suspended` and `Prepared` stay and answer `Yes`,
+    /// `DidForegroundSuperseded` claims nothing: `Request`, `Suspended` and `Prepared` stay and answer `Yes`,
     /// `Idle` answers `No`, and every other state answers as it does for `DidForeground` (already
     /// `Yes`). The session stays awaiting its load, so playback stays off until the superseding
     /// `Exit` retires it.
@@ -342,6 +347,10 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
         fx: &mut Vec<ForegroundEffect<Attempt>>,
     ) -> Handled {
         match *ev {
+            ForegroundEvent::ParkRequest { resume_ns } => {
+                self.state = ForegroundState::Request { resume_ns, clock: ForegroundClock::Playing };
+                Handled::Yes
+            }
             ForegroundEvent::Park {
                 saved_ns,
                 viewer_paused,
@@ -359,6 +368,10 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
                 Handled::Yes
             }
             ForegroundEvent::Rejoin { resume_ns } => match self.state {
+                ForegroundState::Request { .. } => {
+                    self.state = ForegroundState::Request { resume_ns: resume_ns.max(0), clock: ForegroundClock::Paused };
+                    Handled::Yes
+                }
                 ForegroundState::Suspended { id, .. } => {
                     self.state = ForegroundState::Suspended { id, saved_ns: resume_ns.max(0), clock: ForegroundClock::Paused };
                     Handled::Yes
@@ -444,6 +457,7 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
             | ForegroundState::PreparePending { saved_clock: clock, .. }
             | ForegroundState::RecoveryPending { clock, .. } => clock,
             ForegroundState::Idle
+                | ForegroundState::Request { .. }
                 | ForegroundState::Suspended { .. }
                 | ForegroundState::Claimed { .. }
                 | ForegroundState::Prepared { .. } => ForegroundClock::from_paused(transport_paused),
@@ -456,7 +470,8 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
     pub fn awaiting_load(&self) -> bool {
         matches!(
             self.state,
-            ForegroundState::Suspended { .. }
+            ForegroundState::Request { .. }
+                | ForegroundState::Suspended { .. }
                 | ForegroundState::Prepared { .. }
                 | ForegroundState::PreparePending { .. }
                 | ForegroundState::RecoveryPending { .. }
@@ -473,7 +488,8 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
     /// as before choosing the input it claims with.
     pub fn claimable_clock(&self) -> Option<ForegroundClock> {
         match self.state {
-            ForegroundState::Suspended { clock, .. } | ForegroundState::Prepared { clock, .. } => {
+            ForegroundState::Request { clock, .. }
+            | ForegroundState::Suspended { clock, .. } | ForegroundState::Prepared { clock, .. } => {
                 Some(clock)
             }
             ForegroundState::Idle
@@ -504,6 +520,7 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
             ForegroundState::PreparePending { id, .. } => Some((Flight::Prepare, id)),
             ForegroundState::RecoveryPending { id, .. } => Some((Flight::Recovery, id)),
             ForegroundState::Idle
+                | ForegroundState::Request { .. }
                 | ForegroundState::Suspended { .. }
                 | ForegroundState::Claimed { .. }
                 | ForegroundState::Prepared { .. }
@@ -516,6 +533,7 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
         match self.state {
             ForegroundState::LoadPending { attempt, .. } => Some(attempt),
             ForegroundState::Idle
+                | ForegroundState::Request { .. }
                 | ForegroundState::Suspended { .. }
                 | ForegroundState::Claimed { .. }
                 | ForegroundState::Prepared { .. }
@@ -560,9 +578,17 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
                 ForegroundState::Idle => Handled::No,
                 // Nothing is claimed: the parked states stay as they are, exactly as the pending ones
                 // do for every input.
-                ForegroundState::Suspended { .. } | ForegroundState::Prepared { .. }
+                ForegroundState::Request { .. } | ForegroundState::Suspended { .. } | ForegroundState::Prepared { .. }
                     if matches!(input, ForegroundInput::DidForegroundSuperseded) =>
                 {
+                    Handled::Yes
+                }
+                ForegroundState::Request { resume_ns, clock } => {
+                    next = ForegroundState::Idle;
+                    effects[0] = Some(ForegroundEffect::Resolve {
+                        resume_ns,
+                        clock: if play { ForegroundClock::Playing } else { clock },
+                    });
                     Handled::Yes
                 }
                 ForegroundState::Suspended {
@@ -651,7 +677,8 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
                     }
                     Handled::Yes
                 }
-                ForegroundState::Suspended { .. }
+                ForegroundState::Request { .. }
+                | ForegroundState::Suspended { .. }
                 | ForegroundState::Claimed { .. }
                 | ForegroundState::Prepared { .. }
                 | ForegroundState::PreparePending { .. }
@@ -692,6 +719,7 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
                     clock,
                 },
                 ForegroundState::Idle
+                | ForegroundState::Request { .. }
                 | ForegroundState::Suspended { .. }
                 | ForegroundState::Claimed { .. }
                 | ForegroundState::Prepared { .. }
@@ -733,6 +761,7 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
                     clock,
                 } => (owner, saved_ns, saved_clock, resume_ns, clock),
                 ForegroundState::Idle
+                | ForegroundState::Request { .. }
                 | ForegroundState::Suspended { .. }
                 | ForegroundState::Claimed { .. }
                 | ForegroundState::Prepared { .. }
@@ -796,6 +825,7 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
                     clock,
                 } => (owner, resume_ns, clock),
                 ForegroundState::Idle
+                | ForegroundState::Request { .. }
                 | ForegroundState::Suspended { .. }
                 | ForegroundState::Claimed { .. }
                 | ForegroundState::Prepared { .. }
@@ -916,6 +946,8 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
 /// settled by the call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ForegroundEffect<Attempt = crate::route::RouteStartAttempt> {
+    /// Hand ownership to the ordinary resolve door in the app, which has the metadata store.
+    Resolve { resume_ns: i64, clock: ForegroundClock },
     Prepare {
         id: u64,
         resume_ns: i64,

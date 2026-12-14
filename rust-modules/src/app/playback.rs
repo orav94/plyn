@@ -2079,6 +2079,29 @@ pub(crate) fn key_pause(
         plx_screens::registry::AppMsg::PlayerExtendHud { now, duration_ms: HUD_LINGER_MS });
 }
 
+/// A foreground claim with no reusable route keeps its exact target. An
+/// already accepted successor owns the ordinary landing instead.
+pub(super) fn resolve_parked_request(
+    ps: &mut plx_media::route::PlaybackSession,
+    meta: &mut plx_data::stores::metadata::MetadataStore,
+    resume_ns: i64,
+    clock: super::lifecycle::ForegroundClock,
+) -> bool {
+    if plx_media::route::play_pending() {
+        return true;
+    }
+    let accepted = plx_media::route::retry_current_play(ps, meta, resume_ns,
+        plx_media::player::RetryOverrides {
+            direct_play: None,
+            version: None,
+            origin: plx_media::player::report::AttemptOrigin::Resume,
+        });
+    if accepted {
+        ps.set_reconfigure_pause_goal(clock == super::lifecycle::ForegroundClock::Paused);
+    }
+    accepted
+}
+
 /// PLAY — off the player route it starts the buffer-feed and enters the player; on it, it un-pauses.
 pub(crate) unsafe fn key_play(
     ps: &mut plx_media::route::PlaybackSession,
@@ -2104,7 +2127,11 @@ pub(crate) unsafe fn key_play(
         input,
         &mut PlayerForegroundActuator { pa, repause_at },
     );
-    if matches!(activation, ForegroundActivation::Launched) {
+    if let ForegroundActivation::Resolve { resume_ns, clock } = activation {
+        if !resolve_parked_request(ps, bridge.metadata_mut(), resume_ns, clock) {
+            return_from_player(pages);
+        }
+    } else if matches!(activation, ForegroundActivation::Launched) {
         // **A suspended session keeps its ORIGIN, and now it keeps its ENTRY too.** The lifecycle
         // arm used to force the route to Home, which retired the player entry and the page under
         // it; a park moves no page at all, so the only thing left to do here is put the player

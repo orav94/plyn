@@ -2168,10 +2168,17 @@ fn park_playback(app: &mut App) {
     let saved_ns = intended_pos(&mut app.player.session);
     // The transport is read HERE, as the viewer sees it (a claim's presentation hold keeps a pause
     // that is the hold's loan, not the viewer's): the machine reads no global.
-    let _ = app.player.lifecycle.step(
-        &ForegroundEvent::Park { saved_ns, viewer_paused: viewer_paused_for(&app.player.session, &app.adapters.player) },
-        &mut Vec::new(),
-    );
+    let ps = &app.player.session;
+    // A cancelled first resolve has no route to reload. The descriptor survives
+    // cancel_play, but its generation and pending resume do not. A re-plan over
+    // a live play still parks the outgoing route (including URL-less URI).
+    let park = if plx_media::route::play_pending() && !plx_media::route::has_url(ps)
+        && !app.adapters.player.playback_needs_teardown(ps) {
+        ForegroundEvent::ParkRequest { resume_ns: plx_media::route::unpresented_resume_ns(ps) }
+    } else {
+        ForegroundEvent::Park { saved_ns, viewer_paused: viewer_paused_for(ps, &app.adapters.player) }
+    };
+    let _ = app.player.lifecycle.step(&park, &mut Vec::new());
     // The session is preserved for the foreground reload, so
     // this is the RELOAD half of the reset — the in-flight gesture goes, the transport's
     // timer and the countdown stay. It is spelled as a delivery to the owner because
@@ -2280,9 +2287,9 @@ fn claim_press_after_decoder_release(app: &mut App, press: WakePress) -> bool {
     true
 }
 
-/// Claim the parked session's foreground Load with `input` and, when it launches, mount the
-/// player ([`finish_foreground_launch`]). `true` when the Load launched.
-fn claim_parked_foreground(app: &mut App, input: ForegroundInput) -> bool {
+/// Launch links arbitrate before a DID claim. A fresh resolve hands the
+/// retained page to the usual landing arm, or exits if the door refuses.
+fn claim_foreground(app: &mut App, input: ForegroundInput) -> ForegroundActivation {
     let activation = drive_foreground(
         &mut app.player.lifecycle,
         &mut app.player.session,
@@ -2292,6 +2299,21 @@ fn claim_parked_foreground(app: &mut App, input: ForegroundInput) -> bool {
             repause_at: &mut app.repause_at,
         },
     );
+    if let ForegroundActivation::Resolve { resume_ns, clock } = activation {
+        if !super::playback::resolve_parked_request(&mut app.player.session,
+            app.runtime.metadata_mut(), resume_ns, clock) {
+            super::playback::exit_player(&mut app.player, &mut app.adapters.player,
+                &mut app.repause_at, &mut app.refresh_hubs, &mut app.pages);
+        }
+        return ForegroundActivation::Handled;
+    }
+    activation
+}
+
+/// Claim the parked session's foreground Load with `input` and, when it launches, mount the
+/// player ([`finish_foreground_launch`]). `true` when the Load launched.
+fn claim_parked_foreground(app: &mut App, input: ForegroundInput) -> bool {
+    let activation = claim_foreground(app, input);
     let launched = matches!(activation, ForegroundActivation::Launched);
     if launched {
         finish_foreground_launch(app);
@@ -2350,15 +2372,7 @@ fn did_foreground_with_link(app: &mut App) -> ForegroundActivation {
     } else {
         ForegroundInput::DidForeground
     };
-    let activation = drive_foreground(
-        &mut app.player.lifecycle,
-        &mut app.player.session,
-        input,
-        &mut PlayerForegroundActuator {
-            pa: &mut app.adapters.player,
-            repause_at: &mut app.repause_at,
-        },
-    );
+    let activation = claim_foreground(app, input);
     super::deeplink::perform_all(
         outs,
         &mut app.pages,
