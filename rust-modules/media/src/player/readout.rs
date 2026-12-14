@@ -558,7 +558,7 @@ impl PlayerReadout {
             }
             ReadoutEvent::Taken { edge } => match edge {
                 Edge::EarlyEnd => {
-                    if let StreamEnd::Early { taken } = &mut self.end { *taken = true; }
+                    if self.early_end_pending() { self.end = StreamEnd::Early { taken: true }; }
                 }
                 Edge::DecoderRevoked => self.taken_decoder_revocations = self.raw.decoder_revocations,
                 Edge::NativeAudioRefused => {
