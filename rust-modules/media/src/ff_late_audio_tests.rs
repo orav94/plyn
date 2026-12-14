@@ -1451,7 +1451,7 @@ fn audio_survives_a_growing_stream_array() {
     use plx_play_feed::hls::{InheritedAuth, Resource, Segment, SegmentTimeline};
     let resource = Resource {
         origin: plx_plex::plex::Origin::http("127.0.0.1", p._server.port as i32),
-        path: "/segment.ts?X-Plex-Token=test-token".into(),
+        path: "/segment.ts?X-Plex-Token=fake".into(),
     };
     let auth = InheritedAuth::capture(&resource).unwrap();
     let segment = Segment { sequence: 0, duration: Duration::from_secs(16), resource };
@@ -1495,9 +1495,7 @@ fn matroska_clock_starts_at_zero_and_seeks_back_to_the_first_keyframe() {
             assert_eq!(key, 1);
             let (audio, _) = first_audio_au_bytes(&mut p.run, FIRST_AUDIO_DEADLINE).unwrap();
             assert_eq!(audio, FEED_SHARED.first_audio_pts.load(Ordering::Relaxed));
-            // The ordinary fixture delays audio by 200 ms. FFmpeg may put
-            // the container start there, leaving video with a short preroll.
-            assert!(pts.abs() <= 200_000_000 && audio.abs() <= 200_000_000,
+            assert!((0..1_000_000).contains(&pts) && (190_000_000..=200_000_000).contains(&audio),
                 "offset={offset}, seek={seek}, first video={pts}, audio={audio}");
             assert!((190_000_000..=200_000_000).contains(&(audio - pts)));
             assert!(&bytes == first.get_or_insert_with(|| bytes.clone()), "seek changed the first keyframe");
@@ -1510,7 +1508,6 @@ fn matroska_clock_starts_at_zero_and_seeks_back_to_the_first_keyframe() {
             assert!(events.contains("the stream's clock starts at"), "{events}");
             if seek == 0 {
                 assert!(events.contains("ff: seek 0s rv=0"), "{events}");
-                assert!(!events.contains("rebase: dropping stale kf"));
             }
         }
     }

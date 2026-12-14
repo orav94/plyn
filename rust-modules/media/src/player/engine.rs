@@ -5374,6 +5374,13 @@ mod late_audio_start_tests {
                 // One more feed tick before the clock sink's first 200 ms report.
                 push(&mut eng, origin + V_STEP_NS);
                 feed_both_lanes(&mt, &mut eng);
+                // Outside the lead-in but inside the audio budget from the
+                // first accepted video. Measuring from zero would hold it.
+                let audio = origin + 3_000_000_000;
+                let qa = &mut **eng.aq_audio.as_mut().unwrap();
+                plx_play_feed::aq::aq_push(qa, [0u8; 64].as_ptr(), 64, audio, 1, 2);
+                feed_both_lanes(&mt, &mut eng);
+                assert_eq!(eng.max_fed_audio_pts, audio);
                 // Missing callbacks must not let either queue drain without bound.
                 push(&mut eng, origin + 4_000_000_000);
                 feed_both_lanes(&mt, &mut eng);

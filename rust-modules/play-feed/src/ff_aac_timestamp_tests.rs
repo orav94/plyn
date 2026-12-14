@@ -194,6 +194,8 @@ fn a_start_code_stream_is_rebased_by_its_start_time() {
 #[test]
 fn a_length_prefixed_stream_keeps_only_small_offsets() {
     assert_eq!(stream_origin_ns(45_171_690_000, NalInput::LengthPrefixed), 45_171_690_000_000);
+    assert_eq!(stream_origin_ns(999_999, NalInput::LengthPrefixed), 0);
+    assert_eq!(stream_origin_ns(1_000_000, NalInput::LengthPrefixed), 1_000_000_000);
     assert_eq!(stream_origin_ns(7_000, NalInput::LengthPrefixed), 0, "an MKV whose first block is at 7 ms");
 }
 
