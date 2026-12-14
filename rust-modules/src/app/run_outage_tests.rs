@@ -122,6 +122,11 @@ mod outage {
             assert_eq!(ps.readout().unconfirmed_seek_target(), None);
             assert_eq!(ps.readout().raw().seek_target_ns, Some(TARGET));
             assert_eq!(player::intended_pos_ns(ps), LATER);
+            // A buffering HUD can still retain the display target of a
+            // completed seek. The addressed clock has advanced past it.
+            rig.app.player.session.step_readout(player::readout::ReadoutEvent::StateDerived(
+                player::PlaybackState::Buffering,
+            ));
             ack = Some(origin.disconnect());
             LATER
         } else {
