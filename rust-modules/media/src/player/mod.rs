@@ -2331,17 +2331,18 @@ pub fn set_play_rate(
         log(&format!("rate: {permille} not offered for this playback"));
         return false;
     }
+    // A held replacement applies the pick at the next Load. Leave the
+    // outgoing Feed alone. Otherwise secure the reload before changing rate.
+    let reload = is_started(ps) == Some(true) && !crate::route::replaced_play_held(ps);
+    if reload && !request_seek(ps, pa, intended_pos_ns(ps).max(0)) {
+        return false;
+    }
     ps.accept_requested_rate(permille);
     ps.step_readout(readout::ReadoutEvent::RateSelected { permille });
     log(&format!("rate: {permille} requested"));
-    if is_started(ps) != Some(true) || crate::route::replaced_play_held(ps) {
-        // The next Load applies the pick. A Feed still running under a
-        // landed replacement belongs to the outgoing play, so leave it alone.
-        return true;
+    if reload {
+        ps.step_readout(readout::ReadoutEvent::RateReloadArmed);
     }
-    ps.step_readout(readout::ReadoutEvent::RateReloadArmed);
-    let target = intended_pos_ns(ps).max(0);
-    request_seek(ps, pa, target);
     true
 }
 plx_base::devtrig::latched_flag!(
@@ -2456,9 +2457,11 @@ pub(crate) fn fall_back_from_speed(
 ) {
     log(&format!("speed: FALLING BACK to 1x — {why}; speed is off until the app restarts"));
     // One decision, one event: the latch, the viewer back at 1x and the reload that lands there.
+    ps.accept_requested_rate(RATE_NORMAL);
     ps.step_readout(readout::ReadoutEvent::SpeedRefused);
-    let target = intended_pos_ns(ps).max(0);
-    request_seek(ps, pa, target);
+    // This reload is mandatory even without seek metadata. The pump
+    // bounds the wait and can restart at 1x without an in-place seek.
+    enqueue_seek(ps, pa, intended_pos_ns(ps).max(0));
 }
 
 /// Back to 1x — called on a new item, like [`reset_audio_track`]: a speed is a choice about what
