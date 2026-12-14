@@ -819,8 +819,12 @@ fn video_only_hls_segments_advance_reserve_without_fabricating_audio_packets() {
             assert_eq!(crate::feed_pump::hls_buffered_ms(), Some(end / 1_000_000 - 40));
             assert_eq!(crate::aq::aq_bytes(&mut *aq), audio_bytes);
         }
-        crate::aq::aq_destroy(&mut *vq);
-        crate::aq::aq_destroy(&mut *aq);
+        for queue in [&mut *vq, &mut *aq] {
+            while crate::aq::aq_bytes(queue) > 0 {
+                drop(crate::feed_state::AuBox(crate::aq::aq_pop(queue, std::ptr::null_mut())));
+            }
+            crate::aq::aq_destroy(queue);
+        }
     });
 }
 

@@ -1451,6 +1451,11 @@ mod prime_livelock_tests {
         feed.install(eng);
         plx_play_feed::ffi_host::reset_volume_probe_for_test();
         run(&mut feed, &mt);
+        let eng = feed.engine().unwrap();
+        plx_play_feed::native_executor::drain_aq(eng);
+        for q in [eng.aq_video.as_deref_mut(), eng.aq_audio.as_deref_mut()].into_iter().flatten() {
+            plx_play_feed::aq::aq_destroy(q);
+        }
     }
 
     fn hls_tick(feed: &mut plx_play_feed::feed_resources::FeedResources, mt: &MainThread) {
@@ -1482,8 +1487,28 @@ mod prime_livelock_tests {
             let verbs = plx_play_feed::ffi_host::verb_order_for_test();
             assert!(!feed.engine().unwrap().prime_play, "{verbs:?}");
             assert!(aq::aq_would_park(vq));
-            aq::aq_destroy(vq);
             assert!(verbs.is_empty(), "{verbs:?}");
+        });
+    }
+
+    #[test]
+    fn hls_hold_drops_a_worker_request_while_audio_is_parked() {
+        use plx_play_feed::aq;
+        hls_hold_ticks(|feed, mt| {
+            let eng = feed.engine().unwrap();
+            aq::aq_destroy(eng.aq_audio.as_deref_mut().unwrap());
+            eng.aq_audio = Some(aq::aq_new(63));
+            let audio = aq::queue_ptr(&mut eng.aq_audio);
+            let au = [0u8; 64];
+            assert_eq!(aq::aq_push(audio, au.as_ptr(), 64, 14_000_000_000, 1, 2), 0);
+            assert!(aq::aq_would_park(audio));
+            FEED_SHARED.hls_video_tail_ns.store(14_000_000_000, Ordering::Relaxed);
+            FEED_SHARED.hls_audio_tail_ns.store(14_000_000_000, Ordering::Relaxed);
+            FEED_SHARED.hls_rebuffer_request_tail_ns.store(14_000_000_000, Ordering::Relaxed);
+            FEED_SHARED.hls_rebuffer_requested.store(true, Ordering::Release);
+            hls_tick(feed, mt);
+            assert!(!FEED_SHARED.hls_rebuffer_requested.load(Ordering::Acquire));
+            assert!(plx_play_feed::ffi_host::verb_order_for_test().is_empty());
         });
     }
 
@@ -1513,6 +1538,8 @@ mod prime_livelock_tests {
             hls_tick(feed, mt);
             assert!(feed.engine().unwrap().prime_play);
             FEED_SHARED.hls_audio_tail_ns.store(14_000_000_000, Ordering::Relaxed);
+            hls_tick(feed, mt);
+            assert!(feed.engine().unwrap().prime_play, "coverage alone cannot prime expected audio");
             feed.engine().unwrap().max_fed_audio_pts = 14_000_000_000;
             hls_tick(feed, mt);
             assert_eq!(plx_play_feed::ffi_host::verb_order_for_test(), ["pause", "play"]);

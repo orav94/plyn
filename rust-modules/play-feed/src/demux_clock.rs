@@ -440,7 +440,10 @@ impl DemuxMedia for FeedDemuxMedia {
             DemuxEffect::VideoRaster { width, height } => FEED_SHARED.publish_video_raster(width, height),
             DemuxEffect::VideoTailNs(ns) => FEED_SHARED.hls_video_tail_ns.store(ns, Ordering::Release),
             DemuxEffect::AudioTailNs(ns) => FEED_SHARED.hls_audio_tail_ns.store(ns, Ordering::Release),
-            DemuxEffect::AudioExpected(expected) => FEED_SHARED.hls_audio_expected.store(expected, Ordering::Release),
+            DemuxEffect::AudioExpected(expected) => {
+                FEED_SHARED.hls_audio_expected.store(expected, Ordering::Release);
+                FEED_SHARED.hls_video_only.store(!expected, Ordering::Release);
+            }
             DemuxEffect::PrimeRunwayMax(runway_ms) => { FEED_SHARED.hls_prime_runway_ms.fetch_max(runway_ms, Ordering::AcqRel); }
             DemuxEffect::PrimeRunway(runway_ms) => FEED_SHARED.hls_prime_runway_ms.store(runway_ms, Ordering::Release),
             DemuxEffect::LiveDrawdownUs(drawdown_us) => FEED_SHARED.hls_live_drawdown_us.store(drawdown_us, Ordering::Release),

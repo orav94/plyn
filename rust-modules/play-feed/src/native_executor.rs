@@ -1365,7 +1365,10 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
     // An A/V stream requires both lanes even while audio is temporarily empty. Only a segment the
     // demuxer proved audioless may use the video-only escape; `abuf <= 0` alone is starvation, not
     // evidence that no audio exists.
-    let audio_expected = shared.hls_audio_expected.load(Ordering::Acquire) || playable_abuf > 0;
+    // A completed video-only segment can extend queued audio coverage for
+    // reserve accounting without ever delivering a decoder audio unit.
+    let audio_expected = shared.hls_audio_expected.load(Ordering::Acquire)
+        || (playable_abuf > 0 && !shared.hls_video_only.load(Ordering::Acquire));
     let recovery = shared.hls_recovery();
     let live_drawdown_us = shared.hls_live_drawdown_us.load(Ordering::Acquire);
     // A downshift has no discretionary trial reserve, yet it can queue candidate AUs while an

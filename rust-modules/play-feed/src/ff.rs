@@ -5162,7 +5162,7 @@ fn hls_feed_segment(
     }
     // No audio AU will advance this lane. Publish coverage only after the
     // whole segment is queued, never for a failed push or a private candidate.
-    if output.audio_tail_ns.is_none() {
+    if raster_published && output.audio_tail_ns.is_none() {
         session.media().publish(DemuxEffect::AudioTailNs(output.video_tail_ns));
     }
     Ok(parked)
