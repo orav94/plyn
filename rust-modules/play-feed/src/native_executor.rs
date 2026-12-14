@@ -1580,8 +1580,8 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
 pub fn feed_both_lanes(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: &FeedHooks) {
     eng.feed_pace.video_blocked = None;
     eng.feed_pace.audio_blocked = None;
-    feed_stream(mt, eng, transport, hooks);
-    feed_audio_lane(mt, eng, hooks);
+    let isolated_key = feed_stream(mt, eng, transport, hooks);
+    feed_audio_lane(mt, eng, hooks, isolated_key);
     try_prime(mt, eng, transport, hooks);
 }
 
@@ -1647,14 +1647,15 @@ fn observe_stale_video(eng: &mut Engine, key: c_int, pts: i64, len: c_int) {
     }
 }
 
-fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: &FeedHooks) {
+fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: &FeedHooks) -> Option<i64> {
+    let mut isolated_key = None;
     if eng.dv_start.landing_held() {
-        return; // the landing keyframe is held until the player's driver reloads without the node
+        return None; // the landing keyframe is held until the player's driver reloads without the node
     }
     let shared = eng.shared;
     let qp = match eng.aq_video.as_mut() {
         Some(q) => &mut **q as *mut AuQueue,
-        None => return,
+        None => return None,
     };
     let slice = FeedSlice::begin(hooks.feed_clock_us);
     let mut fed = 0;
@@ -1846,7 +1847,9 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
             continue;
         }
         if eng.splice.key_pts.is_some() {
-            // The very next normal timestamp disproves an isolated late key.
+            // A normal timestamp disproves this key. Its matching stale
+            // audio head need not wait for the track-end margin.
+            isolated_key = eng.splice.key_pts;
             eng.splice = Default::default();
         }
         if fp < 0 {
@@ -1956,6 +1959,7 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         eng.pending_video = None;
         fed += 1;
     }
+    isolated_key
 }
 
 /// Whether an audio AU at fed pts `fp` is in its timeline's lead-in: it is the AU the demuxer
@@ -2040,7 +2044,7 @@ pub fn audio_feed_throttled(
 /// keyframe; feeding audio before that would use a stale shift → A/V desync). No prime/Play here —
 /// only the video lane starts the clock. Called AFTER feed_stream each tick, so a same-tick rebase
 /// is already visible.
-fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
+fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks, mut isolated_key: Option<i64>) {
     let shared = eng.shared;
     if eng.rebase_pending || eng.dv_start.landing_held() {
         return; // wait for the video lane to publish pts_shift (or for the withdrawal's reload)
@@ -2113,12 +2117,13 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
         }
         if fp < eng.max_fed_audio_pts - STALE_BACKJUMP_NS {
             // Audio can reach the restart AUDIO_SLACK_NS before video.
-            // Keep its first AU pending until video passes the old mark
-            // or confirms a new shift. Free a parked producer only when
-            // the video lane has run out of input to decide the splice.
-            if !eng.eos_pushed && (eng.splice.key_pts.is_some()
-                || eng.max_fed_video_pts <= eng.max_fed_audio_pts)
-            {
+            // The last video pictures can extend past the audio tail.
+            // Allow the same half second as the video probe unless this
+            // very timestamp was already disproved by the video lane.
+            let margin = if isolated_key.take() == Some(pts) { 0 } else { SPLICE_CONFIRM_NS };
+            let waiting = eng.splice.key_pts.is_some()
+                || eng.max_fed_video_pts <= eng.max_fed_audio_pts.saturating_add(margin);
+            if !eng.eos_pushed && waiting {
                 if !aq::aq_would_park(qp) || eng.pending_video.is_some()
                     || aq::aq_bytes(aq::queue_ptr(&mut eng.aq_video)) > 0
                 {
@@ -2131,11 +2136,20 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
                         "feed: dropped stale audio to unblock video splice probe pts={pts} dropped={drops}"
                     ));
                 }
+            } else {
+                let drops = &mut eng.splice.isolated_audio_drops;
+                *drops = drops.saturating_add(1);
+                if *drops == 1 || *drops % AUDIO_STALE_LOG_EVERY == 0 {
+                    plx_base::eventlog::log(&format!(
+                        "feed: dropped isolated stale audio pts={pts} dropped={drops}"
+                    ));
+                }
             }
             eng.pending_audio = None;
             fed += 1;
             continue;
         }
+        eng.splice.isolated_audio_drops = 0;
         eng.splice.parked_audio_drops = 0;
         if fp < 0 {
             fp = 0;

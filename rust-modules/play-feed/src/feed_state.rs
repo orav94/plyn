@@ -129,6 +129,7 @@ pub struct Splice {
     /// (old timeline cutoff, bytes already queued at confirmation).
     pub(crate) audio_tail: Option<(i64, usize)>,
     pub(crate) parked_audio_drops: u32,
+    pub(crate) isolated_audio_drops: u32,
 }
 
 /// A Segment seek remains unresolved after Play until the sink and clock both follow its AUs.

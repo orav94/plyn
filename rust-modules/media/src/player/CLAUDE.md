@@ -508,8 +508,10 @@ something.
   Three such ticks without position progress and another silent interval raise DemuxIoFailed.
   Video that jumps back beyond the reorder window needs a key and half a second of stale timestamps
   before both lanes rebase together. The retained video replays from that key through normal Feed.
-  Audio can arrive at the jump first. Its stale head waits for video to pass the old audio mark
-  or confirm the jump. If the audio queue parks the reader and video has no input left, the
+  Audio can arrive at the jump first. Its stale head waits for video to confirm the jump or
+  pass the old audio mark by half a second to allow for unequal track ends. A disproved key
+  lets matching stale audio drop as soon as video passes the mark. Isolated drops are logged
+  on the first and then periodically. If the audio queue parks the reader and video has no input left, the
   feeder logs and drops audio to unblock the reader. Only audio already pending or queued at
   confirmation is screened for an old tail.
   After a clock restart the debt arm judges nothing until the position has moved 2 s past where the
