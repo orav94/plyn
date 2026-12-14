@@ -2341,10 +2341,7 @@ unsafe fn duration_includes_origin(fmt: *const AVFormatContext, video: *const AV
     let mut names = std::ffi::CStr::from_ptr(name).to_bytes().split(|&b| b == b',');
     names.any(|part| match part {
         b"matroska" => true,
-        b"mov" => {
-            const OFF_STREAM_NB_FRAMES: usize = OFF_STREAM_METADATA - 24;
-            *video.cast::<u8>().add(OFF_STREAM_NB_FRAMES).cast::<i64>() == 0
-        }
+        b"mov" => *video.cast::<u8>().add(OFF_STREAM_NB_FRAMES).cast::<i64>() == 0,
         _ => false,
     })
 }
