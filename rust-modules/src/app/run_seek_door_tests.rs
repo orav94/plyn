@@ -132,6 +132,29 @@ mod seek_door {
     }
 
     #[test]
+    fn seek_survives_an_open_longer_than_the_metadata_budget() {
+        opening(1000, |rig, mut t| {
+            seek_during_open(rig);
+            poll_until("the Load did not complete", || {
+                relay_step(rig, &mut t);
+                !rig.app.player.session.readout().raw().load.loading()
+            });
+            // Native Load completed, but the demuxer is still probing.
+            for _ in 0..100 {
+                relay_step(rig, &mut t);
+            }
+            assert_eq!(player::seek_pending(&rig.app.player.session), Some(TARGET));
+            assert_eq!(FEED_TX.seek_to_ns.load(Ordering::Relaxed), TARGET);
+            publish_metadata();
+            poll_until("the queued seek did not reach the demuxer", || {
+                relay_step(rig, &mut t);
+                FEED_SHARED.seek_to_ns.load(Ordering::Relaxed) == TARGET
+            });
+            assert_eq!(player::seek_pending(&rig.app.player.session), None);
+        });
+    }
+
+    #[test]
     fn before_start_waits_for_duration() {
         opening(1000, |rig, mut t| {
             seek_during_open(rig);
