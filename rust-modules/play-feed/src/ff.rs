@@ -5225,10 +5225,8 @@ pub struct HlsCursor {
     /// Cumulative native user-pause duration last seen from the observer; a change invalidates
     /// `live_edge_growth_at` even if an entire Pause->Resume cycle ran while blocked.
     pub live_seen_pause_elapsed: std::time::Duration,
-    /// When the live playlist last stopped bringing segments: `None` while it grows. Until
-    /// [`live_stall_limit`] has passed the same cursor keeps polling the same playlist (no reopen,
-    /// no new session; the pump holds the clock on "Buffering" once the fed media runs out); past
-    /// it the read fails with [`HLS_LIVE_STALLED`] instead of polling forever.
+    /// First empty poll of an unfinished playlist, cleared by growth. A library
+    /// stall is an ordinary source failure. Only live input loss names LiveStalled.
     pub live_unchanged_since: Option<std::time::Instant>,
     /// Where the playlist ended (its media sequence plus its segments) at the last read the start
     /// cushion held: the growth the stall clock measures before the tracker has seen a segment.
@@ -5300,6 +5298,8 @@ impl LiveStartSkipBudget {
 /// to the player ([`DemuxEffect::LiveStalled`]), which reads it out without spending the channel's
 /// conversion.
 const HLS_LIVE_STALLED: &str = "HLS live playlist stopped advancing";
+/// A pictured library transcode can rebuild at the playhead after a source failure.
+const HLS_LIBRARY_STALLED: &str = "HLS library playlist stopped advancing";
 /// The least a live playlist is given to bring something new. PROVISIONAL (PR #993 review): on the
 /// maintainer's webOS 4.5 runs Plex waited 29.8 s and 30.3 s for DVR input on two Pluto channels and
 /// then resumed on the same encoder, 14-15 s after the 15 s this floor used to be had given up. 45 s
@@ -5388,8 +5388,8 @@ fn observe_live_playlist_refresh(
     true
 }
 
-/// Whether a live playlist read that brought `new` segments has now been unchanged for longer than
-/// `limit`. Growth clears the clock; the first empty read starts it.
+/// Whether an unfinished playlist read that brought `new` segments has now been unchanged for longer than
+/// `limit`. Growth clears the clock and the first empty read starts it.
 fn live_playlist_stalled(since: &mut Option<std::time::Instant>, new: usize,
     now: std::time::Instant, limit: std::time::Duration) -> bool {
     if new > 0 {
@@ -5937,6 +5937,76 @@ pub fn hls_cursor_open(
     })
 }
 
+struct PlaylistPoll {
+    media: crate::hls::MediaPlaylist,
+    media_ms: u128,
+    start_index: usize,
+    total_ns: i64,
+    refresh: Option<crate::hls::Refresh>,
+}
+
+/// Validate a whole poll before publishing its duration or advancing the cursor.
+/// MediaTracker validates atomically. A failed attempt drops its text before retry.
+fn hls_poll_media(
+    cursor: &mut HlsCursor,
+    aq: *mut AuQueue,
+    net: &mut HlsNet,
+    reserve: Option<&mut ReserveDeadlineState>,
+) -> Result<PlaylistPoll, HlsExit> {
+    // Resolve the variant's segments against the URL where its playlist landed.
+    let (media_text, media_ms, media_landed) =
+        hls_fetch_text(&cursor.media, &cursor.auth, aq, net, reserve)?;
+    let media = crate::hls::parse_media(&media_landed, &media_text).map_err(|e| {
+        plx_base::eventlog::log(&format!("hls: media rejected: {e}"));
+        HlsExit::Failed("HLS media playlist rejected")
+    })?;
+    let start_index = if cursor.live {
+        let durations_ns: Vec<i64> = media
+            .segments
+            .iter()
+            .map(|segment| i64::try_from(segment.duration.as_nanos()).unwrap_or(i64::MAX))
+            .collect();
+        live_edge_start_index(&durations_ns)
+    } else {
+        media
+            .preferred_start_index()
+            .map_err(|_| HlsExit::Failed("HLS start offset is outside the supported timeline"))?
+    };
+    let total_ns = i64::try_from(
+        media
+            .total_duration()
+            .map_err(|_| HlsExit::Failed("HLS playlist duration overflow"))?
+            .as_nanos(),
+    )
+    .map_err(|_| HlsExit::Failed("HLS playlist duration overflow"))?;
+    let refresh = if live_start_ready(cursor.live, cursor.start_applied, total_ns, media.end_list) {
+        Some(cursor.tracker.apply(&media).map_err(|e| {
+            plx_base::eventlog::log(&format!("hls: refresh rejected: {e}"));
+            HlsExit::Failed("HLS media refresh rejected")
+        })?)
+    } else {
+        None
+    };
+    Ok(PlaylistPoll { media, media_ms, start_index, total_ns, refresh })
+}
+
+fn wait_for_playlist_poll(
+    cursor: &HlsCursor,
+    aq: *mut AuQueue,
+    mut reserve: Option<&mut ReserveDeadlineState>,
+) -> Result<(), HlsExit> {
+    let end = std::time::Instant::now() + playlist_poll(cursor.live, cursor.target_duration_secs);
+    loop {
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        let at = reserve.as_deref_mut().and_then(|r| r.active(false));
+        match hls_wait(aq, left, at, &mut plx_base::checkpoint::NoCheckpoint) {
+            Err(HlsExit::PrimeExpired) if reserve.as_deref_mut()
+                .is_some_and(|r| !r.note_transport_deadline(at, false)) => continue,
+            result => return result,
+        }
+    }
+}
+
 fn hls_cursor_next(
     cursor: &mut HlsCursor,
     aq: *mut AuQueue,
@@ -5950,33 +6020,22 @@ fn hls_cursor_next(
         if cursor.ended {
             return Ok(None);
         }
-        // Refreshed from the variant's own URL; its segments resolve against where it landed.
-        let (media_text, media_ms, media_landed) =
-            hls_fetch_text(&cursor.media, &cursor.auth, aq, net, reserve.as_deref_mut())?;
-        let media = crate::hls::parse_media(&media_landed, &media_text).map_err(|e| {
-            plx_base::eventlog::log(&format!("hls: media rejected: {e}"));
-            HlsExit::Failed("HLS media playlist rejected")
-        })?;
-        cursor.target_duration_secs = media.target_duration_secs;
-        let start_index = if cursor.live {
-            let durations_ns: Vec<i64> = media
-                .segments
-                .iter()
-                .map(|segment| i64::try_from(segment.duration.as_nanos()).unwrap_or(i64::MAX))
-                .collect();
-            live_edge_start_index(&durations_ns)
-        } else {
-            media
-                .preferred_start_index()
-                .map_err(|_| HlsExit::Failed("HLS start offset is outside the supported timeline"))?
+        let mut retries = 0;
+        let PlaylistPoll { media, media_ms, start_index, total_ns, refresh } = loop {
+            match hls_poll_media(cursor, aq, net, reserve.as_deref_mut()) {
+                Ok(poll) => break poll,
+                // Only a refresh has a retry budget. Initial opens belong to the open ladder.
+                Err(error) if cursor.start_applied && retries < 2 && !hls_prefetch_is_fatal(&error)
+                    && !matches!(error, HlsExit::PrimeExpired | HlsExit::StallAbort(_)
+                        | HlsExit::Failed("HLS transport stalled")) => {
+                    retries += 1;
+                    plx_base::eventlog::log(&format!("hls: retrying playlist refresh {retries}/2"));
+                    wait_for_playlist_poll(cursor, aq, reserve.as_deref_mut())?;
+                }
+                Err(error) => return Err(error),
+            }
         };
-        let total_ns = i64::try_from(
-            media
-                .total_duration()
-                .map_err(|_| HlsExit::Failed("HLS playlist duration overflow"))?
-                .as_nanos(),
-        )
-        .map_err(|_| HlsExit::Failed("HLS playlist duration overflow"))?;
+        cursor.target_duration_secs = media.target_duration_secs;
         // A live recording has no duration: its playlist total only grows, and the HUD would climb.
         if cursor.publishes_duration && !cursor.live {
             net.observer.publish(DemuxCallbackEffect::DurationNs(total_ns));
@@ -5984,29 +6043,7 @@ fn hls_cursor_next(
         // Not one segment of a growing live recording leaves before the cushion exists (an ended
         // one has all it will ever list); the tracker is left
         // untouched, so the read that has it delivers from the edge index, not the first segment.
-        let holding = !live_start_ready(cursor.live, cursor.start_applied, total_ns, media.end_list);
-        if holding {
-            plx_base::eventlog::log(&format!("hls: live start holds for its cushion total_ms={}", total_ns / 1_000_000));
-            // The tracker has seen nothing yet, so growth is read off the playlist's own end. A
-            // tuner's own playlist (the one that arms carry state) is judged on the stall limit, a
-            // conversion's on the one its encoder's start needs ([`live_hold_stall_limit`]).
-            let next = media.media_sequence.saturating_add(media.segments.len() as u64);
-            let grown = next.saturating_sub(cursor.live_held_next);
-            cursor.live_held_next = next;
-            let limit = live_hold_stall_limit(net.carry.is_some(), cursor.target_duration_secs);
-            if live_playlist_stalled(&mut cursor.live_unchanged_since, usize::try_from(grown).unwrap_or(usize::MAX),
-                std::time::Instant::now(), limit) {
-                plx_base::eventlog::log(&format!(
-                    "hls: live playlist unchanged below its start cushion for {}s with no end marker; giving up the read",
-                    limit.as_secs()));
-                return Err(HlsExit::Failed(HLS_LIVE_STALLED));
-            }
-        }
-        if !holding {
-            let mut refresh = cursor.tracker.apply(&media).map_err(|e| {
-                plx_base::eventlog::log(&format!("hls: refresh rejected: {e}"));
-                HlsExit::Failed("HLS media refresh rejected")
-            })?;
+        if let Some(mut refresh) = refresh {
             let mut skipped = 0usize;
             if !cursor.start_applied {
                 let first_sequence = media
@@ -6070,7 +6107,7 @@ fn hls_cursor_next(
             };
             cursor.pending.extend(refresh.new_segments);
             cursor.ended = refresh.end_list;
-            if cursor.live && !cursor.ended {
+            if !cursor.ended {
                 let now = std::time::Instant::now();
                 let paused_or_elapsed_changed = {
                     let is_paused = net.observer.paused() == Some(true);
@@ -6083,41 +6120,45 @@ fn hls_cursor_next(
                     cursor.live_seen_pause_elapsed = clock_elapsed;
                     is_paused || changed
                 };
-                let _ = observe_live_playlist_refresh(
-                    cursor,
-                    &new_durations_us,
-                    now,
-                    paused_or_elapsed_changed,
-                );
-                if live_playlist_stalled(&mut cursor.live_unchanged_since,
-                    new, now, live_stall_limit(cursor.target_duration_secs)) {
+                let (limit, kind, failure) = if cursor.live {
+                    let _ = observe_live_playlist_refresh(
+                        cursor, &new_durations_us, now, paused_or_elapsed_changed,
+                    );
+                    (live_stall_limit(cursor.target_duration_secs), "live", HLS_LIVE_STALLED)
+                } else {
+                    // A paused encoder may stop producing. Start a fresh observation
+                    // after Resume, including a pause cycle hidden inside a blocked GET.
+                    if paused_or_elapsed_changed { cursor.live_unchanged_since = None; }
+                    let secs = cursor.target_duration_secs.saturating_mul(10).max(30);
+                    (std::time::Duration::from_secs(secs), "library", HLS_LIBRARY_STALLED)
+                };
+                if (cursor.live || !paused_or_elapsed_changed)
+                    && live_playlist_stalled(&mut cursor.live_unchanged_since, new, now, limit) {
                     plx_base::eventlog::log(&format!(
-                        "hls: live playlist unchanged for {}s with no end marker; giving up the read",
-                        live_stall_limit(cursor.target_duration_secs).as_secs()));
-                    return Err(HlsExit::Failed(HLS_LIVE_STALLED));
+                        "hls: {kind} playlist unchanged for {}s with no end marker; giving up the read",
+                        limit.as_secs()));
+                    return Err(HlsExit::Failed(failure));
                 }
+            }
+        } else {
+            plx_base::eventlog::log(&format!("hls: live start holds for its cushion total_ms={}", total_ns / 1_000_000));
+            // The tracker has seen nothing yet, so growth is read off the playlist's own end. A
+            // tuner's own playlist (the one that arms carry state) is judged on the stall limit, a
+            // conversion's on the one its encoder's start needs ([`live_hold_stall_limit`]).
+            let next = media.media_sequence.saturating_add(media.segments.len() as u64);
+            let grown = next.saturating_sub(cursor.live_held_next);
+            cursor.live_held_next = next;
+            let limit = live_hold_stall_limit(net.carry.is_some(), cursor.target_duration_secs);
+            if live_playlist_stalled(&mut cursor.live_unchanged_since, usize::try_from(grown).unwrap_or(usize::MAX),
+                std::time::Instant::now(), limit) {
+                plx_base::eventlog::log(&format!(
+                    "hls: live playlist unchanged below its start cushion for {}s with no end marker; giving up the read",
+                    limit.as_secs()));
+                return Err(HlsExit::Failed(HLS_LIVE_STALLED));
             }
         }
         if cursor.pending.is_empty() && !cursor.ended {
-            let poll = playlist_poll(cursor.live, cursor.target_duration_secs);
-            let reserve_snapshot = reserve
-                .as_deref_mut()
-                .and_then(|reserve| reserve.active(false));
-            match hls_wait(
-                aq,
-                poll,
-                reserve_snapshot,
-                &mut plx_base::checkpoint::NoCheckpoint,
-            ) {
-                Err(HlsExit::PrimeExpired) => {
-                    if reserve.as_deref_mut().map_or(true, |reserve| {
-                        reserve.note_transport_deadline(reserve_snapshot, false)
-                    }) {
-                        return Err(HlsExit::PrimeExpired);
-                    }
-                }
-                result => result?,
-            }
+            wait_for_playlist_poll(cursor, aq, reserve.as_deref_mut())?;
         }
     }
 }
@@ -6448,9 +6489,8 @@ where
     }
 }
 
-/// Thin production wrapper over [`hls_prefetch_same_encoder_with`]: dequeues the next segment and
-/// closes over the real [`hls_demux_segment`]. All of the actual prefetch decision-making lives
-/// in the function above, which is what the regression test drives.
+/// Dequeue the next segment with the ordinary cursor retry budget, then let
+/// [`hls_prefetch_same_encoder_with`] settle the segment acquisition itself.
 unsafe fn hls_prefetch_same_encoder(
     cursor: &mut HlsCursor,
     aq: *mut AuQueue,
@@ -6468,12 +6508,9 @@ unsafe fn hls_prefetch_same_encoder(
     )>,
     HlsExit,
 > {
-    let n1 = match hls_cursor_next(cursor, aq, net, None) {
-        Ok(Some(segment)) => segment,
-        Ok(None) => return Ok(None),
-        Err(error) if hls_prefetch_is_fatal(&error) => return Err(error),
-        Err(_) => return Ok(None),
-    };
+    // The cursor already spent its refresh retries. Swallowing a failure
+    // here would grant the same playlist another budget on demand.
+    let Some(n1) = hls_cursor_next(cursor, aq, net, None)? else { return Ok(None); };
     let auth = cursor.auth.clone();
     hls_prefetch_same_encoder_with(cursor, n1, timeline, n_clock, at_floor, net.observer.clone(), |segment, clock, acquisition| {
         // SAFETY: this closure is only ever invoked (synchronously, within this call) by
