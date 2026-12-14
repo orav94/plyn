@@ -43,6 +43,9 @@ pub struct FeedPace {
     last: Option<(i64, u32)>,
     /// Fixed startup anchor until the first callback. Never follows the fed tail.
     first_video: Option<i64>,
+    /// Pending heads stopped by the feed-ahead budget on the last feed tick.
+    pub(crate) video_blocked: Option<i64>,
+    pub(crate) audio_blocked: Option<i64>,
 }
 
 impl FeedPace {

@@ -1120,15 +1120,19 @@ pub struct ProgressiveStall {
 }
 
 impl ProgressiveStall {
-    /// The clock is, or is about to be, stopped by something other than starvation.
-    pub fn clock_stopped_on_purpose(&self) -> bool {
+    /// A parked reader and even a finished producer can leave a pending
+    /// head beyond the throttle. Only intentional clock stops excuse that.
+    fn clock_unavailable(&self) -> bool {
         self.user_paused
             || self.priming
             || self.seek_in_flight
             || !self.first_picture_seen
-            || self.producer_done
-            || self.queue_parked
             || self.landing_held
+    }
+
+    /// The ordinary starvation hold would release immediately at the cap or EOF.
+    pub fn clock_stopped_on_purpose(&self) -> bool {
+        self.clock_unavailable() || self.producer_done || self.queue_parked
     }
 }
 
@@ -1369,7 +1373,15 @@ fn maybe_begin_progressive_rebuffer(mt: &MainThread, eng: &mut Engine, hooks: &N
     let position_ns = FEED_SHARED.pres_fed.load(Relaxed);
     let callback_ms = FEED_SHARED.dg_vpres_at.load(Relaxed);
     let reserve_ms = progressive_reserve_ns(position_ns, video, Some(audio)).map(|ns| ns / 1_000_000);
-    if progressive_stall_facts(eng, vq, aq).clock_stopped_on_purpose() {
+    let facts = progressive_stall_facts(eng, vq, aq);
+    let blocked = eng.feed_pace.video_blocked.or(eng.feed_pace.audio_blocked);
+    if !facts.clock_unavailable() && blocked.is_some() {
+        // The pending AU is itself held data, even if popping it emptied the
+        // FIFO. A starvation hold here would hide the stall from the watch.
+        eng.progressive_hold.reset();
+        return;
+    }
+    if facts.clock_stopped_on_purpose() {
         restart_native_clock_watch();
         eng.progressive_hold.reset();
         return;

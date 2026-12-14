@@ -1576,6 +1576,8 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
 /// the regression test — which calls this wrapper — stayed green. Private, that revert does not
 /// compile.
 pub fn feed_both_lanes(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: &FeedHooks) {
+    eng.feed_pace.video_blocked = None;
+    eng.feed_pace.audio_blocked = None;
     feed_stream(mt, eng, transport, hooks);
     feed_audio_lane(mt, eng, hooks);
     try_prime(mt, eng, transport, hooks);
@@ -1803,6 +1805,7 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
                 MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS
             };
             if pres != PRES_NONE && fp - pres > budget {
+                eng.feed_pace.video_blocked = Some(fp);
                 shared.dg_feed_state.store(4, Ordering::Relaxed); // waiting for a frame
                 break;
             }
@@ -2055,6 +2058,9 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
             eng.max_fed_video_pts,
             eng.seek_base_pts,
         ) {
+            if !eng.prime_play {
+                eng.feed_pace.audio_blocked = Some(fp);
+            }
             break;
         }
         let starved = lane_starved(
