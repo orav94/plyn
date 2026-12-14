@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Independently replay the finite-episode conservation arithmetic in `abr: window`.
+"""Independently replay the retained-window conservation arithmetic in `abr: window`.
 
-For every repeatable completed acquisition admitted to the live episode, the controller records
+For every repeatable completed acquisition in the retained suffix, the controller records
 acquisition time ``A_i`` and playable media duration ``D_i``. This grader recomputes the quantities
 that decide the current HLS point::
 
@@ -197,6 +197,7 @@ def grade(rows):
     seen_resets = 0
     pending_commits = 0
     last_reserve_ms = 0
+    previous_completion_ms = None
     state_known = True
     for row in rows:
         if row[0] == "error":
@@ -209,6 +210,7 @@ def grade(rows):
             continue
         if row[0] == "seed":
             episode = []
+            previous_completion_ms = None
             seen_resets = 0
             pending_commits = 0
             last_reserve_ms = 0
@@ -219,6 +221,7 @@ def grade(rows):
             # `Controller::commit` retires the old operating point, then atomically seeds the new
             # episode with this completed candidate. A reject never reaches this event.
             episode = [row[1]]
+            previous_completion_ms = None
             pending_commits += 1
             candidates += 1
             state_known = True
@@ -261,6 +264,19 @@ def grade(rows):
             disagree += 1
             state_known = False
         elif completed and state_known:
+            # Keep enough predecessors to span both reserve readings. Censored
+            # samples update survival above but never change either trim endpoint.
+            # A commit seed is the only predecessor on its next observation.
+            current_ms = sample["buf_ms"]
+            episode = episode[-63:]
+            if previous_completion_ms is not None and current_ms is not None:
+                remaining_us = max(previous_completion_ms, current_ms) * 1_000
+                for i in range(len(episode) - 1, -1, -1):
+                    remaining_us -= episode[i]["dur_us"]
+                    if remaining_us <= 0:
+                        episode = episode[i:]
+                        break
+            previous_completion_ms = current_ms
             lo, hi = acquisition_interval(sample)
             episode.append({
                 "acq_lo_us": lo,

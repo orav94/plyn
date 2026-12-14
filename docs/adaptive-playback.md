@@ -775,8 +775,8 @@ abr: mode chose=... why=... scale=... win[...] lose[...]
 abr: Original probe ... complete=... left=... verdict=...
 ```
 
-`tools/abr-window-grade.py` independently reconstructs each attributable part of the finite episode
-from these lines. A commit is accepted only when the matching `abr: committed` marker and following
+`tools/abr-window-grade.py` independently reconstructs the retained suffix from paired sample
+durations and reserve readings, then checks the reported count and conservation terms. A commit is accepted only when the matching `abr: committed` marker and following
 transaction agree; rejected candidates never seed the episode. A delivery-collapse reset has no
 separate marker, so the reset counter makes the grader flag that discontinuity and leave subsequent
 rows ungraded until a marked seed or commit restores attribution; it never invents the missing
