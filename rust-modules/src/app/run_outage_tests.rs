@@ -326,6 +326,13 @@ mod outage {
             assert_ne!(player::state(&rig.app.player.session), player::PlaybackState::Error);
             relay_step(rig, &mut t);
         }
+        // The replacement also reaches the cursor bound, this time before
+        // delivering media. Let the asynchronous engine release finish.
+        feed.demux_failed.store(true, Ordering::Release);
+        poll_until("no outage read-out", || {
+            relay_step(rig, &mut t);
+            player::state(&rig.app.player.session) == player::PlaybackState::Error
+        });
         for _ in 0..10 { relay_step(rig, &mut t); }
         assert_eq!(player::state(&rig.app.player.session), player::PlaybackState::Error);
         let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
