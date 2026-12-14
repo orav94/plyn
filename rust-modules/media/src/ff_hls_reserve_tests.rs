@@ -1096,3 +1096,25 @@ fn unsized_hls_segment_cut_inside_a_ts_packet_is_transport_failure() {
         }
     }
 }
+
+#[test]
+fn a_resumed_trial_can_spend_reserve_inside_the_same_playlist_get() {
+    let _guard = plx_base::testlock::serial();
+    let old_pos = FEED_SHARED.playpos_ns.swap(0, Ordering::AcqRel);
+    let old_pause = FEED_TX.paused.swap(true, Ordering::AcqRel);
+    let (result, count) = scripted_hls_response(Vec::new(), || {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        FEED_TX.paused.store(false, Ordering::Release);
+        FEED_SHARED.playpos_ns.store(30_000_000, Ordering::Release);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }, |origin, aq, net| {
+        let mut reserve = ReserveDeadlineState::from_playhead_at(
+            0, std::time::Duration::from_millis(30), false, demux_observer());
+        hls_cursor_open(&origin, "/start.m3u8?X-Plex-Token=fixture", aq, net, false, Some(&mut reserve))
+            .map(|_| ())
+    });
+    FEED_SHARED.playpos_ns.store(old_pos, Ordering::Release);
+    FEED_TX.paused.store(old_pause, Ordering::Release);
+    assert!(matches!(result, Err(HlsExit::PrimeExpired)), "{result:?}");
+    assert_eq!(count, 1);
+}
