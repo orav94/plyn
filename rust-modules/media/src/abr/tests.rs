@@ -8022,10 +8022,12 @@ fn reserve_history_counts_media_time_and_never_revives_evicted_costs() {
     for duration in [500, 1_000, 1_500] {
         controller.observe_next(sample_of(duration, 10_000, 500, 3_000));
     }
+    // The next completion sees those three predecessors covering 3 s.
+    controller.observe_next(sample(10_000, 500, 3_000));
     let window = controller.telemetry().window.admission.unwrap();
-    assert_eq!((window.samples, window.supply_us), (3, 3_000_000));
-    controller.observe_next(sample(10_000, 500, 5_000));
-    assert_eq!(controller.window_len(), 4);
+    assert_eq!((window.samples, window.supply_us), (4, 5_000_000));
+    controller.observe_next(sample(10_000, 500, 7_000));
+    assert_eq!(controller.window_len(), 5);
     assert_eq!(controller.prime_runway_ms(), Some(1_000));
 }
 

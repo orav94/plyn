@@ -35,15 +35,15 @@ same physically uncapped object, but bounds it to one finite Range response. At 
 request runs before playback; at runtime it is serialized between HLS acquisitions, never beside
 one.
 
-## 2. Exact finite-episode physics
+## 2. Conservation over the retained stretch
 
-For every repeatable completed acquisition `i` admitted to the current HLS operating-point episode:
+For every repeatable completed acquisition `i` in the retained stretch at the current HLS operating point:
 
 - `A_i` is end-to-end acquisition time, including open, server production, probe and body read;
 - `D_i` is playable media duration credited only after that acquisition completes;
 - `B` is the currently playable A/V reserve.
 
-The active operating point is sustainable on the observed finite episode exactly when
+The active operating point is sustainable on that stretch exactly when
 
 ```text
 Σ A_i <= Σ D_i
@@ -59,8 +59,8 @@ R_o = max_i( Σ_(j<i) (A_j - D_j) + A_i )
 the current-rung stay/down certificate: it follows the measured order and makes no claim that an
 unseen response will repeat it.
 
-For discretionary exploration, the rollback obligation must survive any ordering of the completed
-episode. Its exact worst-permutation starting reserve is
+For discretionary exploration, the rollback obligation must survive any ordering of that
+stretch. Its exact worst-permutation starting reserve is
 
 ```text
 R_s = Σ max(A_i - D_i, 0) + max_i min(A_i, D_i)
@@ -69,15 +69,17 @@ R_s = Σ max(A_i - D_i, 0) + max_i min(A_i, D_i)
 The last term is load-bearing. Even when `A_i == D_i`, playback needs `A_i` of starting reserve
 because the next `D_i` is unavailable until the acquisition finishes. `R_s` is a retrospective
 stress boundary, not a forecast for an unseen response. On an alternating sequence of slow and fast
-segments it can grow with the number of historical slow segments even while `R_o` says the actual
+segments it can grow with the number of slow segments still retained even while `R_o` says the actual
 ordered stream is survivable. Keeping the two named prevents that adversarial exploration price
 from becoming the current-rung emergency trigger.
 
-All three formulas use the same recent stretch. Append each repeatable completion, then
-keep the shortest suffix whose media durations cover the currently playable reserve. Keep
-at least the latest pair when available so a single late fetch can spend the preceding
-surplus. The ring holds at most 64 observations. With unknown reserve, retain what fits
-until the next measurement. Refill extends the stretch with new observations only. A
+All three formulas use the same recent stretch. Before appending a repeatable completion,
+keep the shortest suffix of its predecessors whose media durations cover the larger of
+the previous and current playable reserves. A late fetch cannot shorten its own history,
+and a refill can draw on the recovered reserve. Keep at least one predecessor if available.
+If either reserve is unknown, keep all retained predecessors that fit. The 64-entry ring
+leaves room for at most 63 predecessors and the new completion. Evicted observations
+cannot return when the reserve grows. A
 committed switch or declared capacity collapse clears the history. The first object of a
 fresh HLS cursor still updates delivery, production and reserve but its one-time setup
 cost is excluded from repeatable acquisitions. An ordinary completion with `A > D` cannot
@@ -416,7 +418,7 @@ piecewise-stationary fact it measured. A new playback/controller also discards t
 Recovery is separate from this quality search. While the observed chronology remains
 survivable, an unsustainable stretch proposes the highest modeled sustainable lower rung.
 A candidate-specific recovery failure excludes that rung from this search until a switch
-commits. The floor remains the terminal fallback. An abandoned first fetch after an upshift
+commits. A seek alone does not clear that failure. The floor remains the terminal fallback. An abandoned first fetch after an upshift
 tries the displaced actuator first. If that rollback fails, subsequent abandoned fetches
 go to the floor. Once the active response cannot replay its observed chronology, the smallest feasible HLS response minimizes worst-case
 time-to-picture; walking down through adjacent quality rungs only multiplies transaction latency.

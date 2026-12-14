@@ -531,6 +531,7 @@ pub struct AcquisitionWindow {
     len: usize,
     next: usize,
     summary: AdmissionSummary,
+    previous_reserve_ms: Option<i64>,
     /// How many times [`Self::reset`] has run, for the whole playback.
     ///
     /// A reset is otherwise visible only as a drop in `have`. Commit resets have a matching marker
@@ -548,36 +549,43 @@ impl Default for AcquisitionWindow {
             len: 0,
             next: 0,
             summary: AdmissionSummary::default(),
+            previous_reserve_ms: None,
             resets: 0,
         }
     }
 }
 
 impl AcquisitionWindow {
-    /// Retain the shortest recent suffix covering the playable reserve, up to
-    /// the ring capacity. Always include the latest completion and its predecessor
-    /// when available so one late segment can spend the preceding surplus.
+    /// Judge each completion against the shortest preceding suffix covering
+    /// the larger reserve at the two consecutive completions. A late fetch
+    /// cannot shrink its own history, and the next refill cannot be judged
+    /// against the drained level alone. Keep at least one predecessor
+    /// when available, and leave one slot for the incoming completion.
     pub(super) fn observe_live(&mut self, sample: super::SegmentSample) {
+        let current = sample.buffer.buffered_ms();
+        let reserve = self
+            .previous_reserve_ms
+            .zip(current)
+            .map_or(i64::MAX, |(before, after)| before.max(after));
+        self.previous_reserve_ms = current;
+        // Overflow remains a refusal until a real reset. Refill can extend
+        // the previous suffix by one only, never revive evicted costs.
+        if !self.summary.overflowed {
+            let mut suffix = AdmissionSummary::default();
+            for item in self.recent(self.summary.n.min(WINDOW_CAPACITY - 1)) {
+                suffix = AdmissionSummary::from_sample(item).combine(suffix);
+                if suffix.sum_duration_us / 1_000 >= reserve {
+                    break;
+                }
+            }
+            self.summary = suffix;
+        }
         self.observe(
             sample.bytes(),
             sample.total_fetch_us(),
             sample.active_fetch_us(),
             i64::from(sample.media_duration_ms()),
         );
-        // Overflow remains a refusal until a real reset. A growing reserve can
-        // extend the previous suffix by this observation only, never revive old costs.
-        if self.summary.overflowed {
-            return;
-        }
-        let reserve = sample.buffer.buffered_ms().unwrap_or(i64::MAX);
-        let mut suffix = AdmissionSummary::default();
-        for item in self.recent(self.summary.n) {
-            suffix = AdmissionSummary::from_sample(item).combine(suffix);
-            if suffix.n >= 2 && suffix.sum_duration_us / 1_000 >= reserve {
-                break;
-            }
-        }
-        self.summary = suffix;
     }
 
     /// Append without trimming. Standalone replay has no reserve observations.
