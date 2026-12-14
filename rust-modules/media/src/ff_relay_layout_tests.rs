@@ -548,6 +548,7 @@ struct Au {
     video: bool,
     key: bool,
     pts_ms: i64,
+    pts_ns: i64,
 }
 
 /// `ff::demux` running over two lanes, torn down however the test leaves.
@@ -640,7 +641,7 @@ impl Lanes {
                 if video {
                     self.last_video_ms = Some(pts / NS_PER_MS);
                 }
-                return Some(Au { video, key: key != 0, pts_ms: pts / NS_PER_MS });
+                return Some(Au { video, key: key != 0, pts_ns: pts, pts_ms: pts / NS_PER_MS });
             }
         }
         None
@@ -1370,8 +1371,9 @@ fn seek_prime_first_vorbis_packet_is_not_the_first_pcm_au() {
     let aus = lanes.drain_to_end();
     let events = lanes.events.lock().unwrap().clone();
     assert!(events.contains("vorbis -> PCM decoding on"), "{}", events.lines().filter(|l| l.contains("ff:")).collect::<Vec<_>>().join("\n"));
-    let first = aus.iter().find(|a| !a.video).unwrap().pts_ms;
-    assert!(first >= 10_900);
-    assert_eq!(FEED_SHARED.first_audio_pts.load(Ordering::Acquire) / NS_PER_MS, first,
-        "the first AU must open the late audio lead-in");
+    let first = aus.iter().find(|a| !a.video).unwrap().pts_ns;
+    assert!(first >= 10_900 * NS_PER_MS);
+    let mark = FEED_SHARED.first_audio_pts.load(Ordering::Acquire);
+    assert_eq!(mark, first, "the first AU must open the late audio lead-in");
+    assert!(plx_play_feed::native_executor::audio_lead_in(first, mark == first, None));
 }

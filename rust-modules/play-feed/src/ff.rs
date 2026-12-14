@@ -8086,6 +8086,7 @@ pub fn demux(
                 // Restarted (and the lane's grant withdrawn) by every seek and at loop exit.
                 let mut headroom = PreAudioHeadroom::default();
                 session.media().publish(DemuxEffect::FirstAudioPts(i64::MIN));
+                let mut first_audio_pending = true;
                 let mut video_epoch = 0;
                 let mut superseding_seek = None;
                 // INNER read loop
@@ -8153,6 +8154,7 @@ pub fn demux(
                             break;
                         }
                         video_epoch = epoch;
+                        first_audio_pending = true;
                         headroom.restart(aq_p);
                         annexb_wait_key = (nal_input == NalInput::StartCodes).then_some(0u32);
                         if let Some(dec) = pcm_dec.as_mut() {
@@ -8191,6 +8193,10 @@ pub fn demux(
                             session.media().publish(DemuxEffect::IoFailed);
                         }
                         if let Some((au_pts, au)) = pcm_batch.as_mut().and_then(|b| b.take()) {
+                            // Even the first batch can be shorter than the batching target.
+                            if first_audio_pending {
+                                session.media().publish(DemuxEffect::FirstAudioPts(au_pts));
+                            }
                             crate::aq::aq_push_gated(
                                 aqa_p, au.as_ptr(), au.len() as c_int, au_pts, 1, 2, audio_push_gate(aq_p, headroom.video_reach_ns()),
                                 || state.drain_wire(),
@@ -8381,21 +8387,23 @@ pub fn demux(
                             continue;
                         };
                         let pts = pts_ns(pkt, ast);
-                        if headroom.first_audio_ns.is_none() {
-                            // Before the push, so the feed thread that pops this AU sees it: the
-                            // audio lane feeds a late-starting track's first AU on this mark.
-                            session.media().publish(DemuxEffect::FirstAudioPts(pts));
-                        }
                         // The audio lane runs past its soft cap while the video lane is starved
                         // ([`AUDIO_AHEAD_HEADROOM`]); the gate is what makes that decision, here.
                         let gate = audio_push_gate(aq_p, headroom.video_reach_ns());
+                        // A decoder can buffer its first packet or emit several AUs.
+                        // Publish the first output stamp before the consumer can pop it.
+                        let mut push_audio = |au_pts, data, len| {
+                            if first_audio_pending {
+                                session.media().publish(DemuxEffect::FirstAudioPts(au_pts));
+                                first_audio_pending = false;
+                            }
+                            crate::aq::aq_push_gated(aqa_p, data, len, au_pts, 1, 2, gate,
+                                || state.drain_wire())
+                        };
                         let pushed = if let Some(dec) = speed_dec.as_mut() {
                             let mut rv = 0;
                             for (au_pts, pcm) in dec.decode(pkt, pts) {
-                                rv = crate::aq::aq_push_gated(
-                                    aqa_p, pcm.as_ptr(), pcm.len() as c_int, au_pts, 1, 2, gate,
-                                    || state.drain_wire(),
-                                );
+                                rv = push_audio(au_pts, pcm.as_ptr(), pcm.len() as c_int);
                                 if rv != 0 {
                                     break;
                                 }
@@ -8406,16 +8414,7 @@ pub fn demux(
                             // frames of Matroska/MP4, not stacked on a transport stream's own (#1084)
                             let raw = std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize);
                             let framed = adts_framed(raw, aac_adts).unwrap_or(std::borrow::Cow::Borrowed(raw));
-                            crate::aq::aq_push_gated(
-                                aqa_p,
-                                framed.as_ptr(),
-                                framed.len() as c_int,
-                                pts,
-                                1,
-                                2,
-                                gate,
-                                || state.drain_wire(),
-                            )
+                            push_audio(pts, framed.as_ptr(), framed.len() as c_int)
                         } else if let Some(dec) = pcm_dec.as_mut() {
                             let (pcm_pts, pcm) = match dec.decode(pkt, pts) {
                                 Ok(decoded) => decoded,
@@ -8432,10 +8431,7 @@ pub fn demux(
                             };
                             match pcm_batch.as_mut().and_then(|b| b.push(pcm_pts, pcm)) {
                                 None => 0,
-                                Some((au_pts, au)) => crate::aq::aq_push_gated(
-                                    aqa_p, au.as_ptr(), au.len() as c_int, au_pts, 1, 2, gate,
-                                    || state.drain_wire(),
-                                ),
+                                Some((au_pts, au)) => push_audio(au_pts, au.as_ptr(), au.len() as c_int),
                             }
                         } else if dts_audio {
                             let raw = std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize);
@@ -8446,21 +8442,9 @@ pub fn demux(
                                 av_packet_unref(pkt);
                                 break;
                             };
-                            crate::aq::aq_push_gated(
-                                aqa_p, core.as_ptr(), core.len() as c_int, pts, 1, 2, gate,
-                                || state.drain_wire(),
-                            )
+                            push_audio(pts, core.as_ptr(), core.len() as c_int)
                         } else {
-                            crate::aq::aq_push_gated(
-                                aqa_p,
-                                (*pkt).data,
-                                (*pkt).size,
-                                pts,
-                                1,
-                                2,
-                                gate,
-                                || state.drain_wire(),
-                            )
+                            push_audio(pts, (*pkt).data, (*pkt).size)
                             // AUDIO lane
                         };
                         av_packet_unref(pkt);

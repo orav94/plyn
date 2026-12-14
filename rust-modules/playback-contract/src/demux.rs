@@ -188,6 +188,8 @@ pub enum DemuxEffect {
     ContainerHdr(Option<crate::video::ContainerHdr>),
     /// An in-place av_seek_frame failed. Only that reopen may consume it.
     SeekFailed { epoch: u32 },
+    /// Raw PTS of the first output AU since open or seek, after decoding
+    /// and batching. Published before enqueue. i64::MIN clears the mark.
     FirstAudioPts(i64),
     FileSize(i64),
     TransportRc(i32),
