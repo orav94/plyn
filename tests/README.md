@@ -1401,12 +1401,14 @@ session down under assertions that were only ever about playing — so the first
 fixture, `pipe_h264_ac3_short.mkv`, and the third has its own, `pipe_h264_ac3_audio_tail.mkv`
 (below). A clip that runs out may be named only by a case declaring `reaches_eos`, and
 `tests/test_harness.py` pins that for every clip such a case names, not for one in particular. The
-`finished` assertion wants two lines **in order**: `EOS reached: … → ended` (the pump logs it once
-the EOS has been pushed at true EOF AND either the pipeline has reported its own end-of-stream after
-a picture — `smp: the pipeline reached end-of-stream`, since #865 — or the playhead is within 1 s of
-the container's duration; so the line alone no longer proves the transfer ran to its end, and its
-`playpos=N/M` is what shows how far the playhead was) and then `stop_bufferfeed: torn down`. The
-order is the assertion — every stop tears the engine down, the harness's own close included.
+`finished` assertion requires `EOS reached: … → ended` followed by `stop_bufferfeed: torn down`.
+Every stop tears the engine down, including the harness's own close. After EOS is pushed at true
+EOF, the pump can log a finish when the playhead is within one second of the container duration
+or when the pipeline reports its own end after a picture (`smp: the pipeline reached end-of-stream`,
+since #865). For a pipeline end with known duration, the player checks the later of the last
+audio and video timestamps on the film clock. A shortfall greater than one minute or five percent
+of the duration, whichever is longer, reports a playback interruption without an `EOS reached` line.
+The `playpos=N/M` field shows where the playhead stopped.
 
 **And the second half — starting the same content *again* — is `pipe_replay_after_eos`**, which
 plays the same clip, lets it end, and restarts it. That needed an app change and got the smallest
@@ -1449,8 +1451,8 @@ type=28 num=1 str=true`, logged `smp: the pipeline reached end-of-stream`). The 
 `finished` pair as `pipe_finish_eos` and stays separate for the same reason `pipe_replay_after_eos`
 does: the failures differ — a stream that ends on the playhead and one that only the pipeline's word
 ends — and one case would report either as the other. Its `EOS reached` line reads `playpos=19s/23s`,
-four seconds short of the duration by construction, which is why `a_finished` does not compare the
-two. It was built from a device run (webOS 4.10.2) of a hand-made clip of this shape under
+four seconds short of the duration by construction. The audio reaches the end and even the
+picture gap is inside the allowance, so `a_finished` accepts that pair. It was built from a device run (webOS 4.10.2) of a hand-made clip of this shape under
 `pipe_finish_eos`'s fixture name: `main` ended it in 33 s, the build before #865 logged `EOS pushed
 at true EOF` and `type=28` and then nothing, with no `EOS reached` line and a 36 s max stall.
 

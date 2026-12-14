@@ -169,7 +169,12 @@ and seeks by time via `av_seek_frame` (libavformat's own Cues index).
   release off the frame. The log reads `native lifecycle: off-frame Unload epoch=N released
   X ms after the stop`.
 - `pump.rs` — the **main-thread pump** (was `bufferfeed_pump`): each frame it drives bind → Play →
-  feed and services seeks.
+  feed and services seeks. After a pushed EOS, the readout accepts the final second or the
+  pipeline's drain. A drain short of a known duration by more than a minute or five percent
+  (whichever is longer) instead enters source recovery as a playback interruption. It cannot
+  finish the episode or advance Up Next. Both the readout and the progressive demuxer
+  compare the later of the final video and audio timestamps in content time. A complete
+  audio tail can finish the film even when the picture clock stops much earlier.
 - `timeline.rs` owns the adapter's periodic PMS
   reporter: it consumes fresh normalized samples, never backend globals. Its stopped handle
   joins off-frame before the final stopped report. The **demux thread body is `plx_play_feed::ff::demux`**

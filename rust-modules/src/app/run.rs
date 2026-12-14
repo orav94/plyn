@@ -2598,16 +2598,22 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         }
         // Up Next countdown elapsed → start the queued episode on its own. Beside the EOS
         // handoff so the whole auto-advance chain reads in one place.
-        if playback_may_run(app)
-            && matches!(fr.ctrl, plx_appkit::player_hud::ControlSlot::UpNext(_))
-            && super::bridge::player(&app.pages).is_some_and(|p| p.up_next.expired(fr.now))
-        {
-            if !play_up_next(&mut app.player.session,
-                &mut app.adapters.player,
-                HUD_LINGER_MS,
-                &mut app.pages,
-                &mut app.runtime.bridge(&mut app.bridge),
-            ) {
+        if let plx_appkit::player_hud::ControlSlot::UpNext(marker) = fr.ctrl {
+            // The screen ticks after this poll. A pause or failure this frame
+            // must win even if the old deadline has just elapsed.
+            if playback_may_run(app)
+                && !app.player.session.readout().ended_early()
+                && plx_media::player::state(&app.player.session) != plx_media::player::PlaybackState::Error
+                && !viewer_paused_for(&app.player.session, &app.adapters.player)
+                && super::bridge::player(&app.pages).is_some_and(|p| p.up_next.expired(fr.now))
+                && !play_up_next(&mut app.player.session,
+                    &mut app.adapters.player,
+                    super::playback::NextReason::Countdown(marker),
+                    HUD_LINGER_MS,
+                    &mut app.pages,
+                    &mut app.runtime.bridge(&mut app.bridge),
+                )
+            {
                 super::bridge::send_player_message(&mut app.pages,
                     plx_screens::registry::AppMsg::PlayerCancelNext { decline: false });
             }
@@ -8004,7 +8010,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert!(ps.ingest_attempt_facts(attempt, Backend::Feed, facts));
     }
 
-    /// Deliver the Feed's end of stream to `ps`, as the pump does (`ReadoutEvent::StreamEnded`).
+    /// Inject a confirmed end directly. The production pump instead calls `PlaybackSession::present`.
     /// `player::ended` reads the readout only when the session's attempt view is a Feed attempt, so
     /// the fixture's attempt is installed first when no engine claimed one (the update changes no
     /// fact): without it the end would be read from the attempt's facts and never seen.
@@ -9409,7 +9415,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
                     end_ms: 60_000,
                     final_seg: true,
                 });
-            player.up_next.tick(slot, 20);
+            player.up_next.tick(slot, 20, true);
             let mut fr = Frame::begin(&self.app.player.session, self.app.runtime.metadata_view());
             // This rig tests foreground and stop ownership without a decoder/marker fetch.
             // Inject the same resolved slot into the frame as into the countdown's Tick.
@@ -13378,6 +13384,67 @@ pub(in crate::app) mod lifecycle_regression_tests {
         t
     }
 
+    #[test]
+    fn early_end_countdown_waits_for_resume() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::new().expect("fixture worker");
+        let _mode = NextEpisodeGuard::set(plx_media::route::NextEpisodeMode::Countdown);
+        playing_live_at(&mut rig, 30_000);
+        plx_data::metadata::set_playing_markers_for_test(
+            rig.app.runtime.metadata_mut().state_mut(),
+            vec![plx_data::metadata::Marker {
+                kind: plx_data::metadata::MarkerKind::Credits,
+                start_ms: 20_000,
+                end_ms: 60_000,
+                final_seg: true,
+            }],
+        );
+        rig.hold_answers();
+        let app = &mut rig.app;
+        // Keep a live Feed for Pause and Resume. As in playing_inside_final_credits,
+        // supply the picture ourselves. The queue server serves no decodable video,
+        // so leave its pump idle while stepping the real app loop and screen.
+        let step_credits = |app: &mut App, t: &mut u32| {
+            plx_media::player::swap_state_for_test(&mut app.player.session, plx_media::player::PlaybackState::Playing);
+            publish_feed_fixture_facts(&mut app.player.session, |facts| {
+                facts.started = Some(false);
+                facts.position_ns = Some(30_000_000_000);
+                facts.duration_ns = Some(60_000_000_000);
+                facts.status = Some(plx_media::player::PlaybackState::Playing);
+            });
+            // The short step rig omits the real loop's pre-Tick HUD publication.
+            publish_player_model(app);
+            step(app, t, vec![]);
+        };
+        let mut t = 16;
+        step_credits(app, &mut t);
+        step_credits(app, &mut t);
+        let countdown = plx_appkit::up_next::COUNTDOWN_MS;
+        t += countdown / 2;
+        step_credits(app, &mut t);
+        assert!(super::super::bridge::player(&app.pages).unwrap().up_next.armed());
+        assert!(plx_media::player::transport::set_transport_paused(
+            &mut app.player.session, &mut app.adapters.player, true,
+        ));
+        step_credits(app, &mut t);
+        step_credits(app, &mut t);
+        t += countdown;
+        step_credits(app, &mut t);
+        assert!(!plx_media::route::play_pending(), "advanced while paused");
+        assert!(!super::super::bridge::player(&app.pages).unwrap().up_next.expired(t));
+        assert!(plx_media::player::transport::set_transport_paused(
+            &mut app.player.session, &mut app.adapters.player, false,
+        ));
+        step_credits(app, &mut t);
+        step_credits(app, &mut t);
+        t += countdown / 2 - 500;
+        step_credits(app, &mut t);
+        assert!(!plx_media::route::play_pending(), "the remainder was lost");
+        t += 600;
+        step_credits(app, &mut t);
+        assert!(plx_media::route::play_pending(), "the remainder did not run out");
+    }
+
     /// **Next episode: After credits.** The credits of an episode with a successor queued arm no
     /// Up Next countdown, so nothing is requested however long they run; the end of the stream
     /// then plays the successor exactly as it always has.
@@ -13496,6 +13563,55 @@ pub(in crate::app) mod lifecycle_regression_tests {
             }),
             seen.iter().position(|l| l.contains("/:/scrobble?key=1&")),
         )
+    }
+
+    fn present_early_end(ps: &mut plx_media::route::PlaybackSession) {
+        use plx_playback_contract::feed::{FeedFacts, FeedRaw, PresentationTick, Stage};
+        let mut attempt = *ps.attempt_view().facts();
+        attempt.duration_ns = Some(1_320_000_000_000);
+        let mut raw = FeedRaw::IDLE;
+        raw.playpos_ns = 540_000_000_000;
+        raw.source_tail_ns = 540_000_000_000;
+        raw.frames = 30;
+        raw.pipeline_eos = true;
+        assert!(ps.present(ps.attempt_view().attempt().unwrap(),
+            PresentationTick { stage: Stage::Streaming, eos_pushed: true },
+            FeedFacts { attempt, raw }, true));
+    }
+
+    #[test]
+    fn early_end_neither_scrobbles_nor_requests_the_successor() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::serving_with(|r| queue_body(r, true).replace("60000", "1320000"))
+            .expect("fixture worker");
+        let _mode = NextEpisodeGuard::set(plx_media::route::NextEpisodeMode::AfterCredits);
+        playing_live_at(&mut rig, 540_000);
+        plx_play_feed::shared::FEED_SHARED.duration_ns.store(1_320_000_000_000, Ordering::Relaxed);
+        present_early_end(&mut rig.app.player.session);
+        let mut fr = Frame::begin(&rig.app.player.session, rig.app.runtime.metadata_view());
+        unsafe { playback_tick(&mut rig.app, &mut fr); }
+        let (stop, scrobble) = e1_stop_requests(&rig);
+        let pending = plx_media::route::play_pending();
+        assert_eq!((stop, scrobble, pending), (None, None, false));
+        assert!(super::super::bridge::player(&rig.app.pages).is_some());
+    }
+
+    #[test]
+    fn a_countdown_sampled_before_a_seek_back_does_not_mark_the_episode_watched() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::new().expect("fixture worker");
+        let _mode = NextEpisodeGuard::set(plx_media::route::NextEpisodeMode::Countdown);
+        playing_live_at(&mut rig, 30_000);
+        let mut fr = rig.expire_countdown_on_mounted_player();
+        // The sampled credits are no longer at the current position.
+        fr.ctrl = plx_appkit::player_hud::ControlSlot::UpNext(plx_data::metadata::Marker {
+            kind: plx_data::metadata::MarkerKind::Credits,
+            start_ms: 50_000, end_ms: 60_000, final_seg: true,
+        });
+        unsafe { playback_tick(&mut rig.app, &mut fr); }
+        assert!(plx_media::route::play_pending());
+        let (stop, scrobble) = e1_stop_requests(&rig);
+        assert!(stop.is_some() && scrobble.is_none());
     }
 
     /// **Up Next from the credits marks the episode it leaves watched.** Credits start before the

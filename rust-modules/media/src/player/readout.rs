@@ -40,8 +40,8 @@ use super::attempt_view::PlaybackState;
 pub struct PlayerReadout {
     /// The pump's derived UI state, published once a frame.
     state: PlaybackState,
-    /// The pipeline drained to its end of stream and the pump has seen it.
-    ended: bool,
+    /// A normal end stays latched. An early drain also records whether recovery took it.
+    end: StreamEnd,
     /// A native start is queued behind the previous object's still-running `Unload`.
     start_queued: bool,
     /// This television did not take a speed session's PCM; latched until the app restarts.
@@ -128,11 +128,13 @@ pub struct PlayerReadout {
     subtitle_takes_colour: Option<bool>,
 }
 
-/// A one-shot fact the feed counts and the player takes: the feed keeps a monotonic count of the
-/// edge (zeroed by its own session reset), the readout holds how many it has taken, and the edge
-/// is pending while the two differ. A count of 0 is never an edge.
+/// A one-shot fact the player takes. The readout latches an early end itself.
+/// Other edges are counted by the feed and pending until the readout takes
+/// the latest count. Zero is the session reset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edge {
+    /// The presentation drained well before the known end.
+    EarlyEnd,
     /// The pipeline took the video decoder back from an established session.
     DecoderRevoked,
     /// The pipeline refused natively fed audio (the callback, or the stall watchdog).
@@ -144,12 +146,28 @@ pub enum Edge {
 /// How close to the container's duration the playhead must be, after the EOS, to count as the end.
 pub(super) const EOS_TAIL_NS: i64 = 1_000_000_000;
 
-/// Whether a stream whose EOS has been pushed has ended: the pipeline said so
-/// (`Shared::pipeline_eos`), or the playhead is within [`EOS_TAIL_NS`] of the duration. The
-/// duration is the longest track's, so a film whose audio outlasts its video by more than the
-/// tail never gets there on the arithmetic alone.
-pub(super) fn stream_ended(pos_ns: i64, duration_ns: i64, pipeline_eos: bool) -> bool {
-    pipeline_eos || (duration_ns > 0 && pos_ns >= duration_ns - EOS_TAIL_NS)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StreamEnd {
+    Running,
+    Ended,
+    Early { taken: bool },
+}
+
+/// After EOS was pushed, allow a pipeline drain with modest track skew.
+/// Without the drain notification only the last second counts as the end.
+fn stream_end(pos_ns: i64, duration_ns: i64, pipeline_eos: bool) -> StreamEnd {
+    if pipeline_eos && plx_playback_contract::feed::ended_early(pos_ns, duration_ns) {
+        StreamEnd::Early { taken: false }
+    } else if pipeline_eos || (duration_ns > 0 && pos_ns >= duration_ns - EOS_TAIL_NS) {
+        StreamEnd::Ended
+    } else {
+        StreamEnd::Running
+    }
+}
+
+/// A countdown has only the position as evidence, so passes false for pipeline EOS.
+pub fn stream_ended(pos_ns: i64, duration_ns: i64, pipeline_eos: bool) -> bool {
+    stream_end(pos_ns, duration_ns, pipeline_eos) == StreamEnd::Ended
 }
 
 /// What one pump frame hands the derivation of the UI state and the end of stream: the physical
@@ -282,7 +300,7 @@ impl PlayerReadout {
     /// No playback: what a session holds before the first play.
     pub const IDLE: Self = Self {
         state: PlaybackState::Idle,
-        ended: false,
+        end: StreamEnd::Running,
         start_queued: false,
         speed_unsupported: false,
         rate_reload: false,
@@ -312,7 +330,9 @@ impl PlayerReadout {
     /// Does the colour pick reach the selected ASS/SSA subtitle (`None`: the header is not known yet)?
     pub fn subtitle_takes_colour(&self) -> Option<bool> { self.subtitle_takes_colour }
     pub fn state(&self) -> PlaybackState { self.state }
-    pub fn ended(&self) -> bool { self.ended }
+    pub fn ended(&self) -> bool { self.end == StreamEnd::Ended }
+    pub fn ended_early(&self) -> bool { matches!(self.end, StreamEnd::Early { .. }) }
+    pub(super) fn early_end_pending(&self) -> bool { self.end == StreamEnd::Early { taken: false } }
     pub fn start_queued(&self) -> bool { self.start_queued }
     pub fn speed_unsupported(&self) -> bool { self.speed_unsupported }
     pub fn rate_reload(&self) -> bool { self.rate_reload }
@@ -406,9 +426,9 @@ impl PlayerReadout {
     fn transition(&mut self, event: ReadoutEvent) {
         match event {
             ReadoutEvent::StateDerived(state) => self.state = state,
-            ReadoutEvent::StreamEnded => self.ended = true,
+            ReadoutEvent::StreamEnded => self.end = StreamEnd::Ended,
             ReadoutEvent::SeekRequested { target_ns, display_ns } => {
-                self.ended = false;
+                self.end = StreamEnd::Running;
                 self.seek_epoch = self.seek_epoch.saturating_add(1);
                 self.pending_seek_ns = (target_ns >= 0).then_some(target_ns);
                 self.seek_requests = self.seek_requests.saturating_add(1);
@@ -429,7 +449,7 @@ impl PlayerReadout {
             ReadoutEvent::ReloadSeek { target_ns } => self.reload_seek_ns = Some(target_ns),
             ReadoutEvent::SessionReset => {
                 self.state = PlaybackState::Idle;
-                self.ended = false;
+                self.end = StreamEnd::Running;
                 self.raw = FeedRaw::IDLE;
                 self.seek_settled = self.seek_epoch;
                 // The feed's transport reset (`reset_for_reload`, `reset`) clears its copy of the
@@ -524,12 +544,22 @@ impl PlayerReadout {
                 } else {
                     PlaybackState::Playing
                 };
-                if p.tick.eos_pushed && !self.ended
-                    && stream_ended(self.raw.playpos_ns, p.duration_ns, self.raw.pipeline_eos) {
-                    self.ended = true;
+                if p.tick.eos_pushed && self.end == StreamEnd::Running {
+                    // Video drain can push EOS while a complete audio tail is
+                    // still queued. Only a pipeline drain can use that evidence.
+                    // Until then, queued timestamps cannot finish playback.
+                    let position = if self.raw.pipeline_eos && self.raw.source_tail_ns >= 0 {
+                        self.raw.source_tail_ns.saturating_add(self.raw.disp_base.max(0))
+                    } else {
+                        self.raw.playpos_ns
+                    };
+                    self.end = stream_end(position, p.duration_ns, self.raw.pipeline_eos);
                 }
             }
             ReadoutEvent::Taken { edge } => match edge {
+                Edge::EarlyEnd => {
+                    if self.early_end_pending() { self.end = StreamEnd::Early { taken: true }; }
+                }
                 Edge::DecoderRevoked => self.taken_decoder_revocations = self.raw.decoder_revocations,
                 Edge::NativeAudioRefused => {
                     self.taken_native_audio_refusals = self.raw.native_audio_refusals;
@@ -858,8 +888,8 @@ mod tests {
         assert_eq!(presented(30, pres(Stage::Streaming)).state(), PlaybackState::Playing);
     }
 
-    /// The end of stream needs the EOS pushed, then the pipeline's own word or a playhead inside the
-    /// tail of a known duration; it is latched until a seek supersedes it.
+    /// After a pushed EOS the tail or a timely pipeline drain finishes the
+    /// stream. A premature drain latches one failure until seek or reset.
     #[test]
     fn the_presented_frame_ends_the_stream_only_after_the_eos_and_the_tail() {
         let pushed = |p: Presentation| Presentation { tick: tick(Stage::Streaming, true), ..p };
@@ -873,6 +903,36 @@ mod tests {
             ReadoutEvent::FactsIngested(said),
             ReadoutEvent::Presented(pushed(Presentation { duration_ns: 0, ..pres(Stage::Streaming) })),
         ]).ended(), "the pipeline said so: the ingested raw fact, not an input of the frame");
+        // An offset transcode reports content time, including the display base.
+        said.disp_base = 480_000_000_000;
+        said.playpos_ns = 540_000_000_000;
+        let p = pushed(Presentation { duration_ns: 1_320_000_000_000, ..pres(Stage::Streaming) });
+        // An unknown tail falls back to the playhead. With a known tail,
+        // apply the same margin in content time, including the display base.
+        let drain = |raw| stepped(&[ReadoutEvent::FactsIngested(raw), ReadoutEvent::Presented(p)]);
+        assert!(drain(said).early_end_pending());
+        said.source_tail_ns = 773_000_000_000;
+        assert!(drain(said).early_end_pending(), "1253 s of 1320 s is outside the margin");
+        said.source_tail_ns = 774_000_000_000;
+        assert!(drain(said).ended(), "1254 s of 1320 s is exactly on the margin");
+        said.source_tail_ns = 60_000_000_000;
+        let mut early = drain(said);
+        assert!(early.early_end_pending() && !early.ended());
+        early.step(ReadoutEvent::Taken { edge: Edge::EarlyEnd });
+        early.step(ReadoutEvent::Presented(p));
+        assert!(early.ended_early() && !early.early_end_pending());
+        early.step(tap(1));
+        assert!(!early.ended_early());
+        // Raw media time is zero-based at the transcode offset. An audio
+        // tail can establish a complete source only after the pipeline drains.
+        said.source_tail_ns = 839_000_000_000;
+        assert!(stepped(&[ReadoutEvent::FactsIngested(said), ReadoutEvent::Presented(p)]).ended());
+        said.pipeline_eos = false;
+        assert!(!stepped(&[ReadoutEvent::FactsIngested(said), ReadoutEvent::Presented(p)]).ended());
+        said.pipeline_eos = true;
+        said.source_tail_ns = -1;
+        said.playpos_ns = 1_319_000_000_000;
+        assert!(stepped(&[ReadoutEvent::FactsIngested(said), ReadoutEvent::Presented(p)]).ended());
         let mut r = presented(30, pushed(pres(Stage::Streaming)));
         r.step(ReadoutEvent::Presented(pres(Stage::Streaming)));
         assert!(r.ended(), "a later frame without the EOS does not un-end it");

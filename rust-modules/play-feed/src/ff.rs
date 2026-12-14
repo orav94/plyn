@@ -1886,7 +1886,6 @@ pub extern "C" fn seek_cb(op: *mut c_void, offset: i64, whence: c_int) -> i64 {
         }
         s.parked_at_end = false;
         let aq = s.aq;
-        let sized = s.size > 0;
         let mut hopped_to_tls = None;
         let reopen_began = std::time::Instant::now();
         let ok = match &mut s.src {
@@ -1926,14 +1925,11 @@ pub extern "C" fn seek_cb(op: *mut c_void, offset: i64, whence: c_int) -> i64 {
                         }
                         // `stream.rs` takes any 2xx, so a server that ignored the Range answers
                         // 200 from byte 0 and would be spliced in as the bytes at `target`:
-                        // corruption that looks like success (the curl arm refuses it below). A
-                        // sized body knows where it is going, so it is held to the same rule: a
-                        // 206 that starts at the byte asked for, or a 200 for a request from 0.
-                        // An unsized body (a transcode) has no such position to hold it to.
+                        // corruption that looks like success. Even without a known length,
+                        // the requested offset is known. A restart is valid only at zero.
                         let start = plx_net::stream::hs_range_start(*hs);
                         let status = plx_net::stream::hs_status(*hs);
-                        let crossed = !sized
-                            || (status == 206 && start == target)
+                        let crossed = (status == 206 && start == target)
                             || (status == 200 && target == 0);
                         if !crossed {
                             plx_base::eventlog::log(&format!(
@@ -1958,10 +1954,7 @@ pub extern "C" fn seek_cb(op: *mut c_void, offset: i64, whence: c_int) -> i64 {
                     Err(_) => false,
                 }
             }
-            // `curlio` REFUSES a Range the server answered with a 200, where `stream.rs` accepts
-            // any 2xx. That is the one behavioural difference between these two arms, and it is
-            // deliberate: bytes from the head of the file, delivered as though they were the bytes
-            // at `target`, are corruption that looks like success.
+            // The curl source checks the requested range itself.
             Src::Curl(cs) => cs.seek(target),
             Src::Idle => false,
         };
@@ -7999,10 +7992,32 @@ pub fn demux(
                         session.media().publish(DemuxEffect::FirstAudioPts(i64::MIN));
                     }
                     let r = av_read_frame(fmt, pkt);
+                    if r < 0 && crate::aq::aq_is_aborted(aq_p) {
+                        break;
+                    }
                     if frame_read_failed(&mut state, r) {
-                        // Genuine end of stream, teardown, or an unrecovered I/O error published by
-                        // `frame_read_failed`. NOT an app seek — that is serviced at the top of this
-                        // loop and never surfaces as a read error.
+                        // A corrupt Matroska cluster can yield EOF even with a complete
+                        // HTTP body. Check the container clock for either kind of body.
+                        // The transcode starts at zero even when the container
+                        // declares the full film duration. Both duration sources
+                        // use content time, as does the playhead in the readout.
+                        let base = session.clock().display_base_ns().max(0);
+                        // Audio can legitimately continue after the last picture.
+                        let tail = session.clock().video_tail_ns().max(session.clock().audio_tail_ns());
+                        let last = tail.saturating_add(base);
+                        let duration = if dur > 0 {
+                            dur.saturating_mul(1000)
+                        } else {
+                            session.clock().duration_ns()
+                        };
+                        let short = (dur > 0 || state.size < 0) && tail >= 0
+                            && plx_playback_contract::feed::ended_early(last, duration);
+                        if !state.io_failed && (r != AVERROR_EOF || short) {
+                            session.media().record(&format!(
+                                "ff: demux read failed r={r} last_media_ns={last} duration_ns={duration}"
+                            ));
+                            session.media().publish(DemuxEffect::IoFailed);
+                        }
                         if let Some((au_pts, au)) = pcm_batch.as_mut().and_then(|b| b.take()) {
                             crate::aq::aq_push_gated(
                                 aqa_p, au.as_ptr(), au.len() as c_int, au_pts, 1, 2, audio_push_gate(aq_p, headroom.video_reach_ns()),
@@ -8396,7 +8411,7 @@ pub fn demux(
         // reached `Stage::Streaming`, so a panic during open/find_stream_info would otherwise leave
         // the pump waiting on a stage it can never reach. This is the same flag the `http_open`
         // failure above raises, and `pump` turns it into `PlaybackState::Error` (gated on
-        // `frames == 0`, so a panic MID-playback is left to the EOF/EOS path below instead).
+        // `frames == 0`, so a premature mid-play EOS reaches the source failure read-out).
         session.media().publish(DemuxEffect::FailFault(DemuxFault::DemuxPanicked));
     }
     // A demux that ends having produced NOTHING is a failure, whatever route it took out.

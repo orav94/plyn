@@ -1594,7 +1594,7 @@ pub(crate) fn return_hold_settle(app: &mut super::App, now: u32) {
 /// and moves it a beat later. 300 ms is the plan's proposal, not yet judged on the television.
 pub(crate) const CW_RETURN_HOLD_MS: u32 = 300;
 
-/// The episode is OVER — drained to EOS, or the user skipped a `final` credits marker.
+/// A normal end or a skip of final credits. A premature drain stays on the failure read-out.
 /// Starts the queued episode when the show has one, else leaves the player exactly as
 /// `exit_player` would. There is no interstitial: "always the next episode" — except under the
 /// Next episode preference `Off`, which leaves the player here like a film.
@@ -1616,7 +1616,7 @@ pub(crate) fn finish_playback(
         plx_media::player::attempt_metrics::RequestOutcome::Ended);
     pa.sync_request_metrics(&mut player.session);
     if plx_media::route::next_episode_mode() != plx_media::route::NextEpisodeMode::Off
-        && play_up_next(&mut player.session, pa, HUD_LINGER_MS, pages, bridge)
+        && play_up_next(&mut player.session, pa, NextReason::Finished, HUD_LINGER_MS, pages, bridge)
     {
         return true;
     }
@@ -1654,7 +1654,7 @@ pub(crate) fn activate_ctrl_row(
         // being caught out.
         ControlSlot::UpNext(_) | ControlSlot::AutomaticUpNext(_) => {
             if btn == plx_appkit::up_next::BTN_NEXT {
-                play_up_next(&mut player.session, pa, HUD_LINGER_MS, pages, bridge)
+                play_up_next(&mut player.session, pa, NextReason::Viewer, HUD_LINGER_MS, pages, bridge)
             } else {
                 super::bridge::send_player_message(pages,
                     plx_screens::registry::AppMsg::PlayerCancelNext { decline: true });
@@ -1672,21 +1672,32 @@ pub(crate) fn activate_ctrl_row(
     }
 }
 
-/// Start the queued episode. Returns false when there is nothing queued (a movie, or the
-/// last episode), which is the caller's cue to leave the player.
-///
-/// It stops the outgoing session ITSELF rather than trusting each call site to: three
-/// paths reach here (EOS, Skip Credits on a `final` marker, and OK on the HUD tile while
-/// the credits are still rolling) and in all three an Engine is live — `start_bufferfeed`
-/// no-ops while one is, so skipping the stop would silently fail to advance. The stop is
-/// also what posts the `state=stopped` timeline, which the server commits the watched state from
-/// only when the stop lands past its own threshold; below it the stop also scrobbles the item
-/// (`PlaybackSession::finished`, armed here). It must happen BEFORE requesting the replacement
-/// through `queue_transport`: teardown reads the outgoing item's session ids and clears the URL,
-/// both of which the new plan is about to overwrite.
+pub(crate) enum NextReason {
+    Finished,
+    Viewer,
+    Countdown(plx_data::metadata::Marker),
+}
+
+impl NextReason {
+    fn marks_watched(self, ps: &plx_media::route::PlaybackSession) -> bool {
+        let Self::Countdown(marker) = self else { return true };
+        let Some(pos) = plx_media::player::observed_position_ns(ps) else { return false };
+        let duration = plx_media::player::observed_duration_ns(ps).unwrap_or(0);
+        plx_media::player::readout::stream_ended(pos, duration, false)
+            || (marker.kind == plx_data::metadata::MarkerKind::Credits && marker.final_seg
+                && plx_data::metadata::marker_at(&[marker], pos / 1_000_000).is_some())
+    }
+}
+
+/// Return false when nothing is queued or the handoff is refused. Stop the
+/// outgoing engine here because a live engine prevents its successor starting.
+/// A viewer press or normal completion finishes the item. For a countdown, check the latest
+/// position against the marker that raised the tile or the normal end tail.
+/// The stop takes this flag before the replacement overwrites the item IDs.
 pub(crate) fn play_up_next(
     ps: &mut plx_media::route::PlaybackSession,
     pa: &mut plx_media::player::adapter::PlayerAdapter,
+    reason: NextReason,
     hud_ms: u32,
     pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
     bridge: &mut super::bridge::Bridge,
@@ -1704,10 +1715,7 @@ pub(crate) fn play_up_next(
     // category this app's Data Safety declaration answers "Not collected" to. `eventlog::scrub` is a
     // backstop for shapes like this; not writing it is the mechanism.
     log(&format!("up next: S{}E{} rk={}", u.season, u.index, u.rk));
-    // Leaving for the next episode is finishing this one: a stop below the server's watched
-    // threshold scrobbles it, one past the threshold is the server's to count. `queue_transport::play`'s
-    // stop takes the flag (`route::scrobble_stop`).
-    ps.finished = true;
+    ps.finished = reason.marks_watched(ps);
     if let Some(row) = plx_media::route::queue_neighbor(ps, plx_media::route::QueueStep::Next)
         .filter(|row| row.rk == u.rk) {
         return queue_transport::play(ps, pa, row, hud_ms, pages, bridge);
