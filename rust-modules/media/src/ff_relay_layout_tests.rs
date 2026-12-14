@@ -681,21 +681,34 @@ impl Lanes {
         plx_play_feed::aq::aq_bytes(&mut *self.video) == 0 && plx_play_feed::aq::aq_bytes(&mut *self.audio) == 0
     }
 
-    /// Wait until the demuxer stops filling the lanes (parked on a cap), without popping.
+    /// Stream discovery can read into slot 2. A short backward avio_seek there can
+    /// reopen half a buffer early instead of requesting the cue itself. Observe
+    /// slot 3's keyframe before measuring a seek back to slot 2, so that even
+    /// the start of the AVIO buffer is well beyond the target.
+    fn read_past_first_target(&mut self, shift_ms: i64) {
+        let until = Instant::now() + DEADLINE;
+        loop {
+            let (au, _) = self.first_video();
+            if au.pts_ms >= 3 * GROUP_MS + shift_ms {
+                assert_eq!((au.pts_ms, au.key), (3 * GROUP_MS + shift_ms, true));
+                return;
+            }
+            assert!(Instant::now() < until, "never reached slot 3");
+        }
+    }
+
+    /// Observe backpressure instead of guessing from a quiet interval.
     fn wait_parked(&mut self) {
         let until = Instant::now() + DEADLINE;
-        let mut last = (-1, -1);
-        let mut stable_since = Instant::now();
         loop {
-            let now = (plx_play_feed::aq::aq_bytes(&mut *self.video), plx_play_feed::aq::aq_bytes(&mut *self.audio));
-            if now != last {
-                (last, stable_since) = (now, Instant::now());
-            } else if now.0 > 0 && stable_since.elapsed() > Duration::from_millis(300) {
-                assert!(!self.finished(), "the demuxer ended instead of parking: the lanes are too wide for the fixture");
+            assert!(!self.finished(), "the demuxer ended instead of parking: the lanes are too wide for the fixture");
+            if plx_play_feed::aq::aq_would_park(&mut *self.video)
+                || (plx_play_feed::aq::aq_bytes(&mut *self.video) > 0 && plx_play_feed::aq::aq_would_park(&mut *self.audio))
+            {
                 return;
             }
             assert!(Instant::now() < until, "the demuxer never parked");
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -714,7 +727,6 @@ impl Lanes {
     }
 
     fn seek_where(&mut self, target_ms: i64, window_ms: Option<i64>) -> (Au, Duration) {
-        self.wait_parked();
         let armed = Instant::now();
         FEED_SHARED.seek_to_ns.store(target_ms * NS_PER_MS, Ordering::Release);
         let mut prev = self.last_video_ms;
@@ -894,6 +906,7 @@ fn seeks_land(layout: &Layout, shift_ms: i64, how: Misbehave) -> Vec<Duration> {
     let mut lanes = Lanes::local(relay.port, Caps::Narrow);
     let (first, _) = lanes.first_video();
     assert_eq!((first.pts_ms, first.key), (shift_ms, true), "playback starts on group 0's keyframe");
+    lanes.read_past_first_target(shift_ms);
     let last = layout.groups as i64 - 1;
     let targets = [
         (2 * GROUP_MS + shift_ms, 2),         // a group's first frame
@@ -903,6 +916,7 @@ fn seeks_land(layout: &Layout, shift_ms: i64, how: Misbehave) -> Vec<Duration> {
     ];
     let mut took = Vec::new();
     for (target_ms, group) in targets {
+        lanes.wait_parked();
         let before = relay.log.seen().len();
         let (au, elapsed) = lanes.seek(target_ms);
         let after: Vec<Seen> = relay.log.seen()[before..].to_vec();
@@ -1064,6 +1078,7 @@ fn a_live_relay_stream_is_measured() {
     let (first, to_first) = lanes.first_video();
     eprintln!("live: open → first video AU {first:?} in {to_first:?}; requests {:?}", log.ranges());
     for target in targets {
+        lanes.wait_parked();
         let before = log.seen().len();
         let (au, took) = lanes.seek_within(target, 2 * group_ms);
         let after: Vec<Option<u64>> = log.seen()[before..].iter().map(|s| s.range).collect();
@@ -1181,6 +1196,7 @@ fn a_relayed_cut_after_a_seek_is_reopened_when_video_was_queued_since_the_last_c
     let origin = plx_plex::plex::Origin::http("127.0.0.1", i32::from(relay.port));
     let mut lanes = Lanes::start_as(origin, "/v1/s/fixture/stream.mkv", Caps::Narrow, true);
     let _ = lanes.first_video();
+    lanes.read_past_first_target(0);
     lanes.wait_parked();
     let until = Instant::now() + DEADLINE;
     // The first seek: its answer is cut, and the demuxer waits in the held reopen.
