@@ -4497,8 +4497,8 @@ unsafe fn hls_input(
     if opened < 0 || input.fmt.is_null() {
         return Err(HlsExit::Failed("segment open/probe failed"));
     }
-    // A successful enclosing FFmpeg operation healed any callback-level read retry.
-    input.state.io_failed = false;
+    // Forward-only segments cannot heal a failed transfer. Probing and packet reads
+    // can still return buffered data, so keep the callback fact until the final read.
     let discovered = avformat_find_stream_info(input.fmt, std::ptr::null_mut());
     if crate::aq::aq_is_aborted(aq) {
         return Err(HlsExit::Aborted);
@@ -4517,7 +4517,6 @@ unsafe fn hls_input(
     if discovered < 0 {
         return Err(HlsExit::Failed("segment stream discovery failed"));
     }
-    input.state.io_failed = false;
     let Some(duration_ns) = net.observer.duration_ns() else {
         return Err(HlsExit::Aborted);
     };
@@ -4886,7 +4885,6 @@ pub unsafe fn hls_demux_segment(
     let mut first_video_raw_ns = None;
 
     loop {
-        input.state.io_failed = false;
         let read = av_read_frame(input.fmt, input.pkt);
         if crate::aq::aq_is_aborted(aq) {
             return Err(HlsExit::Aborted);
