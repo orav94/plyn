@@ -213,6 +213,7 @@ impl plx_ui::dispatch::FrameRuntime<AppHost> for ProductFrameRuntime<'_> {
         // it, so that stamp cannot disagree with the frame it belongs to. It used to come from
         // `player::vclock_ms()`, read at whatever depth of the call stack happened to need it.
         app.player.set_now(fr.now);
+        app.bridge.land_relay_settings(&mut app.player.session);
         // dev: /tmp/plxnative-autoplay auto-presses OK once
         //
         // **Never from the sign-in or the picker.** The auth flow hands its credentials to
@@ -9515,6 +9516,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
     include!("run_uri_boot_tests.rs");
     include!("run_livetv_tests.rs");
     include!("run_relay_rig.rs");
+    include!("run_relay_absent_tests.rs");
     include!("run_stop_chain_tests.rs");
     include!("run_relay_close_tests.rs");
     include!("run_app_switch_tests.rs");

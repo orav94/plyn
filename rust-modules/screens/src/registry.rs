@@ -263,6 +263,9 @@ pub enum PreferenceCmd {
     /// it through `session::set_relay_address` (empty clears; an address the relay parser refuses is
     /// not written and `reply` learns `false`); `reply` learns whether the write was durable.
     RelayAddress { text: String, reply: std::sync::mpsc::Sender<bool> },
+    /// Test only the stored, validated LAN endpoint. No preference is written.
+    TestRelay { address: plx_plex::plex::relay_address::RelayAddress,
+        reply: std::sync::mpsc::Sender<plx_media::route::RelayHealth> },
     /// Settings > Playback > Relay > Libraries: the seated profile's whole selection. The app writes
     /// it through the media door (`plx_media::route::choose_relay_libraries`); `reply` learns whether
     /// the write was durable.

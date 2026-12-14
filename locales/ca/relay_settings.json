@@ -10,6 +10,13 @@
   "settings.relay.address.lan": "Fes servir una adreça privada de la xarxa de casa.",
   "settings.relay.address.form": "Escriu una adreça com ara 192.168.1.20.",
   "settings.relay.not_saved": "No s'ha desat. Torna-ho a provar.",
+  "settings.relay.test": "Prova la connexió",
+  "settings.relay.test.copy": "Comprova si el relé de l’adreça desada està a punt.",
+  "settings.relay.testing": "Provant…",
+  "settings.relay.reached": "Connexió establerta. Versió {version}.",
+  "settings.relay.not_ready": "El relé ha respost però no està a punt.",
+  "settings.relay.refused": "El relé ha denegat l’accés a aquest televisor.",
+  "settings.relay.no_answer": "El relé no respon.",
   "settings.relay.libraries": "Biblioteques",
   "settings.relay.libraries.none": "Cap",
   "settings.relay.libraries.count": {

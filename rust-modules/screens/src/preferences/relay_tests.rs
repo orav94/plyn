@@ -95,7 +95,7 @@ fn values(engine: RelayEngine, cache: RelayCache) -> Values {
 }
 fn built(v: &Values) -> FormTable<RowId, Action, SettingsPage> {
     let mut form = FormTable::page(BAND);
-    form.set(relay_form(v, None), None);
+    form.set(relay_form(v, None, false, false), None);
     form
 }
 
@@ -109,6 +109,7 @@ fn defaults_read_off_and_dim_every_row_below_the_switch() {
     assert_eq!(listed, [
         ("Relay player".into(), "Off".into(), false),
         ("Address".into(), "Not set".into(), true),
+        ("Test connection".into(), "".into(), true),
         ("Libraries".into(), "None".into(), true),
         ("Preset".into(), "Automatic".into(), true),
         ("Cache".into(), "Window".into(), true),
@@ -125,11 +126,11 @@ fn defaults_read_off_and_dim_every_row_below_the_switch() {
 fn on_makes_the_rows_live_and_whole_file_dims_only_the_window() {
     let _en = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::En);
     let disabled = |v: &Values| rows(&built(v)).into_iter().map(|r| r.2).collect::<Vec<_>>();
-    assert_eq!(disabled(&values(RelayEngine::On, RelayCache::Window)), [false; 7]);
-    assert_eq!(disabled(&values(RelayEngine::On, RelayCache::File)), [false, false, false, false, false, true, false]);
+    assert_eq!(disabled(&values(RelayEngine::On, RelayCache::Window)), [false, false, true, false, false, false, false, false]);
+    assert_eq!(disabled(&values(RelayEngine::On, RelayCache::File)), [false, false, true, false, false, false, true, false]);
     let mut unseated = values(RelayEngine::On, RelayCache::Window);
     unseated.read_only = true;
-    assert_eq!(disabled(&unseated), [true, false, true, true, true, true, true],
+    assert_eq!(disabled(&unseated), [true, false, true, true, true, true, true, true],
         "with nobody seated the profile's rows are read-only; the install's address is not");
 }
 
@@ -195,7 +196,7 @@ fn window_length_steps_with_left_and_right_within_its_bounds() {
     assert!(relay_cmds(&step(&mut page, key(Key::Right), window, &at_top, dir)).is_empty(), "20 is the longest");
     let down = step(&mut page, key(Key::Left), window, &at_top, dir);
     assert_eq!(relay_cmds(&down), ["window 19"]);
-    assert_eq!(rows(&page.form)[5].1, "19 min");
+    assert_eq!(rows(&page.form)[6].1, "19 min");
 
     prefs.relay_cache = Some(RelayCache::File);
     let file = inputs(prefs, Vec::new(), "");
@@ -232,9 +233,9 @@ fn a_library_switch_writes_exactly_the_toggled_selection() {
 
     // The Relay page names what is stored: one library by name, more by count.
     let page = RelayPage::new(EntryId(0), &stored, dir);
-    assert_eq!(rows(&page.form)[2].1, "Films");
+    assert_eq!(rows(&page.form)[3].1, "Films");
     let both = inputs(on(), vec![films, RelayLibrary { machine_id: MACHINE.into(), key: 2 }], "");
-    assert_eq!(rows(&RelayPage::new(EntryId(0), &both, dir).form)[2].1, "2 libraries");
+    assert_eq!(rows(&RelayPage::new(EntryId(0), &both, dir).form)[3].1, "2 libraries");
 }
 
 /// **Every relay row, read-out and explanation fits in every shipped language**: the page's form in
@@ -262,10 +263,13 @@ fn every_relay_row_and_sentence_fits_in_every_language() {
             let v = Values { engine, cache, preset: RelayPreset::CA, window: RelayWindow::of_minutes(minutes).unwrap(), fallback, address: address.into(),
                 libraries: libraries_readout(&[], count), read_only: false };
             out.extend(built(&v).table.app_fit_failures(frame_w, &format!("{tag} relay {engine:?} {cache:?} {fallback:?} {minutes}")));
+            let mut testing = FormTable::page(BAND);
+            testing.set(relay_form(&v, None, false, true), None);
+            out.extend(testing.table.app_fit_failures(frame_w, &format!("{tag} relay testing")));
             let mut draft = TextBuffer::new(address.to_owned(), address.len());
             draft.edit(&TextEdit::Right);
             let mut form = FormTable::page(BAND);
-            form.set(relay_form(&v, Some(&draft)), None);
+            form.set(relay_form(&v, Some(&draft), false, false), None);
             out.extend(form.table.app_fit_failures(frame_w, &format!("{tag} relay typing")));
         }
         // The Relay player row as Video & playback lists it, with the longest summary.
@@ -285,7 +289,10 @@ fn every_relay_row_and_sentence_fits_in_every_language() {
             table.set_sections(vec![section], 0, false);
             out.extend(table.app_fit_failures(frame_w, &format!("{tag} {kind:?} picker")));
         }
-        let sentences = [msg::settings_relay_copy(), msg::settings_relay_address_copy(), msg::settings_relay_address_lan(),
+        let reached = msg::settings_relay_reached("0.1.0");
+        let sentences = [msg::settings_relay_test_copy(), msg::settings_relay_testing(), &reached,
+            msg::settings_relay_not_ready(), msg::settings_relay_refused(), msg::settings_relay_no_answer(),
+            msg::settings_relay_copy(), msg::settings_relay_address_copy(), msg::settings_relay_address_lan(),
             msg::settings_relay_address_form(), msg::settings_relay_not_saved(), msg::settings_relay_libraries_copy(),
             msg::settings_relay_window_copy(), PickerKind::RelayEngine.copy(), PickerKind::RelayCache.copy(), PickerKind::RelayFallback.copy(),
             PickerKind::RelayPreset.copy()];
@@ -366,7 +373,7 @@ fn window_length_steps_from_the_newest_value_sent() {
     assert_eq!((first, second), (11, 12));
     first_reply.send(true).unwrap();
     step(&mut page, tick(), window, &inputs, dir);
-    assert_eq!(rows(&page.form)[5].1, "12 min", "the landed older step does not snap the row back");
+    assert_eq!(rows(&page.form)[6].1, "12 min", "the landed older step does not snap the row back");
     let (third, _) = window_reply(step(&mut page, key(Key::Right), window, &inputs, dir));
     assert_eq!(third, 13);
 }
@@ -388,4 +395,39 @@ fn another_profile_drops_the_selection_write_in_flight() {
     step(&mut page, tick(), films, &other, dir);
     assert!(page.write.is_none());
     assert!(page.state.selection.is_empty(), "the new profile's own (empty) selection");
+}
+
+#[test]
+fn test_connection_uses_the_stored_address_once_and_shows_each_answer() {
+    use plx_os::i18n::msg;
+    let _en = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+    let dir = DirectoryView::empty_for_test();
+    let key = RowId::Test.key().0;
+    let saved = inputs(on(), Vec::new(), "http://192.168.1.20:8787");
+    let mut page = RelayPage::new(EntryId(0), &saved, dir);
+    for (answer, expected) in [
+        (RelayHealth::Reached("0.1.0".into()), msg::settings_relay_reached("0.1.0")),
+        (RelayHealth::NotReady, msg::settings_relay_not_ready().into()),
+        (RelayHealth::Refused, msg::settings_relay_refused().into()),
+        (RelayHealth::NoAnswer, msg::settings_relay_no_answer().into()),
+    ] {
+        let sent = step(&mut page, ScreenEvent::Activate(key), key, &saved, dir);
+        assert_eq!(relay_cmds(&sent).len(), 1);
+        let reply = sent.into_iter().find_map(|effect| match effect.fx {
+            Fx::App(AppFx::Preferences(PreferenceCmd::TestRelay { address, reply })) => {
+                assert_eq!(Some(address), saved.relay_address());
+                Some(reply)
+            }
+            _ => None,
+        }).unwrap();
+        assert_eq!(page.sentence(), msg::settings_relay_testing());
+        assert!(relay_cmds(&step(&mut page, ScreenEvent::Activate(key), key, &saved, dir)).is_empty());
+        reply.send(answer).unwrap();
+        step(&mut page, tick(), key, &saved, dir);
+        assert_eq!(page.sentence(), expected);
+    }
+    for disabled in [inputs(on(), Vec::new(), ""), inputs(ProfilePrefs::default(), Vec::new(), "http://192.168.1.20:8787")] {
+        assert!(relay_cmds(&step(&mut page, ScreenEvent::Activate(key), key, &disabled, dir)).is_empty());
+        assert_eq!(page.sentence(), msg::settings_relay_test_copy());
+    }
 }

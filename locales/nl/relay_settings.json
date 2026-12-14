@@ -10,6 +10,13 @@
   "settings.relay.address.lan": "Gebruik een privéadres in je thuisnetwerk.",
   "settings.relay.address.form": "Typ een adres zoals 192.168.1.20.",
   "settings.relay.not_saved": "Niet opgeslagen. Probeer opnieuw.",
+  "settings.relay.test": "Verbinding testen",
+  "settings.relay.test.copy": "Controleer of de relay op het opgeslagen adres klaar is.",
+  "settings.relay.testing": "Testen…",
+  "settings.relay.reached": "Relay bereikt. Versie {version}.",
+  "settings.relay.not_ready": "De relay reageert, maar is nog niet klaar.",
+  "settings.relay.refused": "De relay heeft deze tv de toegang geweigerd.",
+  "settings.relay.no_answer": "Geen antwoord van de relay.",
   "settings.relay.libraries": "Bibliotheken",
   "settings.relay.libraries.none": "Geen",
   "settings.relay.libraries.count": {

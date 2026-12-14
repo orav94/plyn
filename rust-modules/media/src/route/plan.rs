@@ -1458,6 +1458,8 @@ pub struct ResolveEnv {
     /// this resolve is its retry on the next player (`docs/pc-shader-relay.md`). The title is then
     /// not offered again. `false` for every resolve but such a retry, which sets it.
     pub relay_refused: bool,
+    /// A recent absence across plays. A viewer's explicit On bypasses it.
+    pub relay_absent: bool,
     /// The set's Dolby Vision answer (`devcaps::dv::capability`), read once at the request beside
     /// the mode so the worker never reads the process cache. A regression sets it directly: no
     /// test mutates the production `OnceLock` or makes the whole host a DV set.
@@ -1723,9 +1725,11 @@ pub struct Plan {
     /// A source was qualified without constructing a Feed URL or PMS encoder.
     pub uri_source_ready: bool,
     /// **What this resolve made of the PC shader relay** ([`super::RelayOutcome`]): not offered and
-    /// why, a relayed play, or the refusal of an open that was sent (whose reason says whether the
+    /// why, a relayed play, or a fresh or remembered refusal (whose reason says whether the
     /// viewer is owed a notice). `None` when the relay is off.
     pub relay: Option<super::RelayOutcome>,
+    /// A settings reset during the open invalidates its absence evidence.
+    pub(super) relay_revision: u64,
     /// Every acceptance from this resolve, including a stream discarded for audio.
     /// The landing transfers the selected one and retires the rest off the frame.
     pub(super) relay_closes: Vec<super::relay_open::RelayClose>,

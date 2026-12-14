@@ -18,6 +18,9 @@ every title as before. The stored keys and their scopes are in
 - **Address** (this television, every profile): the relay's address, for example
   `192.168.1.20:8787`. Only a private IPv4 address on the local network is accepted, over plain
   `http://`; the port is 8787 when none is typed. A refused address is never stored.
+- **Test connection** checks the saved address with a single `GET /v1/health` using the open's
+  timeouts. It shows the relay version on success, or says whether the relay is not ready,
+  refused this television or gave no usable answer. It is disabled while Off or without an address.
 - **Libraries** (per profile): which movie and show libraries play through the relay. None is the
   default, so turning the relay on without choosing a library relays nothing.
 - **Cache** (per profile): **Window** keeps a span of the title ahead of the playhead on the relay;
@@ -49,7 +52,7 @@ A Feed that cannot play the selected speed starts at Normal (1×), resets the sp
 shows a Playback speed notice.
 
 Off plays without the relay. On asks the relay afresh, even if it failed earlier in the play.
-If it is unavailable or declines, playback continues without it and the relay's notice says why.
+If it is unavailable or declines, playback continues without it. The notice rules below apply.
 Only a confirmed start in the requested direction updates the show's choice (a movie's own item)
 in the profile's [`relay_choices` memory](playback-settings.md#relay-pc-shader-relay).
 Cancellation, failure and a fallback in the other direction leave that choice alone.
@@ -59,7 +62,8 @@ from a library that is not selected. Every other qualification rule still applie
 
 If the new request produces no playable source, the running Feed keeps its picture, tracks
 and queue. The switch still describes the stream on screen. A failed On request that leaves
-Standard playing can show the relay's unavailable or busy notice. A server conversion refusal
+Standard playing can show the relay's unavailable or busy notice on each explicit press,
+even during a remembered absence. A server conversion refusal
 alone raises no relay notice. Cancelling a paused flip with Back leaves the next title free
 to start playing. A recovery of the same play keeps the viewer's pause.
 
@@ -186,8 +190,15 @@ The answer is one of:
   setting applies: `next` goes on as today (the Experimental offer if it is on, then Standard);
   `standard` skips the Experimental offer for this resolve and plans Standard.
 
-The outcome is recorded on the plan (`Plan::relay`), with whether the contract says a notice is due
-(`RelayRefusal::notice`).
+When an open gets no usable answer (including HTTP 403), the app remembers the absence
+for 60 seconds. Another eligible play during that minute uses the selected fallback immediately.
+After that the next play tries again. Another failure starts a new minute without repeating the
+notice. An accepted open, a change to Address or Relay player, or a successful Test connection
+clears the memory. Turning Relay on in the player menu always asks afresh. A valid decline
+such as `source_unreachable` says nothing about the next title.
+
+The plan records the outcome in `Plan::relay`. `RelayRefusal::notice` says whether the refusal
+qualifies for a notice. At landing, the session suppresses repeated absence notices.
 
 ### A relayed play
 

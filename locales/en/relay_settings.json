@@ -43,6 +43,37 @@
     "value": "Not saved. Try again.",
     "description": "One-line notice on the Relay player pages when a change could not be stored on the TV."
   },
+  "settings.relay.test": {
+    "value": "Test connection",
+    "description": "Button below Address on the Relay player page."
+  },
+  "settings.relay.test.copy": {
+    "value": "Check whether the relay at the saved address is ready.",
+    "description": "Explanation of Test connection. It checks the saved address without starting playback."
+  },
+  "settings.relay.testing": {
+    "value": "Testing…",
+    "description": "Short status while Test connection waits for the relay."
+  },
+  "settings.relay.reached": {
+    "value": "Relay reached. Version {version}.",
+    "description": "Successful connection test. Keep the relay software version unchanged.",
+    "args": {
+      "version": "str"
+    }
+  },
+  "settings.relay.not_ready": {
+    "value": "The relay responded but is not ready.",
+    "description": "The relay answered but cannot process video."
+  },
+  "settings.relay.refused": {
+    "value": "The relay refused this TV.",
+    "description": "The relay denied access to this television."
+  },
+  "settings.relay.no_answer": {
+    "value": "No answer from the relay.",
+    "description": "The relay did not return a usable answer."
+  },
   "settings.relay.libraries": {
     "value": "Libraries",
     "description": "Row label on the Relay player page: which libraries play through the relay."
