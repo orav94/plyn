@@ -309,6 +309,8 @@ fn load_refusal(ps: &crate::route::PlaybackSession) -> super::recovery::LoadRefu
 fn source_refusal(ps: &crate::route::PlaybackSession) -> super::recovery::LoadRefusal {
     if ps.readout().raw().live_stalled {
         super::recovery::LoadRefusal::LiveStalled
+    } else if ps.readout().raw().http_status == 410 && crate::route::is_relayed(ps) {
+        super::recovery::LoadRefusal::RelayGone
     } else {
         super::recovery::LoadRefusal::SourceFailed
     }

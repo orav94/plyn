@@ -107,6 +107,8 @@ pub enum LoadRefusal {
     Stalled,
     /// Not the pipeline: the demuxer or the transport died before a picture.
     SourceFailed,
+    /// The relay no longer has the session named by its stream URL (HTTP 410).
+    RelayGone,
     /// Not the pipeline and not the stream's bytes: a Live TV playlist brought nothing new for its
     /// whole no-progress allowance (`FeedRaw::live_stalled`). The recording has no input, so no
     /// route that reads that same recording can do better; it only reads out.
@@ -126,7 +128,7 @@ impl LoadRefusal {
     /// failure is the demuxer's or the transport's, and a stalled live playlist the recording's,
     /// not the television's refusal.
     pub fn reports(self) -> bool {
-        !matches!(self, Self::SourceFailed | Self::LiveStalled)
+        !matches!(self, Self::SourceFailed | Self::RelayGone | Self::LiveStalled)
     }
 }
 
@@ -137,6 +139,7 @@ impl std::fmt::Display for LoadRefusal {
             Self::TimedOut => f.write_str("Load timed out"),
             Self::Stalled => f.write_str("native audio stall"),
             Self::SourceFailed => f.write_str("source failed"),
+            Self::RelayGone => f.write_str("relay session gone (410)"),
             Self::LiveStalled => f.write_str("live playlist stalled"),
         }
     }
