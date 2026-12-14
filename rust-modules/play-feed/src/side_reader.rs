@@ -584,9 +584,12 @@ mod tests {
     }
     struct ScriptedJob {
         passes: AtomicU32,
-        progressed: bool,
+        reached_seconds: [Option<i64>; 4],
     }
-    static SCRIPTED: ScriptedJob = ScriptedJob { passes: AtomicU32::new(0), progressed: true };
+    static SCRIPTED: ScriptedJob = ScriptedJob {
+        passes: AtomicU32::new(0),
+        reached_seconds: [Some(12), Some(32), Some(52), Some(72)],
+    };
 
     impl SideReaderJobPort for ScriptedJob {
         fn read_once(
@@ -596,9 +599,11 @@ mod tests {
             on_exact_delta: &dyn Fn(i64),
         ) -> RunEnd {
             if stop.is_set() { return RunEnd::Stopped; }
-            if self.passes.fetch_add(1, Ordering::AcqRel) < 4 {
-                if self.progressed { *delta = Some(0); }
-                return RunEnd::Failed { progressed: self.progressed };
+            let pass = self.passes.fetch_add(1, Ordering::AcqRel) as usize;
+            if let Some(&seconds) = self.reached_seconds.get(pass) {
+                let reached_ns = seconds.map(|t| t * 1_000_000_000);
+                if reached_ns.is_some() { *delta = Some(0); }
+                return RunEnd::Failed { progressed: reached_ns.is_some() };
             }
             JOB.read_once(cfg, stop, anchor, delta, resume_part_ns, playpos, clock, retention, on_exact_delta)
         }
@@ -639,7 +644,7 @@ mod tests {
     #[test]
     fn four_failures_in_a_row_raise_the_burn_once() {
         let _g = plx_base::testlock::serial();
-        static STALLED: ScriptedJob = ScriptedJob { passes: AtomicU32::new(0), progressed: false };
+        static STALLED: ScriptedJob = ScriptedJob { passes: AtomicU32::new(0), reached_seconds: [None; 4] };
         *FEED_SHARED.side_anchor.lock().unwrap() = Some(Anchor::of(0, &[1, 2, 3]));
         let started = Instant::now();
         assert!(start(spec(1), &STALLED));
@@ -652,9 +657,29 @@ mod tests {
     }
 
     #[test]
+    fn four_failures_at_the_same_packet_raise_the_burn_once() {
+        let _g = plx_base::testlock::serial();
+        static REPEATED: ScriptedJob = ScriptedJob {
+            passes: AtomicU32::new(0),
+            reached_seconds: [Some(12); 4],
+        };
+        *FEED_SHARED.side_anchor.lock().unwrap() = Some(Anchor::of(0, &[1, 2, 3]));
+        assert!(start(spec(1), &REPEATED));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while REPEATED.passes.load(Ordering::Acquire) < 5 && failures() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let raised = (take_failure(), take_failure());
+        stop("test-repeated");
+        let passes = REPEATED.passes.load(Ordering::Acquire);
+        assert_eq!(raised, (true, false), "same packet replayed, passes={passes}");
+        assert_eq!(passes, 4);
+    }
+
+    #[test]
     fn stopping_the_reader_wakes_the_second_backoff() {
         let _g = plx_base::testlock::serial();
-        static STALLED: ScriptedJob = ScriptedJob { passes: AtomicU32::new(0), progressed: false };
+        static STALLED: ScriptedJob = ScriptedJob { passes: AtomicU32::new(0), reached_seconds: [None; 4] };
         *FEED_SHARED.side_anchor.lock().unwrap() = Some(Anchor::of(0, &[1, 2, 3]));
         assert!(start(spec(1), &STALLED));
         let deadline = Instant::now() + Duration::from_secs(3);
