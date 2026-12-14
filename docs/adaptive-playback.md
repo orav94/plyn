@@ -238,7 +238,8 @@ crediting media from an actuator which has not committed.
 Before each blocking control or playlist leg, its remaining `E - Δplayhead` is projected to an
 absolute transport deadline; the media AVIO retains the clock itself and refreshes that projection
 on every open, wait and read. If Pause or a naturally stopped native clock moves an issued
-projection, idempotent GET legs retry with the unchanged reserve. A timed-out transcode decision is
+projection, the player rechecks the remaining reserve on the same in-flight playlist GET
+without extending the transport watchdog deadline. A timed-out transcode decision is
 not replayed blindly because PMS may have registered it; exact cleanup is queued. If its projection
 moved while the playhead reserve remained unspent, the outcome is a circumstance rather than a
 censored-rung observation; `Δplayhead >= E` remains censored reserve. Synchronous firmware DNS may
