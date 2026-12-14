@@ -68,7 +68,10 @@ resources closed through `route::retire_replaced_play`, its object's `Unload` of
 queued behind that release, and `begin_resume`'s open target waits in
 `PlayerAdapter::hold_next_open` until that teardown has reset the session.
 The queue, Up Next and the playing item stay available while a viewer edit resolves.
-Cancellation restores the running request's offers. If a transcode resume is still being prepared,
+Cancellation restores the running request's offers. An unplayable edit over a running Feed takes
+the same path before its verdict or identities can displace that play. The discarded plan's
+server resources are retired. A withdrawn edit leaves no pause goal for the next title.
+If a transcode resume is still being prepared,
 the outgoing Feed keeps its attempt address through the landing so the frame loop keeps pumping it.
 A refused resume before teardown restores that play and retires the unused landing.
 The one exception is a viewer who turned on Settings > Video & playback > Playback engine > Experimental

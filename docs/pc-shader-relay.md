@@ -50,6 +50,12 @@ relay's notice says why. The remembered choice outranks the library selection in
 show marked "never" is not relayed from a selected library, and a show marked "relay" is relayed
 from a library that is not selected. Every other qualification rule still applies.
 
+If the new request produces no playable source, the running Feed keeps its picture, tracks
+and queue. The switch still describes the stream on screen. A failed On request that leaves
+Standard playing can show the relay's unavailable or busy notice. A server conversion refusal
+alone raises no relay notice. Cancelling a paused flip with Back leaves the next title free
+to start playing. A recovery of the same play keeps the viewer's pause.
+
 A subtitle drawn by the app keeps the switch through a reload. The preset row remains available
 whenever the replacement is relayed.
 

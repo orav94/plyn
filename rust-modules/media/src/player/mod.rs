@@ -1346,8 +1346,9 @@ fn live_runtime_failure(ps: &crate::route::PlaybackSession) -> RuntimeFailure {
     if ps.native_start_refused == Some(crate::route::StartRefusal::ReleaseTimeout) {
         return RuntimeFailure::ReleaseTimeout;
     }
-    // FIRST: a resolve that landed no plan built no Engine, so any worker signal still set is a
-    // previous playback's, not this one's.
+    // An installed resolve failure built no Engine. Worker signals still set
+    // belong to an earlier playback. A failed edit over a running Feed was
+    // discarded before installation, so that Feed still reports for itself.
     if crate::route::play_resolution_failed(ps) {
         return RuntimeFailure::ResolveFailed;
     }
