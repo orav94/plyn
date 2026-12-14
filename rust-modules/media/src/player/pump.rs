@@ -317,7 +317,7 @@ fn source_refusal(ps: &crate::route::PlaybackSession) -> super::recovery::LoadRe
 
 /// The native audio a refusal just named: the flag `sf_on_event` (`type=18 num=200` while audio was
 /// fed natively) or the stall watchdog raised, and the audio the demuxer is feeding. Peeks the flag,
-/// which [`confirm_refusal`] consumes when the ladder asks for the write (the facet itself travels
+/// which [`confirm_refusal`] consumes for both a stall and a named refusal (the facet itself travels
 /// on the effect); a flag raised with nothing fed natively is dropped here, as it always was.
 fn native_audio_fact(ps: &mut crate::route::PlaybackSession) -> Option<plx_os::devcaps::Facet> {
     if !ps.readout().native_audio_refused() {
@@ -365,6 +365,7 @@ fn drive_open_recovery(ps: &mut crate::route::PlaybackSession, first: super::rec
                     let record: fn(&plx_os::devcaps::Facet) -> bool = match evidence {
                         Evidence::Named => plx_plex::plex::session::record_named_refusal,
                         Evidence::Proof => plx_plex::plex::session::record_refusal_proof,
+                        Evidence::Stall => |_| false, // Only a later clean rescue earns a proof.
                     };
                     confirm_refusal(ps, &facet, evidence, why, record);
                     continue;
@@ -596,14 +597,10 @@ fn refused_native_audio(ps: &crate::route::PlaybackSession) -> Option<plx_os::de
     Some(plx_os::devcaps::Facet::Audio { codec: fed.codec.into(), channels: fed.channels })
 }
 
-/// The machine asked for `facet` to be recorded as refused on this firmware (`record`, which is
-/// `session::record_named_refusal` or `record_refusal_proof` in the player and a recorder in the
-/// tests). A [`Named`](super::recovery::Evidence::Named) write is the pipeline's own refusal
-/// (`type=18 num=200` with the audio fed natively, or the stall): it consumes the flag that raised it,
-/// so one raise writes once. A [`Proof`](super::recovery::Evidence::Proof) write is a facet-clean
-/// rescue at the first picture and touches no flag. True when `record` queued a write. The answer selects nothing: the machine's facet rung is chosen by
-/// [`super::recovery::suspect`] and its loop guard, so a combination already stored, and so already
-/// absent from the attempt, gets no second conversion; the answer only words nothing today.
+/// A named refusal and a stall both consume the native audio edge once. The driver
+/// supplies a writer for a named refusal and a no-op for a stall. A clean rescue
+/// counts one proof at the first picture without touching the edge. The return
+/// value says whether a write was queued and never affects the recovery decision.
 fn confirm_refusal(
     ps: &mut crate::route::PlaybackSession,
     facet: &plx_os::devcaps::Facet,
@@ -612,14 +609,18 @@ fn confirm_refusal(
     record: impl FnOnce(&plx_os::devcaps::Facet) -> bool,
 ) -> bool {
     match evidence {
-        super::recovery::Evidence::Named => {
+        super::recovery::Evidence::Named | super::recovery::Evidence::Stall => {
             if !ps.readout().native_audio_refused() {
                 return false;
             }
             ps.step_readout(super::readout::ReadoutEvent::Taken {
                 edge: super::readout::Edge::NativeAudioRefused,
             });
-            super::log(&format!("native audio: the pipeline refused {facet:?} ({why})"));
+            if evidence == super::recovery::Evidence::Stall {
+                super::log(&format!("native audio: feed stalled on {facet:?} ({why}), awaiting rescue proof"));
+            } else {
+                super::log(&format!("native audio: the pipeline refused {facet:?} ({why})"));
+            }
         }
         super::recovery::Evidence::Proof => {
             super::log(&format!("open recovery: {facet:?} proved refused (flight landed, video copied)"));
@@ -1359,8 +1360,8 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // watchdog below and before the seek stuck-watchdog further down, which yield to a held landing
     // (they could neither retry the reopen nor reload with the node still sent). The order against
     // `native_audio_stall_fired` matters on a tie: a pipeline that took some video and audio in one
-    // frame and then stopped accepting starts BOTH clocks on the next frame, and the audio verdict
-    // writes an install-wide learned refusal for a fault that may be the Dolby Vision splitter's.
+    // frame and then stopped accepting starts BOTH clocks on the next frame. Let the splitter
+    // recover first so its fault does not trigger an unnecessary audio conversion.
     if let Some(w) = pa.dv_landing_due(now, crate::route::flight_outstanding()) {
         if let Some(target) = withdraw_dolby_vision(ps, pa, &w) {
             settle_reload(
@@ -4348,6 +4349,7 @@ mod flight_tests {
             rig.flight.requests()
         );
 
+        assert_eq!(log.matches("native audio: feed stalled on").count(), 1);
         assert!(!rig.ps.readout().native_audio_refused(), "the watchdog edge was taken");
         let rows = recorded_refusals();
         assert!(rows.is_empty(), "Force has no rescue: {rows:?}");

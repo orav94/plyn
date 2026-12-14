@@ -8,8 +8,8 @@
 //! feed-ahead cap and then never produce a picture or an error. [`Watch`] tells that stall from a
 //! slow server or paused startup by what OUR side holds: both AU queues have data (the demuxer is not
 //! the bottleneck), feeding is open (`feed_open && !seek_holding && !landing_held`), and the pipeline
-//! has accepted nothing new for [`NATIVE_AUDIO_STALL_MS`]. The pump turns a [`Step::Fire`] into the
-//! same learned refusal and recovery flight as the loud failure.
+//! has accepted nothing new for [`NATIVE_AUDIO_STALL_MS`]. [`Step::Fire`] triggers recovery for
+//! this play. Only a clean audio conversion followed by a picture counts toward learning.
 //!
 //! Pure state, no clock and no globals read here: the pump hands in a [`Probe`], so every rule is a
 //! unit test.

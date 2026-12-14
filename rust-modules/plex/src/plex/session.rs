@@ -2255,9 +2255,9 @@ pub struct NativeAudioRefusal {
     /// recorded, which reads as empty and counts as stale (see [`Session::with_native_audio_refusal`]).
     #[serde(default)]
     pub build: String,
-    /// Facet-clean proofs seen on `build` (D6(c)). ABSENT = a refusal that named the codec
-    /// (`type=18 num=200` or the stall, and every row written before S2a): applied at once. Capped
-    /// at [`LEARNED_REFUSAL_PROOFS`].
+    /// Facet-clean proofs seen on `build`, capped at [`LEARNED_REFUSAL_PROOFS`].
+    /// A missing count applies immediately for `type=18 num=200` and legacy rows,
+    /// including stalls recorded before they required proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proofs: Option<u32>,
     #[serde(flatten, default, skip_serializing_if = "OpaqueExtensions::is_empty")]
@@ -3542,7 +3542,7 @@ pub fn learn_hold_hint_taught(taught: HoldHintTaught) -> bool {
 }
 
 /// **The pipeline refused a native audio track and named it** (`type=18 num=200` with the audio fed
-/// natively, or the stall watchdog): record `(this build, codec, channels)` as refused, applied at
+/// natively): record `(this build, codec, channels)` as refused, applied at
 /// once. See [`record_refusal_proof`] for the counted kind. Returns whether a write was queued (a set
 /// that cannot learn and an unstorable facet return false); what the write changes is decided when it
 /// lands, against the record then current.

@@ -91,7 +91,7 @@ only its base layer (`pipeline_carries_dolby_vision`: a Profile 7 Feed converts,
 and a DTS track is declined to Feed on webOS 8+ where `tv.model.edidType` lacks `"dts"` (`EdidDts::Unsupported`,
 which omits `platformSupportDTS` / `"dts-support"` on `GenericPipeline` demuxers) unless a `dts_restore` /
 `dts_restore_plus` patch is installed (`Caps::dts_restored`, `UriDecline::PipelineNoDts`; Feed decodes natively
-or learns a stall). It is
+or recovers from a stall). It is
 NOT the server's decision, which the URI offer is made before (no Media Decision Engine round trip), so a
 file that clears these checks but that the server would still convert is offered all the same. A converted PMS output
 (`qualify_pms`) and any file whose Part carries a subtitle stream, whether or not a subtitle is on (the
@@ -647,10 +647,9 @@ something.
   play loads the combination, is refused once more, and the ladder converts it, one refused Load
   slower. Under Force Direct Play a row in force refuses before any Load: the Forced audio gate
   (`route/plan.rs`, `ForcedFailure::Audio`) reads the attempt's start value, so the read-out names
-  the codec and offers Switch to Auto. **A row is applied only on facet-clean proof** (S2a, #1046):
-  a NAMED refusal
-  (`num=200`, the stall) applies at once (its row has no `proofs`), but the DTS 601 of #695 names no
-  codec, so it is learned the other way. The machine's facet flight lands (`FlightLanded` carries the
+  the codec and offers Switch to Auto. **Learning a refusal** (S2a, #1046)
+  depends on the evidence. A named refusal (`num=200`) applies at once (its row has no `proofs`).
+  A silent stall and the DTS 601 of #695 require two clean rescues. The machine's facet flight lands (`FlightLanded` carries the
   `/decision` lanes, `route::plan::decision_lanes`), and only a flight of an AUDIO facet whose AUDIO lane is `Transcode`
   and whose VIDEO lane is `Copy`/`DirectPlay` (`recovery::proves`) is `Proving`, unless the request
   already showed a picture (a request that played the facet natively proves nothing about it: the
@@ -797,16 +796,17 @@ something.
   `pump` returns before the ladder (`settled_by_foreground`) and `ForegroundLifecycle` settles it as
   #1018's retry (`Prepared`, the Engine retired). A fresh play's synchronous refusal has no
   lifecycle behind it and stays the ladder's. A
-  silent stall is learned too (`play-feed/src/native_stall.rs`, checked in the pump): for surround native Opus
+  silent stall triggers recovery too (`play-feed/src/native_stall.rs`, checked in the pump): for surround native Opus
   (`channels > 2`) and any-width native DTS (`channels > 0`), with Load returned, feeding open
   (`feed_open && !seek_holding && !landing_held`, where `feed_open` requires `eng.stage >= Stage::Playing && FEED_TX.feed_allowed()`), no picture, both AU queues holding data and no
   audio AU accepted for `NATIVE_AUDIO_STALL_MS` (4 s; a slow server has empty queues, and waiting for `loadCompleted` in `Loading` or paused startup/seek holding keeps `feed_open` or `!seek_holding` false so healthy DTS sets never false-fire),
-  the stall is learned and recovered like `type=18` (`LoadRefusal::Stalled`), and never after the first
-  picture. A stall of a combination the attempt already lacks takes the next rung (for a manual Original
+  the pump takes the watchdog edge once (`Evidence::Stall`) and recovers this play
+  (`LoadRefusal::Stalled`). The watchdog stops after the first picture. A stall alone writes
+  nothing. Force Direct Play cannot earn a server conversion proof and may stall again on each play. A stall of a combination the attempt already lacks takes the next rung (for a manual Original
   the both-facets encode while the source's video is still fed and not yet excluded, else the read-out);
   it used to return from the watchdog with nothing done and leave the viewer on "Buffering..." for good
   (TV run G, 2026-10-26). Garbled playback (no stall, no event) still needs a static row. The event log
-  has `native audio: watching`, `STALL, no picture`, the `remembered` line, `devcaps: play start less learned
+  has `native audio: watching`, `STALL, no picture`, a `remembered` line when a row changes, `devcaps: play start less learned
   refusals` (once per play whose start value a stored row narrowed), and once per play the fed packets'
   `max` and `p95` size (the C1's 6-channel Opus decoder stalls at packets of 1536 B and above).
   A learned row records the firmware BUILD it was watched on (`tv::device::Info::build`, nyx's
@@ -817,8 +817,8 @@ something.
   forgotten.
   Debug switches (debug builds, files under `/tmp/<app id>/`, read at app start):
   `plxnative-nativeaudiowide` ignores the last two layers; with `plxnative-nativeaudiolearn` beside it
-  the exclusions stay ignored but refusals are learned and applied (the demo: a stall, a learned row,
-  an automatic server-converted replay); `plxnative-nativeaudioforget` applies no stored row this run
+  the exclusions stay ignored but refusals are learned and applied (the demo uses two clean stall rescues
+  before an automatic server-converted replay); `plxnative-nativeaudioforget` applies no stored row this run
   (a row recorded during the run is stored but does not apply either, until the next launch; the
   request in flight still converts). `plxnative-refuse601` publishes the
   firmware's `type=18 num=601` through `sf_on_event` once per play request, after the Load returned and

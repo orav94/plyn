@@ -59,12 +59,13 @@
 //! them, and an encode's own refusal reads out: it feeds an encoded video and no audio suspect. A Load
 //! the app decoded for never proves a facet, nor does a flight after one (`unprovable`).
 //!
-//! **What the ladder teaches.** A refusal of natively fed audio (`num=200` or the stall) names the
+//! **What the ladder teaches.** A pipeline refusal of natively fed audio (`num=200`) names the
 //! codec, so the same step asks the driver to record it ([`RecoveryEffect::ConfirmRefusal`] with
 //! [`Evidence::Named`]: the install's learner is IO) and then picks its rung; the write is
 //! fire-and-forget, so no answer ever selects a rung (the facet rung is selected by [`suspect`] and
 //! by the loop guard alone: a facet `start` already lacks narrows nothing and gets no flight, so a
-//! stored refusal is never converted twice). A refusal that names nothing (`601`) teaches only
+//! stored refusal is never converted twice). The watchdog's [`Evidence::Stall`] consumes the
+//! native audio edge without a write. Both a stall and a refusal that names nothing (`601`) teach only
 //! through a **proof**: the facet flight of an audio facet landed with PMS answering the converted
 //! lane `transcode` and the other lane `copy`/`directplay` ([`proves`]), and the reload then showed
 //! its first picture ([`State::Proving`], [`Evidence::Proof`]) of a request that had shown none and
@@ -249,9 +250,9 @@ pub struct OpenFacts {
     pub auto_original: bool,
     /// No picture has decoded yet in this Engine (`frames == 0`).
     pub no_frames: bool,
-    /// The natively fed audio this failure names: the pipeline refused it (`type=18 num=200`) or
-    /// swallowed it (the stall). `None` when the failure does not name audio. It asks for the
-    /// learner's write ([`RecoveryEffect::ConfirmRefusal`], [`Evidence::Named`]) and selects no rung.
+    /// The native track identified by the pipeline (`type=18 num=200`) or suspected by the
+    /// watchdog. Both ask the driver to consume the edge via [`RecoveryEffect::ConfirmRefusal`].
+    /// Only [`Evidence::Named`] writes immediately. This fact selects no rung.
     pub native_audio: Option<Facet>,
     /// Forced Direct Play (`route::forced_direct_play`): the viewer asked not to convert.
     pub forced: bool,
@@ -304,9 +305,9 @@ pub enum RecoveryEvent {
 /// What the driver executes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecoveryEffect {
-    /// Record `facet` as refused on this firmware (the install's learner, which is IO and so the
-    /// driver's): a refusal that named it ([`Evidence::Named`], applied at once) or a facet-clean
-    /// rescue ([`Evidence::Proof`], counted). Fire-and-forget: nothing answers.
+    /// Consume a named refusal or stall, or count a clean rescue. The driver records
+    /// [`Evidence::Named`] immediately and counts [`Evidence::Proof`]. [`Evidence::Stall`]
+    /// alone writes nothing. No answer is expected.
     ConfirmRefusal { facet: Facet, evidence: Evidence },
     /// Fly the HLS rollback of the failed Original trial (`dispatch_rollback_rebase`).
     Rollback,
@@ -381,8 +382,10 @@ pub struct Recovered {
 /// What a [`RecoveryEffect::ConfirmRefusal`] rests on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Evidence {
-    /// The refusal names the codec (`num=200` or the stall; `OpenFacts::native_audio`).
+    /// The pipeline names the codec (`num=200` with native audio).
     Named,
+    /// The watchdog suspects the native track. Consume the edge without learning.
+    Stall,
     /// A facet-clean rescue: the facet flight changed only that facet and its reload showed a picture.
     Proof,
 }
@@ -548,7 +551,8 @@ impl OpenRecovery {
                     return Handled::No;
                 }
                 if let Some(facet) = &facts.native_audio {
-                    fx.push(RecoveryEffect::ConfirmRefusal { facet: facet.clone(), evidence: Evidence::Named });
+                    let evidence = if *refusal == LoadRefusal::Stalled { Evidence::Stall } else { Evidence::Named };
+                    fx.push(RecoveryEffect::ConfirmRefusal { facet: facet.clone(), evidence });
                 }
                 (*refusal, facts, self.decide(*refusal, facts), true)
             }
@@ -875,7 +879,8 @@ impl OpenRecovery {
     ///
     /// | state | event | effects, next state |
     /// |---|---|---|
-    /// | `Opening`, `Proving`, `Playing` | `Refused`, facts name native audio `f` | `ConfirmRefusal{f, Named}`, then the ladder's effect; the ladder's state |
+    /// | `Opening`, `Proving`, `Playing` | `Refused` with `Stalled`, native audio `f` | `ConfirmRefusal{f, Stall}` (no write), then the ladder's effect and state |
+    /// | `Opening`, `Proving`, `Playing` | `Refused`, pipeline names native audio `f` | `ConfirmRefusal{f, Named}`, then the ladder's effect; the ladder's state |
     /// | `Opening`, `Proving`, `Playing` | `Refused`, facts `relayed`, first `RelayGone` | `ReopenRelay{played}`, spend the reopen; `Opening` |
     /// | `Opening`, `Proving`, `Playing` | `Refused`, otherwise `relayed` | `NextPlayer{refusal, played}` (after any `ConfirmRefusal`); `Opening` |
     /// | `Opening`, `Proving`, `Playing` | `Refused`, otherwise | the ladder below (`Playing` and `Opening` rule alike: the facts say which Engine failed; a pending proof is dropped) |
@@ -1078,15 +1083,8 @@ mod tests {
         RecoveryEffect::ConfirmRefusal { facet, evidence: Evidence::Proof }
     }
 
-    // The baseline has no Stall variant yet. Check the emitted evidence by name
-    // so this regression compiles before the machine gains the new variant.
-    fn assert_stall(effects: &[RecoveryEffect], next: RecoveryEffect) {
-        let [RecoveryEffect::ConfirmRefusal { facet, evidence }, action] = effects else {
-            panic!("expected a stall and its recovery action: {effects:?}");
-        };
-        assert_eq!(facet, &opus6());
-        assert_eq!(action, &next);
-        assert_eq!(format!("{evidence:?}"), "Stall");
+    fn stall(facet: Facet) -> RecoveryEffect {
+        RecoveryEffect::ConfirmRefusal { facet, evidence: Evidence::Stall }
     }
 
     fn named(facet: Facet) -> RecoveryEffect {
@@ -2155,8 +2153,8 @@ mod tests {
             run(&mut m, refused(LoadRefusal::Stalled, names_opus(facts(false, auto, true)))).1
         };
         let read_out = RecoveryEffect::ShowError { refusal: LoadRefusal::Stalled };
-        assert_stall(&stalled(false), read_out);
-        assert_stall(&stalled(true), RecoveryEffect::StartAutoHls);
+        assert_eq!(stalled(false), [stall(opus6()), read_out], "the stall edge is taken, the rung is the read-out");
+        assert_eq!(stalled(true), [stall(opus6()), RecoveryEffect::StartAutoHls]);
     }
 
     #[test]
@@ -2279,9 +2277,9 @@ mod tests {
             let mut m = OpenRecovery::new(Arc::new(opus_start().without(&opus6())));
             run(&mut m, refused(LoadRefusal::Stalled, names_opus(facts(pending, auto, true)))).1
         };
-        assert_stall(&stalled(false, false), RecoveryEffect::ShowError { refusal: LoadRefusal::Stalled });
-        assert_stall(&stalled(true, false), RecoveryEffect::Rollback);
-        assert_stall(&stalled(false, true), RecoveryEffect::StartAutoHls);
+        assert_eq!(stalled(false, false), [stall(opus6()), RecoveryEffect::ShowError { refusal: LoadRefusal::Stalled }]);
+        assert_eq!(stalled(true, false), [stall(opus6()), RecoveryEffect::Rollback]);
+        assert_eq!(stalled(false, true), [stall(opus6()), RecoveryEffect::StartAutoHls]);
     }
 
     /// A machine in each state, built through its own events: `Opening`, `Proving` (the facet flight
@@ -2610,7 +2608,7 @@ mod tests {
     fn a_named_native_audio_refusal_reports_that_audio() {
         let mut m = OpenRecovery::new(opus_start());
         let (_, fx) = run(&mut m, refused(LoadRefusal::Stalled, names_opus(facts(false, false, true))));
-        assert_stall(&fx, RecoveryEffect::ConvertFacet { facet: opus6(), flight: 1 });
+        assert_eq!(fx, [stall(opus6()), RecoveryEffect::ConvertFacet { facet: opus6(), flight: 1 }]);
         run(&mut m, landed());
         let (_, fx) = run(&mut m, RecoveryEvent::FirstPicture);
         assert_eq!(fx, [recovered(Rung::Facet, LoadRefusal::Stalled, Some(opus6()))]);
