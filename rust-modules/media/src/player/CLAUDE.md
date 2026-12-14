@@ -68,6 +68,9 @@ resources closed through `route::retire_replaced_play`, its object's `Unload` of
 queued behind that release, and `begin_resume`'s open target waits in
 `PlayerAdapter::hold_next_open` until that teardown has reset the session.
 The queue, Up Next and the playing item stay available while a viewer edit resolves.
+At the landing `pump_play` refreshes the resume and pause goal from the outgoing attempt.
+Only a confirmed replacement in the requested direction writes a Relay choice, through the
+same start confirmation and loop drain as the pre-play track pick.
 Cancellation restores the running request's offers. An unplayable edit over a running Feed takes
 the same path before its verdict or identities can displace that play. The discarded plan's
 server resources are retired. A withdrawn edit leaves no pause goal for the next title.
@@ -915,9 +918,9 @@ something.
   sink pts also carries the PCM lead of the next bullet, added after the division).
   A speed change is a seek to the viewer's own position marked with the readout's `rate_reload`, and while the speed is not
   1x every direct-play seek reloads in every mode (`pump::seek_must_reload`). The readout's `play_rate_permille` is
-  the rate the session OFFERS its next Load (`session_rate_for` lowers it to 1x when the playback does not offer
-  the pick; the viewer's intent is the session's `requested_rate_permille` and survives that) and persists across
-  reloads; `applied_rate_permille` is the current pipeline's and is reset by `reset_session`. The feed throttle's run-on reads the applied one (`FeedPace::reference_at`).
+  the rate the session offers its next Load. When the Feed cannot carry the pick, `session_rate_for`
+  returns both the offer and `requested_rate_permille` to 1x and queues a single Normal notice.
+  A later route can offer speed again. The selected rate persists across other reloads, while `applied_rate_permille` is the current pipeline's and is reset by `reset_session`. The feed throttle's run-on reads the applied one (`FeedPace::reference_at`).
 - **A Load that declares `"audio":"PCM"` on one of LG's audio stacks has its audio fed later than the
   picture it belongs with, by an amount the stack decides; a set with no lead (`adecsink` on 2016/2017, not
   determined; Realtek; MStar; an unknown stack) gets none at all** (#1086, #1088, #1092, #1093; FLAC and every other app-decoded codec (a DTS the app decodes under the lossy gate

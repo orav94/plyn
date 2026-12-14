@@ -40,13 +40,20 @@ audio or a container Standard would not play, a Quality or link that forbids the
 subtitle the server would burn, or one the relay declined by design, lists no switch). It reads
 **On** while the play is relayed and **Off** while it is not.
 
-Flipping it remembers the choice for the show (an episode's show; a movie's own item) in the
-profile's `relay_choices` memory ([`playback-settings.md`](playback-settings.md#relay-pc-shader-relay)),
-and reloads the title where the viewer was, paused if they were, at their speed and with their
-track picks, through the menu's one reload door (`route::request_viewer_reconfigure`,
-`ViewerReconfigure::Relay`, the one Quality and Speed use). Off plays it without the relay; On asks
-the relay afresh (a new play request, so even a relay that failed earlier in the play is asked again), and if the relay is unavailable or declines, the play goes on without it and the
-relay's notice says why. The remembered choice outranks the library selection in both directions: a
+While the flip resolves, the switch stays on the current route and is disabled. Another
+press cannot start a second flip. The menu's reload door (`route::request_viewer_reconfigure`,
+`ViewerReconfigure::Relay`) keeps the tracks and starts the replacement at the position and
+pause state the outgoing player reports when the plan lands, including a seek made during
+the wait. The request's original values are the fallback when there is no live sample.
+A Feed that cannot play the selected speed starts at Normal (1×), resets the speed pick and
+shows a Playback speed notice.
+
+Off plays without the relay. On asks the relay afresh, even if it failed earlier in the play.
+If it is unavailable or declines, playback continues without it and the relay's notice says why.
+Only a confirmed start in the requested direction updates the show's choice (a movie's own item)
+in the profile's [`relay_choices` memory](playback-settings.md#relay-pc-shader-relay).
+Cancellation, failure and a fallback in the other direction leave that choice alone.
+The remembered choice outranks the library selection in both directions: a
 show marked "never" is not relayed from a selected library, and a show marked "relay" is relayed
 from a library that is not selected. Every other qualification rule still applies.
 
@@ -71,9 +78,8 @@ not yet. Its page lists Automatic and the six modes, the stored one checked.
 A pick (`route::set_relay_preset`, the one place the key and the pointer both reach) does nothing
 when it equals the stored value, except that a fixed preset the relay is not playing (stored while
 another reload was in flight) is asked for again. Any other pick is stored first, so the check is truthful whatever
-follows; then, while the play is relayed, the same title is asked of the relay again at the viewer's
-position, paused if they were, at their speed and with their track picks, through the menu's one
-reload door (`ViewerReconfigure::RelayPreset`), unless the pick names the preset already playing
+follows; then, while the play is relayed, the same title is asked of the relay again with the same landing position, pause, speed and track rules as the switch,
+through the menu's one reload door (`ViewerReconfigure::RelayPreset`), unless the pick names the preset already playing
 (names compare whole: `A` is not `A+A`). Automatic always asks again: what the relay would choose is
 the relay's to say. A re-plan refused because another one is in flight leaves the play as it is,
 with the value stored for the next play. Nothing is remembered per show or per play.
