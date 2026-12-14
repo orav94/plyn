@@ -2185,8 +2185,8 @@ mod uri_boot_tests {
     /// trip parks attempt A and the restore plays the item again as B, a new session. A's `stopped` used to be a side effect of
     /// B's first report (the retired-session mechanism of #1236 reports it at the NEW report's position), so the server saw A
     /// stopped after B played and at B's time (the emulator's mock: `timeline A playing 9377`, `playQueue B`, `transcode stop A`,
-    /// `timeline A stopped time=15588`, `timeline B playing 15588`). The park itself reports nothing, as the webOS Feed's suspend
-    /// does (a Feed's engine goes on under the same session); the retire reports A's stop, carrying A's saved position, before the
+    /// `timeline A stopped time=15588`, `timeline B playing 15588`). The park can report `paused` on either backend.
+    /// Retirement reports A's stop, carrying A's saved position, before the
     /// second resolve starts. The stop and the resolve are two workers, so the order the mock sees rests on the restore's
     /// `drain_previous` (the resolve drains the stop worker first), not on the workers' speed: with the stop worker slowed by 400 ms
     /// this test failed before that and passes after it.
@@ -2253,7 +2253,7 @@ mod uri_boot_tests {
         assert!(rig.app.player.lifecycle.awaiting_load(), "the session is parked");
         let stops = |rig: &Rig| rig.requests.lock().unwrap().iter()
             .filter(|r| r.contains("/:/timeline") && r.contains("state=stopped")).cloned().collect::<Vec<_>>();
-        assert!(stops(&rig).is_empty(), "the park reports nothing");
+        assert!(stops(&rig).is_empty(), "the park sends no stopped report");
         super::end_playback_for_exit(&mut rig.app.player.session, &mut rig.app.adapters.player);
         plx_media::route::drain_scrobble();
         let all = rig.requests.lock().unwrap().clone();

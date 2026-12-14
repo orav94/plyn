@@ -131,6 +131,15 @@ struct RetryContext {
     sub_mode: SubMode,
 }
 
+/// Inputs a cancelled resolve cannot recover from the last landed route.
+/// A fresh launch has no retry context. The queue shares its rows with the
+/// worker until a landing replaces this session or the visit ends.
+struct PendingResolve {
+    retry: Option<RetryContext>,
+    queue: Option<super::queue_navigation::QueueContinuation>,
+    same_episode_feed_retry: bool,
+}
+
 /// Everything the main thread needs to resolve and render the playback in progress, in one struct.
 ///
 /// **Owned by [`crate::player::machine::Player`], a field of `App`, and reached ONLY as a
@@ -258,6 +267,8 @@ pub struct PlaybackSession {
     /// Written synchronously by [`request_play`] rather than by [`apply_plan`], because the
     /// server can refuse before a playable plan exists.
     request: Option<PlaybackRequest>,
+    /// Retained across a park with the descriptor, never published to screens.
+    pending_resolve: Option<Box<PendingResolve>>,
     /// Resume target which has not yet been proven by a presented frame.  It survives a refused
     /// retry plan so the next quality choice does not restart a two-hour film at zero; cleared by
     /// [`confirm_resume_presented`] once the replacement actually shows a frame.
@@ -2176,6 +2187,7 @@ impl PlaybackSession {
         finished: false,
         repair_status: plx_os::tv::native_video::State::Idle,
         request: None,
+        pending_resolve: None,
         requested_resume_ns: 0,
         url: String::new(),
         tsession: String::new(),
@@ -2271,9 +2283,8 @@ impl PlaybackSession {
     /// from inside a draw), the loop publishes this copy into the rig once per frame, exactly as
     /// `capture_views` publishes every store's snapshot beside it.
     ///
-    /// **Everything except [`queue`](Self::queue).** The PlayQueue rows are the only unbounded
-    /// field and nothing outside this module reads them ([`with_queue`] has no caller in `ui/`,
-    /// `screens/` or `app/`), so they are the one thing a per-frame copy must not carry. The
+    /// PlayQueue rows stay with the owner, both in [`queue`](Self::queue) and in
+    /// the pending resolve's continuation. Neither belongs in the per-frame copy. The
     /// destructuring is deliberate and load-bearing: adding a field to [`PlaybackSession`] without
     /// deciding whether a screen may see it FAILS THE BUILD here rather than silently publishing
     /// it or silently dropping it.
@@ -2306,6 +2317,7 @@ impl PlaybackSession {
             finished,
             repair_status,
             request,
+            pending_resolve: _,
             requested_resume_ns,
             url,
             tsession,
@@ -2422,6 +2434,7 @@ impl PlaybackSession {
             finished: *finished,
             repair_status: *repair_status,
             request: request.clone(),
+            pending_resolve: None,
             requested_resume_ns: *requested_resume_ns,
             url: url.clone(),
             tsession: tsession.clone(),
@@ -2669,6 +2682,7 @@ pub(crate) fn retire_stopped_playback(ps: &mut PlaybackSession, kind: StopKind) 
         // a successful reopen whose recovery ladder remembers that handoff.
         retire_relay(ps.relay_close.take());
         ps.request = None;
+        ps.pending_resolve = None;
         ps.held_pick = None;
         // the visit is over: nothing is left to prove, undo or write again of its start's selection PUT (a
         // replacement keeps it, for the retry it serves)
@@ -3065,8 +3079,8 @@ struct ReportedTimeline {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimelineLease {
     engine_epoch: u64,
-    /// Every stop announced before this Engine was published must finish its final old-playback
-    /// timeline effect before this reporter may send the replacement playback's first update.
+    /// Stops and park pauses announced before this Engine was published
+    /// must finish before its reporter sends the first update.
     required_stop: u64,
 }
 
@@ -10017,6 +10031,7 @@ impl BeforeEdit {
         ps.carried_selection = self.selection;
         ps.sub_mode = self.sub_mode;
         ps.pending_queue = None;
+        ps.pending_resolve = None;
         ps.resolve_failed = false;
         if let Some(lang) = self.forced_lang {
             if let Some(ctx) = &mut ps.track_ctx { ctx.forced_lang = lang; }
@@ -10132,7 +10147,72 @@ pub(crate) fn replaced_play_report(ps: &PlaybackSession, position_ns: i64) -> Op
     (!ids.rk.is_empty()).then(|| (ids.rk.clone(), position_ns / 1_000_000, dur / 1_000_000))
 }
 
+/// A re-plan waiting on its resume still presents the outgoing Engine. Suspend
+/// stops that Engine and the replacement has yet to earn a timeline of its own.
+pub fn park_report_duration_ns(ps: &PlaybackSession) -> Option<i64> {
+    if replaced_play_held(ps) || preview_request(ps) || is_live(ps)
+        || crate::player::is_started(ps) != Some(true) {
+        return None;
+    }
+    crate::player::duration_ns(ps).filter(|d| *d > 0)
+}
+
+/// The park has invalidated the old reporter's lease. Queue its final sample
+/// before another Engine can acquire a lease, retaining all playback resources.
+pub fn report_parked(ps: &PlaybackSession, saved_ns: i64, duration_ns: i64) {
+    let Some(client) = cur_client(ps) else { return };
+    let rating_key = cur_rk(ps);
+    let playback = sess(ps);
+    if rating_key.is_empty() || playback.is_empty() { return; }
+    let active = worker_ticket();
+    let session = if active.encoder().is_empty() { playback.clone() } else { active.encoder().to_owned() };
+    let report = TimelineSnapshot {
+        sid: cur_sid(ps), live: None, rating_key, playback, session,
+        state: plx_plex::plex::TimelineState::Paused,
+        time_ms: saved_ns / 1_000_000,
+        duration_ms: duration_ns / 1_000_000,
+        play_queue_id: pq_id(ps),
+        play_queue_item_id: pq_item_id(ps),
+        audio_stream_id: cur_audio_sid(ps),
+        subtitle_stream_id: cur_sub_sid(ps),
+        reported_session: None,
+    };
+    spawn_retirement(vec![StopWork::Pause(Box::new(PauseWork {
+        client, report, _token_hold: client.hold_token_for_teardown(),
+        fence: TIMELINE_STOP_FENCE.announce(),
+    }))]);
+}
+
+struct PauseWork {
+    client: &'static plx_plex::plex::Client,
+    _token_hold: plx_plex::plex::TeardownTokenHold,
+    report: TimelineSnapshot,
+    fence: TimelineStopCompletion,
+}
+
+impl PauseWork {
+    fn run(self) {
+        let r = self.report;
+        {
+            // A detached reporter already posting finishes first. Pause the row
+            // it actually reported, even if an encoder changed just before Home.
+            // The next report or stop still owns any change of reporting id.
+            let _effect = TIMELINE_EFFECT.lock().unwrap_or_else(|e| e.into_inner());
+            if !crate::player::server_stop_for(&r.playback) {
+                let previous = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner())
+                    .reported_session_of(r.sid, &r.rating_key);
+                let id = previous.as_deref().unwrap_or(&r.session);
+                let ok = self.client.timeline(&r.wire(id, r.state, false));
+                note_reported_session(r.sid, &r.rating_key, id);
+                if !ok { plx_base::eventlog::log("timeline paused at park failed"); }
+            }
+        }
+        self.fence.finish();
+    }
+}
+
 enum StopWork {
+    Pause(Box<PauseWork>),
     Plex(Box<ScrobbleWork>),
     Relay(RelayClose),
 }
@@ -10140,6 +10220,7 @@ enum StopWork {
 impl StopWork {
     fn run(self) {
         match self {
+            Self::Pause(work) => work.run(),
             Self::Plex(work) => work.run(),
             Self::Relay(close) => close.run(),
         }
@@ -10431,7 +10512,7 @@ impl TimelineStopFence {
             .announced
     }
 
-    /// Every announced stop has completed. Vacuously true before the first announce.
+    /// All announced stops and park pauses have completed. Vacuously true before the first announce.
     fn landed(&self) -> bool {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.completed >= state.announced
@@ -10444,7 +10525,7 @@ impl TimelineStopFence {
         }
     }
 
-    /// [`Self::wait`] for at most `bound`; whether every stop up to `required` had completed by then.
+    /// [`Self::wait`] for at most `bound`; whether all reports through `required` completed.
     fn wait_for(&self, required: u64, bound: std::time::Duration) -> bool {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let (state, _) = self
@@ -10503,23 +10584,18 @@ pub fn scrobble_settled() -> bool {
     SCROBBLE_JOIN.settled()
 }
 
-/// Whether the last announced `state=stopped` timeline report has been *attempted or abandoned*:
-/// the worker has finished its POST (answered, failed or timed out), or the work was dropped
-/// (panic, thread refusal). It does NOT mean the server accepted it.
+/// Whether every announced stop and park pause has been attempted or
+/// abandoned. A failed POST or dropped job also completes the fence. With no
+/// announcements it is already complete.
 ///
-/// Earlier than [`scrobble_settled`], which also waits for the server-side `transcode_stop` round
-/// trip that follows the POST (up to a full PMS timeout, ~17 s, on a slow server). A re-read of
-/// the item only needs the resume point, so the post-playback refreshes gate on this one.
-///
-/// **It reads true when no stop was announced at all** (nothing playing, a reporter-less preview,
-/// or a stop with nothing to post), so it is only meaningful behind an owed flag that
-/// `exit_player` sets *after* [`scrobble_stop`] announced the fence on the same (main) thread
-/// (`App::refresh_hubs`). Non-blocking.
+/// A refresh only needs the resume point. Unlike [`scrobble_settled`] this
+/// check does not wait for a later transcode stop round trip. The frame loop
+/// checks it when [`scrobble_stop`] or a prior park may have queued work.
 pub fn timeline_stop_landed() -> bool {
     TIMELINE_STOP_FENCE.landed()
 }
 
-/// Wait, for at most `bound`, until every `state=stopped` report announced up to generation
+/// Wait, for at most `bound`, until every stop or park pause announced up to generation
 /// `required` (a value of [`timeline_stops_announced`]) has been attempted or abandoned, and say
 /// whether it had. For a read that must see what that stop reported (the queue window's per-episode
 /// resume points, [`queue_navigation::QueueContinuation::refreshed`]); a bound, because it runs on
@@ -10528,9 +10604,9 @@ pub(super) fn wait_for_timeline_stop(required: u64, bound: std::time::Duration) 
     TIMELINE_STOP_FENCE.wait_for(required, bound)
 }
 
-/// How many `state=stopped` reports have ever been announced. A caller that remembers the value it
-/// last saw can tell whether an exit announced one of its own (the count moved) or ended a play
-/// that never started and reported nothing.
+/// Number of stops and park pauses announced to the timeline fence. A change
+/// since the last refetch can include an earlier park even when the exit
+/// itself had nothing to report.
 pub fn timeline_stops_announced() -> u64 {
     TIMELINE_STOP_FENCE.announced()
 }
@@ -12802,7 +12878,7 @@ fn leave_a_cached_default_the_set_cannot_decode(
 
 /// Common async request transaction. A retry waits for the real stop's PMS work on THIS worker
 /// before asking the server to start another encoder. Ordinary requests do not synchronously drain;
-/// a replacement timeline lease still waits for any stop announced before its publication.
+/// a replacement timeline lease still waits for earlier stops and park pauses.
 fn request_play_inner(
     ps: &mut PlaybackSession,
     meta: &mut plx_data::stores::metadata::MetadataStore,
@@ -13046,11 +13122,13 @@ fn request_play_with_queue(
         if retry.is_none() { ps.clear_reconfigure_pause_goal(); }
     }
     let repeated_edit = reconfiguring && trace_generation.is_some();
+    // An interrupted first launch is still the same logical request, even
+    // though its foreground resolve must plan as fresh.
     let continuing = repeated_edit || same_episode_feed_retry
+        || matches!(origin, crate::player::report::AttemptOrigin::Resume)
         || (retry.is_some() && matches!(origin,
             crate::player::report::AttemptOrigin::AutoHandoff
-            | crate::player::report::AttemptOrigin::Recovery
-            | crate::player::report::AttemptOrigin::Resume));
+            | crate::player::report::AttemptOrigin::Recovery));
     let metric_request = if continuing {
         ps.metric_request.unwrap_or_else(||
             crate::player::backend::LogicalRequestId::new(accepted_revision))
@@ -13116,6 +13194,9 @@ fn request_play_with_queue(
         if !same_episode_feed_retry { s.begin_attempt(caps); }
         s.attempt_origin = origin;
         s.request = Some(request.clone());
+        s.pending_resolve = Some(Box::new(PendingResolve {
+            retry, queue: queue.clone(), same_episode_feed_retry,
+        }));
         // A retry resumes where its context says; a new play where the viewer asked
         // ([`request_fresh`]); a preview from the beginning.
         s.requested_resume_ns = if request.preview {
@@ -13499,7 +13580,7 @@ pub fn restore_uri_original(ps: &mut PlaybackSession,
     if parked_final_report.is_some() {
         // The parked attempt ends here, and the server hears it at its own position: the ordered stop worker posts A's `stopped`
         // timeline and then stops its transcode, and its fence holds the replacement's reporter behind the first (the resolve drains the worker, below). The park
-        // reported nothing, as a Feed's suspend does, and without this the retired-session mechanism of the next report
+        // can report paused. Without this stop the retired-session mechanism of the next report
         // (`report_timeline`) would post A's stop late, at the REPLACEMENT's position. Nothing else owns the encoder of a parked
         // session, so the worker takes it whether or not the ticket still names it.
         scrobble_stop(ps, parked_final_report, None);
@@ -13724,6 +13805,26 @@ fn apply_retry_enhancement(env: &mut ResolveEnv, retry: RetryContext) {
     if retry.suppress_enhancement {
         env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
     }
+}
+
+/// Reissue the resolve interrupted by Home. The descriptor and inputs
+/// belong to the accepted request, even when the preceding title left a
+/// different Direct Play mode or an enhanced audio contract on the session.
+/// Only a real retry carries retry overrides. The foreground claim supplies
+/// the target, including any room rejoin while the request was parked.
+pub fn reissue_parked_request(
+    ps: &mut PlaybackSession,
+    meta: &mut plx_data::stores::metadata::MetadataStore,
+    resume_ns: i64,
+) -> bool {
+    let (Some(request), Some(inputs)) = (ps.request.clone(), ps.pending_resolve.as_deref()) else {
+        return false;
+    };
+    let resume_ns = if request.live.is_some() { 0 } else { resume_ns };
+    let retry = inputs.retry.map(|r| RetryContext { resume_ns, ..r });
+    request_play_with_queue(ps, meta, ps.attempt_caps(), request, retry, None, true,
+        crate::player::report::AttemptOrigin::Resume, inputs.queue.clone(),
+        inputs.same_episode_feed_retry, None, resume_ns)
 }
 
 /// `overrides` is what the viewer's recovery changes about this retry ([`begin_recovery`] answers it): its
@@ -14412,6 +14513,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             finished: false,
             repair_status: plx_os::tv::native_video::State::Idle,
             request,
+            pending_resolve: None,
             requested_resume_ns,
             url: plan.url,
             tsession: plan.tsession,
@@ -17195,9 +17297,8 @@ pub(crate) fn report_timeline_detailed(
     t_ms: i64,
     d_ms: i64,
 ) -> TimelineReportOutcome {
-    // This lease belongs to a replacement Engine only after every stop synchronously announced
-    // before its publication has joined the old reporter and attempted old `stopped`. Old leases
-    // captured an earlier generation and never wait on the stop worker which is joining them.
+    // A new Engine waits for stops and park pauses announced before this
+    // lease was published. Older leases never wait on the worker joining them.
     TIMELINE_STOP_FENCE.wait(lease.required_stop);
     let _effect = TIMELINE_EFFECT.lock().unwrap_or_else(|e| e.into_inner());
     let report = match timeline_snapshot(lease, state, t_ms, d_ms) {

@@ -931,7 +931,8 @@ pub(super) fn release_server_stopped_engine(
 
 /// Suspend for an app-switch: tear the pipeline down (webOS reclaims the video plane while we're
 /// backgrounded) but PRESERVE the playback session: keep the URL and the transcode session, and
-/// post no `stopped` for it. This makes the foreground restore a clean same-item reload
+/// post no `stopped` for it. After this teardown the app queues a paused report
+/// for a started play. The foreground restore can use the same-item reload
 /// (begin_resume + start_bufferfeed), the known-good path, instead of resurrecting a stopped session.
 /// The one play a suspend does end is a play a re-plan replaced and still holds
 /// (`route::ReplacedPlay`, an app switch while the landed resume flies). The Engine or URI attempt
