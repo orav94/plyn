@@ -188,9 +188,10 @@ The outcome is recorded on the plan (`Plan::relay`), with whether the contract s
 - **When the television stops reading**, the relay keeps the session. A paused player keeps its
   stream open and the session with it. Once no stream has been open for a minute, the relay
   pauses the session's encoding and keeps its cache; the next request resumes it. A reader that
-  vanishes without closing its connection (the set's power pulled) is noticed once the
-  connection has gone 400 s (about 6.5 to 7 minutes) with data outstanding and no
-  acknowledgement; its stream then ends like a closed one. A session no stream has used for
+  vanishes without closing its connection (the set's power pulled) is noticed once at least
+  400 s (about 6.5 to 7 minutes) have passed since the connection's last acknowledgement while
+  a keepalive probe or a retransmission is still unanswered; its stream then ends like a closed
+  one. A session no stream has used for
   the relay's `idle_s` ends.
 - **Seeks** are in place, like any direct play. The in-place seek watchdog gives a relayed play
   4000 ms before it retries (`RELAYED_SEEK_STUCK_MS`), since a cold relay seek takes about 2 s;
