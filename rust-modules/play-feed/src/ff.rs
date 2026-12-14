@@ -2319,21 +2319,34 @@ pub fn stream_origin_ns(start_time_us: i64, input: NalInput) -> i64 {
     }
 }
 
-/// Matroska's Segment Duration includes the leading timestamps. MOV/MP4
-/// already reports elapsed time after an empty leading edit. Use the demuxer
-/// FFmpeg selected, since a part's URL need not name its container.
+/// Matroska's Segment Duration includes the leading timestamps. For MOV,
+/// mov_read_stts sets nb_frames from the sample table and an empty leading
+/// edit leaves duration relative. A fragment-only capture has no samples in
+/// that table. mov_read_trun extends duration to the fragment's end DTS.
 ///
-/// Safety: `fmt` is an open input. In bundled libavformat 63 (FFmpeg 9.1,
-/// avformat.h), AVInputFormat begins with const char *name on both ABIs.
-/// The demuxer owns this NUL-terminated comma-separated list of short names.
-unsafe fn is_matroska(fmt: *const AVFormatContext) -> bool {
+/// Safety: `fmt` is open and `video` is its selected stream. Host and TV
+/// both use bundled libavformat 63. In its avformat.h, AVInputFormat starts
+/// with the demuxer's NUL-terminated list of short names. AVStream.nb_frames
+/// precedes metadata by an i64, two 32-bit integers and an AVRational on
+/// both ABIs (offset 48 on ARM, 56 on the host).
+unsafe fn duration_includes_origin(fmt: *const AVFormatContext, video: *const AVStream) -> bool {
     let input = (*fmt).iformat;
     if input.is_null() {
         return false;
     }
     let name = *input.cast::<*const std::ffi::c_char>();
-    !name.is_null() && std::ffi::CStr::from_ptr(name).to_bytes()
-        .split(|&b| b == b',').any(|part| part == b"matroska")
+    if name.is_null() {
+        return false;
+    }
+    let mut names = std::ffi::CStr::from_ptr(name).to_bytes().split(|&b| b == b',');
+    names.any(|part| match part {
+        b"matroska" => true,
+        b"mov" => {
+            const OFF_STREAM_NB_FRAMES: usize = OFF_STREAM_METADATA - 24;
+            *video.cast::<u8>().add(OFF_STREAM_NB_FRAMES).cast::<i64>() == 0
+        }
+        _ => false,
+    })
 }
 
 /// FFmpeg owns the packet layout and payload, including any side data. Keep the
@@ -8038,8 +8051,12 @@ pub fn demux(
                 // Publish once, on the same clock as the queued tails. The
                 // readout and seek bar both consume this duration directly.
                 let duration_ns = dur.saturating_mul(1000);
-                let duration_ns = if origin_ns > 0 && nal_input != NalInput::StartCodes && is_matroska(fmt) {
-                    duration_ns.saturating_sub(origin_ns).max(0)
+                // A short file with no declared duration can have an elapsed
+                // estimate from the probe. It cannot end before its origin.
+                let duration_ns = if origin_ns > 0 && duration_ns > origin_ns
+                    && nal_input != NalInput::StartCodes && duration_includes_origin(fmt, vst)
+                {
+                    duration_ns - origin_ns
                 } else {
                     duration_ns
                 };
