@@ -210,7 +210,8 @@ pub(super) fn halt_preview_now(
 }
 
 /// Queue a play for [`drain_held_feature`] to perform once a still-abandoning preview's Load
-/// thread has actually released the engine. `halt_preview`/`halt_preview_now` only STARTS
+/// thread has actually released the engine. If that wait expires, the drain shows the ordinary
+/// native Load timeout and later Plays take that same refusal without entering the queue. `halt_preview`/`halt_preview_now` only STARTS
 /// abandonment — the preview may still hold a physical feed session installed for a moment after, and
 /// starting a second Load against that installed engine hits the double-start conflict guard
 /// and refuses instead of queuing. Every caller that can reach a still-occupied preview
@@ -355,17 +356,34 @@ pub(super) fn clear_engine_for_play(
     }
 }
 
+/// The same refusal as a start behind a parked Load. There is no feature request to
+/// settle and the preview still owns its engine, so only present the failure.
+fn refuse_overdue_play(
+    ps: &mut plx_media::route::PlaybackSession,
+    pages: &mut plx_ui::dispatch::Dispatcher<bridge::AppHost>,
+    bridge: &mut bridge::Bridge,
+    ret: Option<ReturnState<u32, PageMemory>>,
+) {
+    ps.native_start_refused = Some(plx_media::route::StartRefusal::LoadTimeout);
+    super::playback::enter_player(pages, bridge, super::playback::Origin::Here, ret);
+}
+
 fn drain_held_feature(app: &mut App) {
     if HELD_FEATURE.with(|slot| slot.borrow().is_none()) {
         return;
     }
     let mounted = super::bridge::player(&app.pages).is_some();
-    if !clear_engine_for_play(&mut app.player.session, &mut app.adapters.player, mounted) {
+    let overdue = plx_media::player::preview::load_overdue();
+    if !overdue && !clear_engine_for_play(&mut app.player.session, &mut app.adapters.player, mounted) {
         return;
     }
     let held = HELD_FEATURE.with(|slot| slot.borrow_mut().take());
     let Some(held) = held else { return };
     let mut bridge = app.runtime.bridge(&mut app.bridge);
+    if overdue {
+        refuse_overdue_play(&mut app.player.session, &mut app.pages, &mut bridge, held.ret);
+        return;
+    }
     if !request_play_intent(&mut app.player.session, bridge.metadata_mut(), &held.play, held.resume_ns) {
         return;
     }
@@ -741,6 +759,10 @@ fn content_command(app: &mut ScreenCommandApp<'_, '_>, source: MachineId, reques
                 app.theme_music.stop_immediate();
                 let mounted = bridge::player(&app.pages).is_some();
                 if !clear_engine_for_play(&mut app.player.session, &mut app.adapters.player, mounted) {
+                    if plx_media::player::preview::load_overdue() {
+                        refuse_overdue_play(&mut app.player.session, app.pages, app.bridge, Some(ret));
+                        return AppCommandOutcome::Refused;
+                    }
                     hold_feature(play, resume_ns, Some(ret));
                     return AppCommandOutcome::Completed;
                 }
