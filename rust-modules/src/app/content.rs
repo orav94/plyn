@@ -209,15 +209,9 @@ pub(super) fn halt_preview_now(
     }
 }
 
-/// Queue a play for [`drain_held_feature`] to perform once a still-abandoning preview's Load
-/// thread has actually released the engine. If that wait expires, the drain shows the ordinary
-/// native Load timeout and later Plays take that same refusal without entering the queue. `halt_preview`/`halt_preview_now` only STARTS
-/// abandonment — the preview may still hold a physical feed session installed for a moment after, and
-/// starting a second Load against that installed engine hits the double-start conflict guard
-/// and refuses instead of queuing. Every caller that can reach a still-occupied preview
-/// (an ordinary page Play, and the item menu's Play Trailer) must hold through here rather
-/// than call `request_play`/`start_playback` directly.
-pub(super) fn hold_feature(
+/// Hold the latest Play until the preview releases its engine or the wait expires.
+/// Only [`play_feature_with`] queues a new play. A Load already overdue refuses it immediately.
+fn hold_feature(
     play: plx_screens::registry::PlayIntent,
     resume_ns: i64,
     ret: Option<ReturnState<u32, PageMemory>>,
@@ -354,6 +348,38 @@ pub(super) fn clear_engine_for_play(
             true
         }
     }
+}
+
+/// A halt can leave the preview's Load in firmware. Decide before issuing a request,
+/// while the preview still owns its session and the page still owns its return spot.
+/// A held play counts as accepted. A refused request leaves the page in place except
+/// for the native timeout, which opens the existing failure read-out.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn play_feature_with<R: super::playback::PlaybackResources>(
+    ps: &mut plx_media::route::PlaybackSession,
+    pa: &mut plx_media::player::adapter::PlayerAdapter,
+    pages: &mut plx_ui::dispatch::Dispatcher<bridge::AppHost>,
+    bridge: &mut bridge::Bridge,
+    resources: &mut R,
+    play: plx_screens::registry::PlayIntent,
+    resume_ns: i64,
+    hud_ms: u32,
+    ret: Option<ReturnState<u32, PageMemory>>,
+) -> bool {
+    if !clear_engine_for_play(ps, pa, bridge::player(pages).is_some()) {
+        if plx_media::player::preview::load_overdue() {
+            refuse_overdue_play(ps, pages, bridge, ret);
+            return false;
+        }
+        hold_feature(play, resume_ns, ret);
+        return true;
+    }
+    if !request_play_intent(ps, bridge.metadata_mut(), &play, resume_ns) {
+        return false;
+    }
+    super::playback::start_playback_with(ps, pa, resume_ns, super::playback::Origin::Here,
+        hud_ms, ret, pages, bridge, resources);
+    true
 }
 
 /// The same refusal as a start behind a parked Load. There is no feature request to
@@ -757,30 +783,15 @@ fn content_command(app: &mut ScreenCommandApp<'_, '_>, source: MachineId, reques
             }
             ContentReq::Play { play, resume_ns } => {
                 app.theme_music.stop_immediate();
-                let mounted = bridge::player(&app.pages).is_some();
-                if !clear_engine_for_play(&mut app.player.session, &mut app.adapters.player, mounted) {
-                    if plx_media::player::preview::load_overdue() {
-                        refuse_overdue_play(&mut app.player.session, app.pages, app.bridge, Some(ret));
-                        return AppCommandOutcome::Refused;
-                    }
-                    hold_feature(play, resume_ns, Some(ret));
-                    return AppCommandOutcome::Completed;
+                let hud_ms = if crate::dev::scenarios::detailplay_forces_headless_hud() {
+                    HUD_HEADLESS_MS
+                } else {
+                    HUD_LINGER_MS
+                };
+                if !play_feature_with(&mut app.player.session, &mut app.adapters.player, app.pages,
+                    app.bridge, &mut super::playback::LivePlaybackResources, play, resume_ns, hud_ms, Some(ret)) {
+                    return AppCommandOutcome::Refused;
                 }
-                // The PAGE decided which item; the LOOP performs the request, because
-                // `route::request_play` takes the playback session's `&mut` and a screen is only
-                // ever shown the frame's publication (§2.2). A refusal (a PMS/native route
-                // transition still owns the reducer) leaves the page exactly where it was, which
-                // is what the page's own discarded `started` bool used to decide.
-                // Held-feature drain uses this same helper: a trailer Play pressed while a
-                // preview still occupies must install the Info-card descriptor too.
-                if !request_play_intent(&mut app.player.session, app.bridge.metadata_mut(), &play, resume_ns) { return AppCommandOutcome::Refused; }
-                // The page's own `ReturnState` rides the push, so BACK out of the playback finds
-                // the spot the Play was pressed from. It was `Trail::set_top_spot` plus a
-                // second, hand-written `NavOp::Push` after the fact.
-                start_playback(&mut app.player.session, &mut app.adapters.player, resume_ns,
-                    super::playback::Origin::Here,
-                    if crate::dev::scenarios::detailplay_forces_headless_hud() { HUD_HEADLESS_MS } else { HUD_LINGER_MS },
-                    Some(ret), &mut app.pages, &mut app.bridge);
             }
             ContentReq::PreviewStart { sid, rk, part, vcodec, acodec, title } => {
                 app.theme_music.stop_immediate();

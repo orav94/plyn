@@ -1451,31 +1451,8 @@ pub(super) unsafe fn apply_item_action<R: super::playback::PlaybackResources>(
                 version: None,
                 show_rk: String::new(),
             };
-            // A press-and-hold context menu can reach here within the same beat as opening it,
-            // which only STARTED the open preview's abandonment (`ContentReq::ItemMenu`'s own
-            // `halt_preview`) — its Load thread may still hold the engine installed. Starting a
-            // second Load against that installed engine hits the double-start conflict guard and
-            // silently refuses instead of playing, exactly the ordinary Play path's own race
-            // (`ContentReq::Play` in `app::content`), so this takes the same hold-until-released
-            // path rather than calling `request_play`/`start_playback_with` directly.
-            if !super::content::clear_engine_for_play(ps, pa, super::bridge::player(pages).is_some()) {
-                super::content::hold_feature(intent, 0, None);
-                return;
-            }
-            if !super::content::request_play_intent(ps, bridge.metadata_mut(), &intent, 0) {
-                return;
-            }
-            super::playback::start_playback_with(
-                ps,
-                pa,
-                0,
-                Origin::Here,
-                HUD_LINGER_MS,
-                None,
-                pages,
-                bridge,
-                playback.0,
-            );
+            // Opening the menu only began abandonment. Use the page's own hold and refusal.
+            super::content::play_feature_with(ps, pa, pages, bridge, playback.0, intent, 0, HUD_LINGER_MS, None);
         }
     }
 }
