@@ -13,6 +13,7 @@ mod outage {
         Auto,
         Truncated,
         LandedSeek,
+        ParkAfterSeek,
         FailedSeek,
         QueuedSeek,
         Subtitles,
@@ -54,6 +55,11 @@ mod outage {
     #[test]
     fn outage_seek_after_landing_reloads_at_playhead() {
         run(Case::LandedSeek);
+    }
+
+    #[test]
+    fn park_after_landed_seek_during_buffering_saves_the_clock() {
+        run(Case::ParkAfterSeek);
     }
 
     #[test]
@@ -190,7 +196,8 @@ mod outage {
         });
     }
 
-    fn seek_outage(rig: &mut Rig, origin: &RelayRig, mut t: u32, landed: bool) {
+    fn seek_outage(rig: &mut Rig, origin: &RelayRig, mut t: u32, case: Case) {
+        let landed = case != Case::FailedSeek;
         use plx_play_feed::shared::FEED_SHARED as feed;
         const TARGET: i64 = 32_000_000_000;
         const LATER: i64 = 49_000_000_000;
@@ -228,6 +235,16 @@ mod outage {
             rig.app.player.session.step_readout(player::readout::ReadoutEvent::StateDerived(
                 player::PlaybackState::Buffering,
             ));
+            if case == Case::ParkAfterSeek {
+                let intended = player::intended_pos_known_ns(&rig.app.player.session);
+                let mut fr = Frame::begin(&rig.app.player.session, rig.app.runtime.metadata_view());
+                event(&mut rig.app, &mut fr, 0x104);
+                let ForegroundState::Suspended { saved_ns, .. } = rig.app.player.lifecycle.state() else {
+                    panic!("background did not park the player");
+                };
+                assert_eq!((intended, saved_ns), (Some(LATER), LATER));
+                return;
+            }
             ack = Some(origin.disconnect());
             LATER
         } else {
@@ -377,8 +394,8 @@ mod outage {
             if case == Case::QueuedSeek {
                 return queued_seek(&mut rig, &origin, t);
             }
-            if matches!(case, Case::LandedSeek | Case::FailedSeek) {
-                return seek_outage(&mut rig, &origin, t, case == Case::LandedSeek);
+            if matches!(case, Case::LandedSeek | Case::FailedSeek | Case::ParkAfterSeek) {
+                return seek_outage(&mut rig, &origin, t, case);
             }
             if case == Case::Truncated {
                 return repeated_early_end(&mut rig, t);
