@@ -1476,12 +1476,18 @@ fn matroska_clock_starts_at_zero_and_seeks_back_to_the_first_keyframe() {
     let _g = plx_base::testlock::serial();
     for offset in [3600, 10] {
         let mut first = None;
+        let mut fixture = None;
         for seek in [-1, 0] {
             let Some(mut p) = prepare_at("mkv-clock", "eac3", seek, |dir| {
                 let out = dir.join("offset.mkv");
-                assert!(Command::new("ffmpeg").args(["-nostdin", "-v", "error", "-i"])
-                    .arg(generate_ordinary(dir)).args(["-c", "copy", "-output_ts_offset", &offset.to_string()])
-                    .arg(&out).status().unwrap().success());
+                if let Some(bytes) = &fixture {
+                    std::fs::write(&out, bytes).unwrap();
+                } else {
+                    assert!(Command::new("ffmpeg").args(["-nostdin", "-v", "error", "-i"])
+                        .arg(generate_ordinary(dir)).args(["-c", "copy", "-output_ts_offset", &offset.to_string()])
+                        .arg(&out).status().unwrap().success());
+                    fixture = Some(std::fs::read(&out).unwrap());
+                }
                 out
             }) else { return };
             assert!((p.first_audio_s - f64::from(offset)).abs() < 0.3);
@@ -1494,7 +1500,7 @@ fn matroska_clock_starts_at_zero_and_seeks_back_to_the_first_keyframe() {
             assert!(pts.abs() <= 200_000_000 && audio.abs() <= 200_000_000,
                 "offset={offset}, seek={seek}, first video={pts}, audio={audio}");
             assert!((190_000_000..=200_000_000).contains(&(audio - pts)));
-            assert_eq!(&bytes, first.get_or_insert_with(|| bytes.clone()));
+            assert!(&bytes == first.get_or_insert_with(|| bytes.clone()), "seek changed the first keyframe");
             let until = Instant::now() + FIRST_AUDIO_DEADLINE;
             while !p.run.finished() {
                 assert!(Instant::now() < until);
