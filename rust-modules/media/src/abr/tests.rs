@@ -8046,9 +8046,34 @@ fn a_late_fetch_cannot_shorten_its_own_history_at_the_hd_ceiling() {
 
 #[test]
 fn a_single_capacity_dip_at_the_hd_ceiling_does_not_switch() {
+    assert_single_hd_dip_stays(11_600);
+}
+
+#[test]
+fn a_deeper_hd_dip_stays_through_refill() {
+    assert_single_hd_dip_stays(8_000);
+}
+
+#[test]
+fn a_healthy_refill_after_one_late_hd_segment_stays() {
+    let mut controller = controller_at(Rung::P1080High).pinned_to(Some(Rung::P1080High));
+    for _ in 0..100 {
+        controller.observe_next(sample(60_000, 370, 5_400));
+    }
+    controller = controller.pinned_to(None);
+    for (ratio, reserve) in [(2_400, 2_600), (370, 3_860), (370, 5_120), (370, 5_400)] {
+        assert_eq!(
+            controller.observe_next(sample(60_000, ratio, reserve)),
+            Decision::Stay,
+            "reserve={reserve}"
+        );
+    }
+}
+
+fn assert_single_hd_dip_stays(dip_kbps: u32) {
     let plant = sim::Plant::default();
     let mut controller = controller_at(Rung::P1080High);
-    let trace = sim::Trace::new(&[(120.0, 45_000), (122.0, 11_600), (150.0, 45_000)]);
+    let trace = sim::Trace::new(&[(120.0, 45_000), (122.0, dip_kbps), (150.0, 45_000)]);
     let report = sim::run(
         &plant,
         &trace,

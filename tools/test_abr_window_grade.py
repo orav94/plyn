@@ -210,6 +210,17 @@ class ExactFiniteEpisode(unittest.TestCase):
         result, printed = graded(lines)
         self.assertIn("certified event stream", printed)
 
+    def test_refill_preserves_the_pre_dip_reserve(self):
+        result, printed = graded([
+            sample(370, buf_ms=5400), window(1, 740, 2000, 0, 740),
+            sample(370, buf_ms=5400), window(2, 1480, 4000, 0, 740),
+            sample(370, buf_ms=5400), window(3, 2220, 6000, 0, 740),
+            sample(2400, buf_ms=2600), window(4, 7020, 8000, 2800, 4800, sur=0),
+            sample(370, buf_ms=3860), window(4, 7020, 8000, 2800, 4800, sur=0),
+        ])
+        self.assertEqual(result["disagree"], 0, printed)
+        self.assertEqual(result["checked"], 5)
+
     def test_live_window_is_bounded_even_when_the_reserve_exceeds_the_ring(self):
         result, printed = graded(exact_flat_run(65, buf_ms=150_000))
         self.assertEqual(result["disagree"], 0, printed)
