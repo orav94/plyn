@@ -2341,6 +2341,21 @@ mod tests {
     }
 
     #[test]
+    fn outage_unresolved_backward_seek_on_a_recovered_engine_restarts_the_budget() {
+        let mut m = machine();
+        run(&mut m, RecoveryEvent::FirstPicture);
+        let cut = |now_ms, offset_ns, pictured_seek| refused(LoadRefusal::SourceFailed, OpenFacts {
+            now_ms, offset_ns, pictured_seek, direct: true, ..facts(false, false, pictured_seek)
+        });
+        assert_eq!(run(&mut m, cut(0, 17_000_000_000, false)).1,
+            [RecoveryEffect::ReloadSource { offset_ns: 17_000_000_000, direct: true }]);
+        run(&mut m, RecoveryEvent::LoadStarted);
+        run(&mut m, RecoveryEvent::FirstPicture);
+        assert_eq!(run(&mut m, cut(OUTAGE_BOUND_MS + 1, 3_000_000_000, true)).1,
+            [RecoveryEffect::ReloadSource { offset_ns: 3_000_000_000, direct: true }]);
+    }
+
+    #[test]
     fn outage_replaying_the_same_picture_keeps_the_original_deadline() {
         let mut m = machine();
         let read = |now_ms| refused(LoadRefusal::SourceFailed, OpenFacts {

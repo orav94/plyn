@@ -16,6 +16,7 @@ mod outage {
         FailedSeek,
         QueuedSeek,
         Subtitles,
+        BackwardSeek,
     }
 
     const AT: i64 = 17_000_000_000;
@@ -102,6 +103,65 @@ mod outage {
         socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: ").unwrap();
         *FEED_SHARED.side_anchor.lock().unwrap() = None;
         socket
+    }
+
+    fn wait_replacement(rig: &mut Rig, t: &mut u32) {
+        let old = rig.app.player.session.attempt_view().attempt().unwrap();
+        poll_until("no replacement", || {
+            relay_step(rig, t);
+            let ps = &rig.app.player.session;
+            assert_ne!(player::state(ps), player::PlaybackState::Error, "old outage expired");
+            ps.attempt_view().attempt().is_some_and(|a| a != old)
+                && is_started(ps) == Some(true) && !route::play_pending()
+        });
+    }
+
+    fn backward_seek(rig: &mut Rig, mut t: u32) -> u32 {
+        use plx_play_feed::shared::FEED_SHARED as feed;
+        let attempt = rig.app.player.session.attempt_view().attempt();
+        feed.file_size.store(100_000, Ordering::Relaxed);
+        relay_step(rig, &mut t);
+        let target = 3_000_000_000;
+        assert!(rig.app.adapters.player.request_seek(&mut rig.app.player.session, target));
+        poll_until("no in-place seek", || {
+            relay_step(rig, &mut t);
+            feed.seek_to_ns.load(Ordering::Acquire) == target
+        });
+        feed.seek_to_ns.store(-1, Ordering::Relaxed);
+        feed.seek_landed_epoch.store(feed.seek_epoch.load(Ordering::Relaxed), Ordering::Release);
+        show_picture_at(rig, target);
+        t = show_picture_at(rig, 10_000_000_000);
+        let ps = &rig.app.player.session;
+        assert_eq!(ps.attempt_view().attempt(), attempt);
+        assert_eq!(ps.readout().unconfirmed_seek_target(), None);
+        assert_eq!(ps.readout().raw().seek_target_ns, Some(target));
+        t
+    }
+
+    #[test]
+    fn outage_after_landed_backward_seek_has_a_new_budget() {
+        run(Case::BackwardSeek);
+    }
+
+    #[test]
+    fn outage_relay_reopens_at_clock_after_landed_seek() {
+        let _serial = plx_base::testlock::serial();
+        let relay;
+        let mut rig = Rig::serving_with(|req| reload_queue(req, false)).expect("fixture");
+        relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        play_relayed(&mut rig, &mut 0);
+        let mut t = show_picture_at(&mut rig, AT);
+        poll_until("stable", || {
+            relay_step(&mut rig, &mut t);
+            route::control_phase_label() == "Stable"
+        });
+        t = backward_seek(&mut rig, t);
+        relay.gone(Some(128));
+        relay.set_script(RelayScript::Accepting);
+        wait_replacement(&mut rig, &mut t);
+        let opens = relay.opens();
+        assert_eq!(opens.len(), 2);
+        assert_eq!(opens[1].start_ms, 10_000);
     }
 
     fn queued_seek(rig: &mut Rig, origin: &RelayRig, mut t: u32) {
@@ -299,6 +359,21 @@ mod outage {
             let ps = &mut rig.app.player.session;
             assert!(!route::is_relayed(ps));
             assert_eq!(route::is_transcoding(ps), transcode);
+            if case == Case::BackwardSeek {
+                let ack = origin.disconnect();
+                wait_replacement(&mut rig, &mut t);
+                origin.set_script(RelayScript::Accepting);
+                ack.recv_timeout(Duration::from_secs(2)).unwrap();
+                t = show_picture_at(&mut rig, AT);
+                t = backward_seek(&mut rig, t);
+                t += 31_000;
+                let ack = origin.disconnect();
+                wait_replacement(&mut rig, &mut t);
+                assert_eq!(player::intended_pos_ns(&rig.app.player.session), 10_000_000_000);
+                origin.set_script(RelayScript::Accepting);
+                ack.recv_timeout(Duration::from_secs(2)).unwrap();
+                return;
+            }
             if case == Case::QueuedSeek {
                 return queued_seek(&mut rig, &origin, t);
             }
