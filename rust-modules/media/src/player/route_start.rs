@@ -1697,10 +1697,9 @@ pub(super) fn final_report(ps: &mut crate::route::PlaybackSession, how: Teardown
         crate::player::report::ended(ps, pos_ns, dur);
     }
     if let Some(replaced) = crate::route::replaced_play_report(ps, pos_ns) {
-        // The Engine plays a play a re-plan replaced (its replacement, a stop of a landing that
-        // never started, or a reload that takes the Engine away under such a landing: an
-        // app-switch suspend while the landed resume flies): the landing reset the attempt view,
-        // so the item and duration are that play's own.
+        // Replacement, stop or suspend can take the Engine away while the new
+        // plan is still waiting to start. The outgoing Feed kept publishing
+        // its position. Its item and duration were saved at the landing.
         Some(replaced)
     } else if how.is_reload() {
         None
