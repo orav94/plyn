@@ -179,6 +179,10 @@ mod door_uri {
             );
             check_stop(rig, before, 12_000);
         });
+        assert!(
+            !plx_play_feed::shared::FEED_SHARED.native_releasing(),
+            "the next test must have a free native slot"
+        );
     }
 
     #[test]
