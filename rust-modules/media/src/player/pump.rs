@@ -255,9 +255,8 @@ enum OpenRecoveryRun {
     DecodeInApp { offset_ns: i64 },
     /// Nothing to recover with: the Engine failed for good and the viewer has the read-out.
     Failed,
-    /// A relayed play failed ([`super::recovery::RecoveryEffect::NextPlayer`]): the caller, which
-    /// holds the adapter, hands the request to the next player ([`hand_failed_relay_to_next_player`]).
-    NextPlayer { refusal: super::recovery::LoadRefusal, played: bool },
+    /// Release for a relay reopen or fallback. The request's ladder keeps the destination.
+    ReleaseRelay { played: bool },
     /// The ladder asked for nothing; the frame goes on.
     Quiet,
 }
@@ -447,11 +446,16 @@ fn drive_open_recovery(ps: &mut crate::route::PlaybackSession, first: super::rec
                     run = OpenRecoveryRun::Failed;
                     continue;
                 }
+                RecoveryEffect::ReopenRelay { played } => {
+                    super::log("open recovery: relay session gone (410); requesting a new session");
+                    run = OpenRecoveryRun::ReleaseRelay { played };
+                    continue;
+                }
                 RecoveryEffect::NextPlayer { refusal, played } => {
                     super::log(&format!(
                         "open recovery: the relayed play failed ({refusal}, played={played}); the next player takes it"
                     ));
-                    run = OpenRecoveryRun::NextPlayer { refusal, played };
+                    run = OpenRecoveryRun::ReleaseRelay { played };
                     continue;
                 }
                 RecoveryEffect::ReportRecovered(recovered) => {
@@ -506,7 +510,7 @@ fn recover_failed_open(
     let facts = open_facts(ps, native_audio);
     let run = drive_open_recovery(ps, super::recovery::RecoveryEvent::Refused { refusal, facts }, why);
     match run {
-        OpenRecoveryRun::Flying | OpenRecoveryRun::NextPlayer { .. } => hold_connecting_state(ps, loading),
+        OpenRecoveryRun::Flying | OpenRecoveryRun::ReleaseRelay { .. } => hold_connecting_state(ps, loading),
         OpenRecoveryRun::Failed | OpenRecoveryRun::DecodeInApp { .. } => {}
         OpenRecoveryRun::Quiet => fail_engine_for_good(ps),
     }
@@ -514,26 +518,25 @@ fn recover_failed_open(
 }
 
 /// What a failure branch does with the ladder's answer once it holds the adapter again: the
-/// app-decode reload, or a failed relayed play's handoff to the next player. The other answers
+/// app-decode reload, or a failed relayed play's handoff. The other answers
 /// were settled by [`recover_failed_open`].
 fn finish_open_recovery(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::PlayerAdapter,
     run: OpenRecoveryRun) {
     match run {
         OpenRecoveryRun::DecodeInApp { offset_ns } => decode_in_app(ps, pa, offset_ns),
-        OpenRecoveryRun::NextPlayer { played, .. } => hand_failed_relay_to_next_player(ps, pa, played),
+        OpenRecoveryRun::ReleaseRelay { played, .. } => release_failed_relay(ps, pa, played),
         OpenRecoveryRun::Flying | OpenRecoveryRun::Failed | OpenRecoveryRun::Quiet => {}
     }
 }
 
-/// **A relayed play failed: the next player takes the request** (the relay's
-/// [`super::recovery::RecoveryEffect::NextPlayer`]). The failed play is released
+/// A relay reopen and a fallback share the same release. The failed play is released
 /// ([`super::stop_for_replacement`], which reports its stop) and the handoff is recorded on the
 /// adapter's released-attempt slot, the one a failed Experimental play uses, so the app's drain
-/// re-resolves the same request on the next player (`route::retry_failed_uri_after_release`): at
+/// re-resolves the same request (`route::retry_failed_uri_after_release`): at
 /// the playhead when this Engine had shown a picture (`played`), else at the request's own resume,
 /// with the viewer's pause, track picks and speed. When the request has no player left, or the
 /// position is unknown, the Engine fails as any other does.
-fn hand_failed_relay_to_next_player(ps: &mut crate::route::PlaybackSession,
+fn release_failed_relay(ps: &mut crate::route::PlaybackSession,
     pa: &mut super::adapter::PlayerAdapter, played: bool) {
     let Some(attempt) = pa.active_feed_attempt() else {
         fail_engine_for_good(ps);

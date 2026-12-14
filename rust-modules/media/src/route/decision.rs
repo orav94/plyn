@@ -13478,8 +13478,8 @@ pub fn retry_failed_uri_after_release(ps: &mut PlaybackSession,
 }
 
 /// **A relayed play failed** and its Engine was released (`player::stop_for_replacement`, which
-/// also reported the stop): continue the same play request on the next player, at `resume_ns`,
-/// the [`retry_failed_uri_after_release`] way. The relay is spent for the request, and with the
+/// also reported the stop): retry a lost session once, otherwise continue on the next player,
+/// the [`retry_failed_uri_after_release`] way. On fallback the relay is spent, and with the
 /// viewer's fallback at "Standard" the Experimental player is skipped too
 /// ([`super::backend_policy::BackendPolicy::relay_failed`]); the viewer is owed the failure notice,
 /// once a request.
@@ -13494,7 +13494,11 @@ fn retry_failed_relay_after_release(ps: &mut PlaybackSession,
         UriFailurePhase::Startup => ps.requested_resume_ns.max(0),
         UriFailurePhase::Runtime => known_position_ns.expect("prospect checked runtime position"),
     };
-    ps.note_relay_failure();
+    // The ladder survives this same-episode retry. Only its first lost-session
+    // handoff leaves the relay eligible and the failure notice unclaimed.
+    if !ps.recovery.as_ref().is_some_and(|recovery| recovery.reopening_relay()) {
+        ps.note_relay_failure();
+    }
     request_after_release(ps, meta, resume_ns, viewer_paused)
 }
 
