@@ -10036,7 +10036,10 @@ pub fn restore_unstarted_replacement(ps: &mut PlaybackSession,
     control.phase = ControlPhase::Stable;
 }
 
-/// The retirement record in [`Replacement`]. If resume preparation fails while the
+/// The retirement record in [`Replacement`]. An unplayable viewer edit over a running
+/// Feed is cancelled before the landing takes these identities. If a previous
+/// landing was still waiting for its start, that landing is retired too.
+/// If resume preparation fails while the
 /// Engine still runs, [`restore_unstarted_replacement`] instead returns ownership to
 /// that Engine and closes only the unused landing.
 ///
@@ -13821,6 +13824,26 @@ pub fn pump_play(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata
         return None;
     }
     PLAY_BUSY.store(false, Ordering::SeqCst);
+    let ok = plan.uri_source_ready || !plan.url.is_empty();
+    if !ok && ps.replaced_play.resolving.is_some()
+        && ps.attempt_view.backend() == Some(crate::player::attempt_view::Backend::Feed)
+        && ps.attempt_view.facts().started == Some(true) && has_url(ps)
+    {
+        // This edit cannot replace the running Feed. Cancel before installing
+        // its verdict or taking the Engine's identities. A second edit may
+        // also have superseded a playable plan still preparing its resume.
+        let notice = plan.relay.as_ref().and_then(|outcome| outcome.refusal())
+            .and_then(super::RelayNotice::of_refusal);
+        retire_abandoned_plan(plan);
+        cancel_play(ps);
+        restore_unstarted_replacement(ps, meta);
+        // The relay toasts say we are playing without it. A server refusal
+        // alone, or keeping the previous relay stream, is a different outcome.
+        if !is_relayed(ps) {
+            if let Some(notice) = notice { ps.relay_request.owe(notice); }
+        }
+        return None;
+    }
     let uri_known = plan.uri_original.take();
     let uri_pms_known = plan.uri_pms.take();
     let prepared_uri_offer_id = if uri_known.is_some() {
@@ -13836,8 +13859,7 @@ pub fn pump_play(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata
     let uri_selection = plan.source_selection;
     let uri_duration_ms = plan.playing.as_ref().and_then(|item| item.duration_ms);
     let uri_source_ready = plan.uri_source_ready;
-    let ok = plan.uri_source_ready || !plan.url.is_empty();
-    // A refusing `/decision` is a real landing (its verdict must still be installed for the error
+    // A fresh play's refusing `/decision` is a real landing (its verdict must still be installed for the error
     // read-out; `apply_plan` leaves the selection UNKNOWN for it), but it has no Engine and therefore no ACTIVE_ENCODER/scrobble owner. The cold
     // source probe or the decision itself may already have registered the logical resource.
     let refused_resources = (!ok).then(|| abandoned_plan_resources(&plan)).flatten();
