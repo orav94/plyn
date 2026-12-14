@@ -24,6 +24,7 @@ mod relay_rig {
         HeaderThenNothing,
         CutAfter(usize),
         Gone,
+        Offline(mpsc::Sender<()>),
     }
 
     struct Server {
@@ -55,9 +56,24 @@ mod relay_rig {
     }
 
     impl Server {
-        fn serve(&self, listener: std::net::TcpListener) {
+        fn serve(&self, mut listener: std::net::TcpListener) {
             let mut held = Vec::new();
             while !self.stop.load(Ordering::Acquire) {
+                let script = self.script.lock().unwrap().clone();
+                if let RelayScript::Offline(ack) = script {
+                    held.clear();
+                    drop(listener);
+                    let _ = ack.send(());
+                    while matches!(*self.script.lock().unwrap(), RelayScript::Offline(_)) {
+                        if self.stop.load(Ordering::Acquire) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    listener = std::net::TcpListener::bind(("127.0.0.1", self.port)).unwrap();
+                    listener.set_nonblocking(true).unwrap();
+                    let _ = ack.send(());
+                }
                 held.retain(|(until, _)| Instant::now() < *until);
                 let (mut socket, _) = match plx_base::testnet::accept(&listener) {
                     Ok(pair) => pair,
@@ -189,6 +205,23 @@ mod relay_rig {
 
         pub(super) fn set_script(&self, script: RelayScript) {
             *self.server.script.lock().unwrap() = script;
+        }
+
+        /// Drop the held response and refuse connects until the script changes.
+        pub(super) fn disconnect(&self) -> mpsc::Receiver<()> {
+            self.set_script(RelayScript::HeaderThenNothing);
+            assert_eq!(self.read_stream(None, HEADER.len()), HEADER);
+            let (ack, ready) = mpsc::channel();
+            self.set_script(RelayScript::Offline(ack));
+            ready.recv_timeout(Duration::from_secs(2)).unwrap();
+            self.failed_connect();
+            ready
+        }
+
+        pub(super) fn failed_connect(&self) {
+            let err = std::net::TcpStream::connect(("127.0.0.1", self.server.port)).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused);
+            FEED_SHARED.demux_io_failed.store(true, Ordering::Release);
         }
 
         pub(super) fn opens(&self) -> Vec<RelayOpenRequest> {
