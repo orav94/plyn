@@ -129,7 +129,7 @@ included, whatever the fallback setting says.
 
 - the profile turned the relay on, an address is stored, the composition has a relay port and the
   Feed pipeline;
-- the play request was not already refused by the relay (a retry after a relayed play failed);
+- the relay has not already declined the request or exhausted its recovery;
 - not a trailer preview, not Live TV;
 - the profile did not turn the relay off for the show with the player menu's toggle
   (`not offered (TurnedOffForShow)`), and either turned it on for the show or the title's library is
@@ -205,10 +205,10 @@ pick, Auto included (a relayed play has no Auto Original candidate), moves the p
 route and leaves the relay. A play that has gained a transcode session is not relayed any more
 (`relayed_play` reads none), so the raster and the Route row follow the new route.
 
-A relayed stream that fails after it was planned is not handled here: the relay's fallback
-(`rust-modules/media/src/route/relay_fallback.rs`, and "A relayed play is ruled on before the
-ladder" in `rust-modules/media/src/player/CLAUDE.md`) hands the play to the next player
-(`RecoveryEffect::NextPlayer`) with one notice per request.
+If the stream returns HTTP 410, the relay has lost the session. Once per play request the app
+silently asks for a new session at the playhead, including after a decoder restore. A second
+410 or another stream failure hands the play to the next player (`RecoveryEffect::NextPlayer`)
+with one notice per request. The same time limits apply to the new session.
 
 The bound on a relayed play (`route::relay_starved`, one watch per Engine, sampled by the pump
 each frame): the first picture has 20 seconds from the first frame the started Engine is pumped,

@@ -671,12 +671,14 @@ something.
   step (`ConfirmRefusal` then the ladder's effect; there is no confirmation state to wait in).
   **A relayed play is ruled on before the ladder** (`OpenFacts::relayed`, `route::is_relayed`): its
   bytes are the PC shader relay's, so no rung that asks the server to convert the original applies.
-  Any refusal of it, before or after its first picture (a Load refusal, a timeout, a stall, a source
-  failure, or the relay watch firing), is
-  `RecoveryEffect::NextPlayer`: nothing spent, state `Opening`, the codec-probe retry skipped. The pump
+  A stream HTTP 410 means the session is gone. Once per request, `RecoveryEffect::ReopenRelay`
+  asks the relay again at the playhead without a notice. A second 410 or any other failure,
+  before or after the first picture, takes `RecoveryEffect::NextPlayer`. Both return to `Opening`
+  and skip the codec-probe retry. The pump
   releases the Engine (`stop_for_replacement`) and leaves the adapter's released-attempt notice, the
   slot a failed Experimental play uses (`PlayerAdapter::hand_off_released_relay`), and the app's drain
-  continues the same request through `route::retry_failed_uri_after_release`'s relay branch: the
+  continues the same request through `route::retry_failed_uri_after_release`'s relay branch.
+  A reopen keeps the admitted relay recipe (`ReopenCurrent`). Only a fallback has the
   relay spent for the request (`BackendPolicy::relay_failed`; Experimental too under the "Standard"
   fallback), at the playhead (else the request's resume), with the viewer's pause, tracks and speed,
   and one notice a request (`route::take_relay_notice`, raised as the TV toast). Its reader gives a
