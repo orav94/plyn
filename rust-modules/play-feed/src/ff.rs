@@ -2319,6 +2319,23 @@ pub fn stream_origin_ns(start_time_us: i64, input: NalInput) -> i64 {
     }
 }
 
+/// Matroska's Segment Duration includes the leading timestamps. MOV/MP4
+/// already reports elapsed time after an empty leading edit. Use the demuxer
+/// FFmpeg selected, since a part's URL need not name its container.
+///
+/// Safety: `fmt` is an open input. In bundled libavformat 63 (FFmpeg 9.1,
+/// avformat.h), AVInputFormat begins with const char *name on both ABIs.
+/// The demuxer owns this NUL-terminated comma-separated list of short names.
+unsafe fn is_matroska(fmt: *const AVFormatContext) -> bool {
+    let input = (*fmt).iformat;
+    if input.is_null() {
+        return false;
+    }
+    let name = *input.cast::<*const std::ffi::c_char>();
+    !name.is_null() && std::ffi::CStr::from_ptr(name).to_bytes()
+        .split(|&b| b == b',').any(|part| part == b"matroska")
+}
+
 /// FFmpeg owns the packet layout and payload, including any side data. Keep the
 /// actual allocation until it is replayed or a seek discards the prefix.
 struct PrefixPacket(*mut AVPacket);
@@ -7707,9 +7724,6 @@ pub fn demux(
                     None
                 };
                 let dur = fmt_duration(fmt);
-                if dur > 0 {
-                    session.media().publish(DemuxEffect::DurationNs(dur.saturating_mul(1000)));
-                }
                 // The NAME as well as the id, and the name is what anything downstream should grade.
                 // A raw AV_CODEC_ID is an FFmpeg enum, and that enum RENUMBERS between majors — H264
                 // is 28 on the n3.3 the televisions ship, 27 on FFmpeg 6, and HEVC is 174 / 173 / 172
@@ -7878,16 +7892,14 @@ pub fn demux(
                     None => String::new(),
                 };
                 let line = format!(
-                    "ff: v=#{vi} codec={cname} codec_id={} {}x{} trc={} pri={} spc={}{dv} a=#{ai} dur_ns={}",
+                    "ff: v=#{vi} codec={cname} codec_id={} {}x{} trc={} pri={} spc={}{dv} a=#{ai}",
                     (*vcp).codec_id,
                     (*vcp).width,
                     (*vcp).height,
                     (*vcp).color_trc,
                     (*vcp).color_primaries,
                     (*vcp).color_space,
-                    session.clock().duration_ns()
                 );
-                session.media().record(&line);
 
                 // Client-rendered subtitles (direct-play only): enumerate subtitle streams in FILE
                 // order so their 0-based position maps 1:1 to the track menu's desired_sub_idx (which
@@ -8023,6 +8035,20 @@ pub fn demux(
                     ));
                 }
 
+                // Publish once, on the same clock as the queued tails. The
+                // readout and seek bar both consume this duration directly.
+                let duration_ns = dur.saturating_mul(1000);
+                let duration_ns = if origin_ns > 0 && nal_input != NalInput::StartCodes && is_matroska(fmt) {
+                    duration_ns.saturating_sub(origin_ns).max(0)
+                } else {
+                    duration_ns
+                };
+                if dur > 0 {
+                    session.media().publish(DemuxEffect::DurationNs(duration_ns));
+                }
+                let line = format!("{line} dur_ns={}", session.clock().duration_ns());
+                session.media().record(&line);
+
                 let mut anchor_taken = false;
                 // The video lane's pre-audio headroom (`PreAudioHeadroom`): granted at the first
                 // video push that WOULD PARK at the base cap with no audio yet, held until the
@@ -8109,7 +8135,7 @@ pub fn demux(
                         let tail = session.clock().video_tail_ns().max(session.clock().audio_tail_ns());
                         let last = tail.saturating_add(base);
                         let duration = if dur > 0 {
-                            dur.saturating_mul(1000)
+                            duration_ns
                         } else {
                             session.clock().duration_ns()
                         };
