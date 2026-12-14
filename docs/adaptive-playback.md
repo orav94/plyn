@@ -35,15 +35,15 @@ same physically uncapped object, but bounds it to one finite Range response. At 
 request runs before playback; at runtime it is serialized between HLS acquisitions, never beside
 one.
 
-## 2. Exact finite-episode physics
+## 2. Conservation over the retained stretch
 
-For every repeatable completed acquisition `i` admitted to the current HLS operating-point episode:
+For every repeatable completed acquisition `i` in the retained stretch at the current HLS operating point:
 
 - `A_i` is end-to-end acquisition time, including open, server production, probe and body read;
 - `D_i` is playable media duration credited only after that acquisition completes;
 - `B` is the currently playable A/V reserve.
 
-The active operating point is sustainable on the observed finite episode exactly when
+The active operating point is sustainable on that stretch exactly when
 
 ```text
 Σ A_i <= Σ D_i
@@ -59,8 +59,8 @@ R_o = max_i( Σ_(j<i) (A_j - D_j) + A_i )
 the current-rung stay/down certificate: it follows the measured order and makes no claim that an
 unseen response will repeat it.
 
-For discretionary exploration, the rollback obligation must survive any ordering of the completed
-episode. Its exact worst-permutation starting reserve is
+For discretionary exploration, the rollback obligation must survive any ordering of that
+stretch. Its exact worst-permutation starting reserve is
 
 ```text
 R_s = Σ max(A_i - D_i, 0) + max_i min(A_i, D_i)
@@ -69,15 +69,24 @@ R_s = Σ max(A_i - D_i, 0) + max_i min(A_i, D_i)
 The last term is load-bearing. Even when `A_i == D_i`, playback needs `A_i` of starting reserve
 because the next `D_i` is unavailable until the acquisition finishes. `R_s` is a retrospective
 stress boundary, not a forecast for an unseen response. On an alternating sequence of slow and fast
-segments it can grow with the number of historical slow segments even while `R_o` says the actual
+segments it can grow with the number of slow segments still retained even while `R_o` says the actual
 ordered stream is survivable. Keeping the two named prevents that adversarial exploration price
 from becoming the current-rung emergency trigger.
 
-The live certificate covers every repeatable completed acquisition since the
-operating-point/service-episode reset. The structurally marked first object of a fresh HLS cursor
-is the one exception: its one-time setup cost still updates delivery, production and reserve, but
-does not enter the repeatable acquisition episode. Once that boundary object is past, the
-certificate does not become a last-64-sample rule when diagnostics storage wraps. Production folds
+All three formulas use the same recent stretch. Before appending a repeatable completion,
+scan its predecessors from newest to oldest. Stop once their media durations cover
+the highest playable reserve seen in that scan, including the incoming completion.
+This keeps the pre-dip reserve in view during refill until newer media covers its own
+reserve. Keep at least one predecessor if available. If the scan encounters an unknown
+reserve, keep all retained predecessors that fit. The 64-entry ring
+leaves room for at most 63 predecessors and the new completion. Evicted observations
+cannot return when the reserve grows. A
+committed switch or declared capacity collapse clears the history. The first object of a
+fresh HLS cursor still updates delivery, production and reserve but its one-time setup
+cost is excluded from repeatable acquisitions. An ordinary completion with `A > D` cannot
+launch an upshift even when the retained stretch remains sustainable.
+
+Production folds the retained observations in chronological order into
 an associative constant-space summary carrying `n`, `ΣA`, `ΣD`, `delta = Σ(A-D)`, `R_o`,
 `Σ max(A-D,0)`, `max min(A,D)` and the largest per-sample fixed overhead. For adjacent chunks `x`
 then `y`, the only order-sensitive composition is
@@ -88,8 +97,7 @@ R_o(x ++ y) = max(R_o(x), delta(x) + R_o(y))
 
 all sums add, and sample maxima take `max`. Every addition and unit conversion is checked; an
 overflow is an absorbing refusal, never a saturated pair of totals that can accidentally compare
-equal and authorize exploration. The separate 64-entry ring remains only for retired/offline
-order-statistic diagnostics.
+equal and authorize exploration. The same ring also serves retired order-statistic diagnostics.
 
 A failed discretionary experiment is followed by the exact next ordinary current-rung acquisition
 before its media can be credited. Let `D_next` be that object's parsed `EXTINF`, and `L` the balance
@@ -231,7 +239,8 @@ crediting media from an actuator which has not committed.
 Before each blocking control or playlist leg, its remaining `E - Δplayhead` is projected to an
 absolute transport deadline; the media AVIO retains the clock itself and refreshes that projection
 on every open, wait and read. If Pause or a naturally stopped native clock moves an issued
-projection, idempotent GET legs retry with the unchanged reserve. A timed-out transcode decision is
+projection, the player rechecks the remaining reserve on the same in-flight playlist GET
+without extending the transport watchdog deadline. A timed-out transcode decision is
 not replayed blindly because PMS may have registered it; exact cleanup is queued. If its projection
 moved while the playhead reserve remained unspent, the outcome is a circumstance rather than a
 censored-rung observation; `Δplayhead >= E` remains censored reserve. Synchronous firmware DNS may
@@ -408,9 +417,12 @@ new end-to-end service evidence, not time or reserve standing in for it. Until t
 distributions are confidence-separated, the certificate carries across segments as the
 piecewise-stationary fact it measured. A new playback/controller also discards the frontier.
 
-Recovery is separate from this quality search. If an upshift has just displaced a lower actuator,
-that actuator is direct rollback evidence and is tried first. Otherwise, once the active response
-cannot replay its observed chronology, the smallest feasible HLS response minimizes worst-case
+Recovery is separate from this quality search. While the observed chronology remains
+survivable, an unsustainable stretch proposes the highest modeled sustainable lower rung.
+A candidate-specific recovery failure excludes that rung from this search until a switch
+commits. A seek alone does not clear that failure. The floor remains the terminal fallback. An abandoned first fetch after an upshift
+tries the displaced actuator first. If that rollback fails, subsequent abandoned fetches
+go to the floor. Once the active response cannot replay its observed chronology, the smallest feasible HLS response minimizes worst-case
 time-to-picture; walking down through adjacent quality rungs only multiplies transaction latency.
 After the floor produces media, the ordinary ordinal exploration above restores as much quality as
 the measured reserve can fund. If that recovery has held the native playback clock, its completed
@@ -765,8 +777,8 @@ abr: mode chose=... why=... scale=... win[...] lose[...]
 abr: Original probe ... complete=... left=... verdict=...
 ```
 
-`tools/abr-window-grade.py` independently reconstructs each attributable part of the finite episode
-from these lines. A commit is accepted only when the matching `abr: committed` marker and following
+`tools/abr-window-grade.py` independently reconstructs the retained suffix from paired sample
+durations and reserve readings, then checks the reported count and conservation terms. A commit is accepted only when the matching `abr: committed` marker and following
 transaction agree; rejected candidates never seed the episode. A delivery-collapse reset has no
 separate marker, so the reset counter makes the grader flag that discontinuity and leave subsequent
 rows ungraded until a marked seed or commit restores attribution; it never invents the missing

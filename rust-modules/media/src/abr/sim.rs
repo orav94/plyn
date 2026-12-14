@@ -439,6 +439,8 @@ pub(super) struct Observed {
 /// What a run produced.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Report {
+    pub(super) decisions: Vec<Decision>,
+    pub(super) expired: usize,
     pub(super) samples: Vec<Observed>,
     pub(super) commits: Vec<(i64, u32)>,
     pub(super) primes: u32,
@@ -591,7 +593,7 @@ impl Report {
 /// read `production_ratio_pm = 1000` at every rung and every link speed — against a device 225-318
 /// — which permanently failed the upshift gate and made the plant veto the very behaviour it was
 /// built to study.
-fn step(
+pub(super) fn step(
     plant: &Plant,
     trace: &Trace,
     point: &OperatingPoint,
@@ -691,6 +693,7 @@ pub(super) fn run(
         let active_variant = point.variant();
         controller.observe_active_variant(active_variant, sample.network_kbps());
         let decision = controller.observe(sample, u64::try_from(now_ms).unwrap_or(0));
+        report.decisions.push(decision);
         if report.first_decision.is_none() {
             report.first_decision = Some(decision);
             report.first_buf_ms = observed.buf_ms;
@@ -795,6 +798,7 @@ pub(super) fn run(
         let closed_at = u64::try_from(now_ms).unwrap_or(0);
         let observed = cand_point.variant();
         if attempt.expired {
+            report.expired += 1;
             controller.reject(proposal, crate::abr::RejectCause::Censored, closed_at);
             report.rejects += 1;
         } else if attempt.commits {

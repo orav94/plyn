@@ -2,7 +2,7 @@
 //!
 //! The HLS rung controller is physical. A finite response at the current rendition is
 //! demand-capped and therefore cannot reveal unused path capacity. Completed acquisitions form a
-//! finite bag `(A_i, D_i)` and decide only what they directly identify:
+//! reserve-sized suffix of `(A_i, D_i)` pairs and decide only what they directly identify:
 //!
 //! ```text
 //! sustainable  <=> ΣA_i <= ΣD_i
@@ -94,7 +94,7 @@ pub const PROBE_BUDGET_MS: u64 = 4_000;
 pub struct AbrPolicy {
     /// Retired order-statistic calibration retained for offline corpus comparisons; see
     /// [`AdmissionPolicy`]. The live controller does not read either value: current-rung physics
-    /// uses the whole finite bag and a candidate commits from its own completed acquisition.
+    /// uses the retained suffix and a candidate commits from its own completed acquisition.
     #[allow(dead_code)] // legacy/offline order-statistic calibration; not a live ABR gate
     pub admission: AdmissionPolicy,
     /// **The part of segment acquisition that is not production** — connection, request, time to

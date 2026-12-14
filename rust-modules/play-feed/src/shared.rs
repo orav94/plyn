@@ -486,7 +486,12 @@ pub struct Shared {
     /// PTS. Their consumers apply the matching display-base rule. These are content-time facts
     /// (not queue byte counts); `-1` means the lane has not produced an AU in this session/seek.
     pub hls_video_tail_ns: AtomicI64,
+    /// HLS audio coverage also reaches the end of a fully queued segment
+    /// with no audio packets. That coverage is never decoder-accepted audio.
     pub hls_audio_tail_ns: AtomicI64,
+    /// Only a demuxed HLS segment can establish this. Progressive playback
+    /// leaves both flags false and infers audio from actual media.
+    pub hls_video_only: AtomicBool,
     /// Whether the active HLS segment declared an audio stream that this session feeds. The prime
     /// gate must not reinterpret a temporarily empty audio lane as a genuinely video-only file.
     pub hls_audio_expected: AtomicBool,
@@ -836,6 +841,7 @@ impl Shared {
             hls_video_tail_ns: AtomicI64::new(-1),
             hls_audio_tail_ns: AtomicI64::new(-1),
             hls_audio_expected: AtomicBool::new(false),
+            hls_video_only: AtomicBool::new(false),
             hls_prime_runway_ms: AtomicI64::new(0),
             hls_live_drawdown_us: AtomicU64::new(0),
             hls_rebuffer_requested: AtomicBool::new(false),
@@ -1226,6 +1232,7 @@ impl Shared {
         self.hls_video_tail_ns.store(-1, Ordering::Relaxed);
         self.hls_audio_tail_ns.store(-1, Ordering::Relaxed);
         self.hls_audio_expected.store(false, Ordering::Relaxed);
+        self.hls_video_only.store(false, Ordering::Relaxed);
         self.hls_prime_runway_ms.store(0, Ordering::Relaxed);
         self.hls_live_drawdown_us.store(0, Ordering::Relaxed);
         self.hls_rebuffer_requested.store(false, Ordering::Relaxed);

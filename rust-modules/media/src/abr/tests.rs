@@ -7883,3 +7883,229 @@ fn a_zero_byte_abandoned_acquisition_still_drives_the_recovery_decision() {
     );
     assert_eq!(controller.window_len(), bag, "acquisition bag untouched");
 }
+
+#[test]
+fn a_moderate_slowdown_recovers_above_the_floor_before_starvation() {
+    let plant = sim::Plant::default();
+    let catalog = measured_catalog().limited_to((3840, 2176), (1280, 720));
+    let mut controller = Controller::starting_at(Rung::P720, None, catalog);
+    let trace = sim::Trace::new(&[(120.0, 9_600), (420.0, 3_200)]);
+    let report = sim::run(
+        &plant,
+        &trace,
+        &mut controller,
+        &sim::TransactionModel::measured(),
+    )
+    .unwrap();
+    let first = report.commits.first().copied().expect("expected recovery");
+    assert_eq!(
+        first.1,
+        Rung::P720Low.kbps(),
+        "commits {:?}",
+        report.commits
+    );
+    assert_eq!(report.stall_ms_total, report.samples[0].stall_ms);
+    assert_eq!(report.expired, 0);
+    for (s, d) in report.samples.iter().zip(&report.decisions) {
+        if s.acquire_ms > plant.segment_ms {
+            assert!(!matches!(
+                d,
+                Decision::Prime(Proposal {
+                    direction: Direction::Up,
+                    ..
+                })
+            ));
+        }
+    }
+}
+
+#[test]
+fn ordinary_jitter_leaves_an_exploration_budget_after_a_long_play() {
+    let plant = sim::Plant::default();
+    let mut controller = controller_at(Rung::P720).pinned_to(Some(Rung::P720));
+    let mut legs = Vec::new();
+    for i in 1..=50 {
+        let end = f64::from(i * 100);
+        legs.extend([(end - 2.0, 10_000), (end, 3_500)]);
+    }
+    legs.push((5_020.0, 10_000));
+    let trace = sim::Trace::new(&legs);
+    let report = sim::run(
+        &plant,
+        &trace,
+        &mut controller,
+        &sim::TransactionModel::measured(),
+    )
+    .unwrap();
+    assert_eq!(
+        report
+            .samples
+            .iter()
+            .filter(|s| s.acquire_ms > plant.segment_ms)
+            .count(),
+        50
+    );
+    let last = report.samples.last().unwrap();
+    let (mut now, mut reserve) = (last.at_ms, last.buf_ms);
+    let point = sim::Calibration::point(Rung::P720.kbps()).unwrap();
+    let (_, next) = sim::step(
+        &plant,
+        &trace,
+        &point,
+        &mut now,
+        &mut reserve,
+        Rung::P720.kbps(),
+    );
+    controller = controller.pinned_to(None);
+    let decision = controller.observe(next, now as u64);
+    assert!(
+        controller.exploration_budget_ms(reserve).is_some(),
+        "B={reserve} R_s={:?}",
+        controller.prime_runway_ms()
+    );
+    assert!(matches!(
+        decision,
+        Decision::Prime(Proposal {
+            direction: Direction::Up,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_rejected_intermediate_recovery_is_skipped_after_active_media_completes() {
+    let mut controller = controller_at(Rung::P1080);
+    let segment = sample_bytes_with_total(2_289_250, 1_588_103, 2_039_000, 2_000, 4_000);
+    controller.observe_session_boundary(segment, Some(2_000), 2_039);
+    let Decision::Prime(first) = controller.observe_next(segment) else {
+        panic!("expected recovery")
+    };
+    assert_eq!(first.direction, Direction::Down);
+    assert_eq!(first.rung, Rung::P1080M6);
+    assert_eq!(
+        controller.candidate_boundary_verdict(first, segment, declared_bps(first.rung)),
+        CandidateVerdict::Unsustainable
+    );
+    assert!(controller.reject(
+        first,
+        RejectCause::CompletedUnsustainable,
+        controller.clock_ms()
+    ));
+    let Decision::Prime(next) = controller.observe_next(segment) else {
+        panic!("expected continued recovery")
+    };
+    assert_eq!(next.direction, Direction::Down);
+    assert!(next.rung < first.rung, "{first:?} followed by {next:?}");
+}
+
+#[test]
+fn one_late_segment_neither_steps_down_nor_buys_an_upshift() {
+    let mut controller = controller_at(Rung::P720).pinned_to(Some(Rung::P720));
+    for _ in 0..100 {
+        controller.observe_next(sample(10_000, 500, 20_000));
+    }
+    controller = controller.pinned_to(None);
+    assert_eq!(
+        controller.observe_next(sample(10_000, 1_250, 19_500)),
+        Decision::Stay
+    );
+    assert!(controller.exploration_budget_ms(19_500).is_some());
+}
+
+#[test]
+fn reserve_history_counts_media_time_and_never_revives_evicted_costs() {
+    let mut controller = controller_at(Rung::P720).pinned_to(Some(Rung::P720));
+    for _ in 0..80 {
+        controller.observe_next(sample(10_000, 900, 150_000));
+    }
+    assert_eq!(controller.window_len(), WINDOW_CAPACITY);
+    for duration in [500, 1_000, 1_500] {
+        controller.observe_next(sample_of(duration, 10_000, 500, 3_000));
+    }
+    // The next completion sees those three predecessors covering 3 s.
+    controller.observe_next(sample(10_000, 500, 3_000));
+    let window = controller.telemetry().window.admission.unwrap();
+    assert_eq!((window.samples, window.supply_us), (4, 5_000_000));
+    controller.observe_next(sample(10_000, 500, 7_000));
+    assert_eq!(controller.window_len(), 5);
+    assert_eq!(controller.prime_runway_ms(), Some(1_000));
+}
+
+#[test]
+fn a_late_fetch_cannot_shorten_its_own_history_at_the_hd_ceiling() {
+    let mut controller = controller_at(Rung::P1080High).pinned_to(Some(Rung::P1080High));
+    for _ in 0..100 {
+        controller.observe_next(sample(60_000, 370, 5_400));
+    }
+    controller = controller.pinned_to(None);
+    assert_eq!(
+        controller.observe_next(sample(60_000, 1_750, 3_900)),
+        Decision::Stay
+    );
+}
+
+#[test]
+fn a_single_capacity_dip_at_the_hd_ceiling_does_not_switch() {
+    let trace = sim::Trace::new(&[(120.0, 45_000), (122.0, 11_600), (150.0, 45_000)]);
+    assert_single_hd_dip_stays(sim::Plant::default(), trace, 5_852);
+}
+
+#[test]
+fn a_deeper_hd_dip_stays_through_refill() {
+    // Set the measured HD ceiling to 5.4 s. The first healthy acquisition
+    // refills to 3971 ms, just below two segments. Keep the dip above the
+    // delivery estimator's capacity-collapse threshold so history survives.
+    let mut plant = sim::Plant::default();
+    plant.video_lead_ms -= 452;
+    let trace = sim::Trace::new(&[
+        (120.0, 45_000),
+        (122.0, 11_300),
+        (126.0, 37_000),
+        (150.0, 45_000),
+    ]);
+    assert_single_hd_dip_stays(plant, trace, 5_400);
+}
+
+#[test]
+fn a_healthy_refill_after_one_late_hd_segment_stays() {
+    let mut controller = controller_at(Rung::P1080High).pinned_to(Some(Rung::P1080High));
+    for _ in 0..100 {
+        controller.observe_next(sample(60_000, 370, 5_400));
+    }
+    controller = controller.pinned_to(None);
+    for (ratio, reserve) in [(2_400, 2_600), (370, 3_860), (370, 5_120), (370, 5_400)] {
+        assert_eq!(
+            controller.observe_next(sample(60_000, ratio, reserve)),
+            Decision::Stay,
+            "reserve={reserve}"
+        );
+    }
+}
+
+fn assert_single_hd_dip_stays(plant: sim::Plant, trace: sim::Trace, ceiling_ms: i64) {
+    let mut controller = controller_at(Rung::P1080High);
+    let report = sim::run(
+        &plant,
+        &trace,
+        &mut controller,
+        &sim::TransactionModel::measured(),
+    )
+    .unwrap();
+    let mut late = report
+        .samples
+        .iter()
+        .filter(|s| s.acquire_ms > plant.segment_ms);
+    let dip = late.next().unwrap();
+    assert_eq!(dip.b_max_ms, ceiling_ms);
+    assert!(dip.buf_ms < 2 * plant.segment_ms);
+    assert!(late.next().is_none());
+    let dip_index = report
+        .samples
+        .iter()
+        .position(|s| s.at_ms == dip.at_ms)
+        .unwrap();
+    assert_eq!(report.decisions[dip_index], Decision::Stay);
+    assert_eq!(report.decisions[dip_index + 1], Decision::Stay);
+    assert!(report.commits.is_empty(), "{:?}", report.commits);
+    assert!(report.decisions.iter().all(|d| *d == Decision::Stay));
+}

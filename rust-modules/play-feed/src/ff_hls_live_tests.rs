@@ -18,6 +18,8 @@ impl RangeReader for Playlists {
         _: &mut dyn plx_base::checkpoint::Checkpoint) -> Result<(), range_io::OpenErr> {
         let (path, text) = self.replies.pop_front().expect("unexpected playlist request");
         assert!(url.split('?').next().unwrap().ends_with(&format!("/{path}")), "{url}");
+        if text == "503" { return Err(range_io::OpenErr::Status(503)); }
+        if text == "abort" { return Err(range_io::OpenErr::Aborted); }
         self.size = text.len() as i64;
         self.body = text.into_bytes().into();
         Ok(())
@@ -51,7 +53,7 @@ impl RangeFactory for NoDial {
 }
 
 #[derive(Default)]
-struct Observer { durations: Mutex<Vec<i64>> }
+struct Observer { durations: Mutex<Vec<i64>>, paused: bool }
 impl DemuxObserver for Observer {
     fn attempt(&self) -> plx_playback_contract::AttemptId { plx_playback_contract::AttemptId::new(0, 0) }
     fn playpos_ns(&self) -> Option<i64> { Some(0) }
@@ -62,7 +64,7 @@ impl DemuxObserver for Observer {
     fn duration_ns(&self) -> Option<i64> { Some(0) }
     fn declared_video_code(&self) -> Option<u8> { Some(0) }
     fn declared_audio_code(&self) -> Option<u8> { Some(0) }
-    fn paused(&self) -> Option<bool> { Some(false) }
+    fn paused(&self) -> Option<bool> { Some(self.paused) }
     fn pause_clock(&self) -> Option<plx_playback_contract::demux::PauseClock> { None }
     fn hls_buffer_ms(&self) -> Option<Option<i64>> { Some(None) }
     fn hls_buffer_clocks(&self) -> Option<HlsBufferClocks> { None }
@@ -745,9 +747,8 @@ fn live_publication_drawdown_ignores_download_speed_and_invalidates_late_anchors
     crate::aq::aq_destroy(&mut *aq);
 }
 
-#[test]
-fn hls_feed_segment_publishes_first_audio_pts_once_after_audioless_cuts() {
-    use plx_playback_contract::demux::{DemuxAdaptive, DemuxMedia, DemuxSubtitle};
+fn with_hls_feed_session(run: impl FnOnce(Box<dyn DemuxSession>)) {
+    use plx_playback_contract::demux::DemuxSubtitle;
     use plx_playback_contract::subtitle::{DecodeKind, Manifest, RawCue, TrackInfo};
     use plx_playback_contract::tracks::TrackNames;
 
@@ -761,31 +762,6 @@ fn hls_feed_segment_publishes_first_audio_pts_once_after_audioless_cuts() {
         fn bitmap_budget(&self) -> usize { 0 }
         fn emit(&mut self, _: u64, _: RawCue) {}
         fn seek(&mut self, _: u64) {}
-    }
-    struct RecordingMedia {
-        inner: Box<dyn DemuxSession>,
-        first_audio_pts: Vec<i64>,
-    }
-    impl DemuxMedia for RecordingMedia {
-        fn publish(&mut self, effect: DemuxEffect) {
-            if let DemuxEffect::FirstAudioPts(pts) = effect {
-                self.first_audio_pts.push(pts);
-            }
-            self.inner.media().publish(effect);
-        }
-        fn record(&self, _line: &str) {}
-    }
-    struct RecordingSession {
-        media: RecordingMedia,
-    }
-    impl DemuxSession for RecordingSession {
-        fn observer(&self) -> Arc<dyn DemuxObserver> { self.media.inner.observer() }
-        fn clock(&self) -> &dyn DemuxClock { self.media.inner.clock() }
-        fn clock_mut(&mut self) -> &mut dyn DemuxClock { self.media.inner.clock_mut() }
-        fn adaptive_ref(&self) -> &dyn DemuxAdaptive { self.media.inner.adaptive_ref() }
-        fn adaptive(&mut self) -> &mut dyn DemuxAdaptive { self.media.inner.adaptive() }
-        fn media(&mut self) -> &mut dyn DemuxMedia { &mut self.media }
-        fn subtitle(&mut self) -> &mut dyn DemuxSubtitle { self.media.inner.subtitle() }
     }
     struct ResetSession;
     impl Drop for ResetSession {
@@ -811,6 +787,81 @@ fn hls_feed_segment_publishes_first_audio_pts_once_after_audioless_cuts() {
         },
         |_| NoSubs,
     );
+    run(inner);
+}
+
+#[test]
+fn video_only_hls_segments_advance_reserve_without_fabricating_audio_packets() {
+    with_hls_feed_session(|mut session| {
+        let mut vq = crate::aq::aq_new(1024);
+        let mut aq = crate::aq::aq_new(1024);
+        let mut first = false;
+        let mut segment = decoded_segment();
+        segment.transfer.audio_expected = true;
+        segment.video_tail_ns = 2_000_000_000;
+        segment.audio_tail_ns = Some(2_000_000_000);
+        segment.aus = vec![
+            HlsAu { data: vec![0; 16], pts_ns: 1_920_000_000, key: 1, es: 1 },
+            HlsAu { data: vec![0; 16], pts_ns: 1_980_000_000, key: 1, es: 2 },
+        ];
+        hls_feed_segment(&segment, &mut *vq, &mut *aq, session.as_mut(), &mut first).unwrap();
+        let observer = session.observer();
+        let audio_bytes = crate::aq::aq_bytes(&mut *aq);
+        assert!(audio_bytes > 0);
+        for end in [4_000_000_000, 6_000_000_000] {
+            let mut silent = decoded_segment();
+            silent.video_tail_ns = end;
+            silent.aus = vec![HlsAu { data: vec![0; 16], pts_ns: end - 40_000_000, key: 1, es: 1 }];
+            let projected = hls_buffer_fact(observer.as_ref(), Some(&silent)).unwrap();
+            hls_feed_segment(&silent, &mut *vq, &mut *aq, session.as_mut(), &mut first).unwrap();
+            let clocks = observer.hls_buffer_clocks().unwrap();
+            assert_eq!(clocks.audio_tail_ns, end);
+            assert_eq!(projected.buffered_ms(), Some(end / 1_000_000));
+            assert_eq!(observer.hls_buffer_ms(), Some(Some(end / 1_000_000 - 40)));
+            assert_eq!(crate::feed_pump::hls_buffered_ms(), Some(end / 1_000_000 - 40));
+            assert_eq!(crate::aq::aq_bytes(&mut *aq), audio_bytes);
+        }
+        for queue in [&mut *vq, &mut *aq] {
+            while crate::aq::aq_bytes(queue) > 0 {
+                drop(crate::feed_state::AuBox(crate::aq::aq_pop(queue, std::ptr::null_mut())));
+            }
+            crate::aq::aq_destroy(queue);
+        }
+    });
+}
+
+#[test]
+fn hls_feed_segment_publishes_first_audio_pts_once_after_audioless_cuts() {
+    with_hls_feed_session(check_first_audio_pts);
+}
+
+fn check_first_audio_pts(inner: Box<dyn DemuxSession>) {
+    use plx_playback_contract::demux::{DemuxAdaptive, DemuxMedia, DemuxSubtitle};
+    struct RecordingMedia {
+        inner: Box<dyn DemuxSession>,
+        first_audio_pts: Vec<i64>,
+    }
+    impl DemuxMedia for RecordingMedia {
+        fn publish(&mut self, effect: DemuxEffect) {
+            if let DemuxEffect::FirstAudioPts(pts) = effect {
+                self.first_audio_pts.push(pts);
+            }
+            self.inner.media().publish(effect);
+        }
+        fn record(&self, _line: &str) {}
+    }
+    struct RecordingSession {
+        media: RecordingMedia,
+    }
+    impl DemuxSession for RecordingSession {
+        fn observer(&self) -> Arc<dyn DemuxObserver> { self.media.inner.observer() }
+        fn clock(&self) -> &dyn DemuxClock { self.media.inner.clock() }
+        fn clock_mut(&mut self) -> &mut dyn DemuxClock { self.media.inner.clock_mut() }
+        fn adaptive_ref(&self) -> &dyn DemuxAdaptive { self.media.inner.adaptive_ref() }
+        fn adaptive(&mut self) -> &mut dyn DemuxAdaptive { self.media.inner.adaptive() }
+        fn media(&mut self) -> &mut dyn DemuxMedia { &mut self.media }
+        fn subtitle(&mut self) -> &mut dyn DemuxSubtitle { self.media.inner.subtitle() }
+    }
     let mut session = RecordingSession {
         media: RecordingMedia {
             inner,
@@ -1114,4 +1165,151 @@ fn vod_stream_does_not_skip_bad_splice_cut() {
     assert!(matches!(res, Err(HlsExit::Failed("HLS segment produced no video access units"))));
     assert_eq!(attempts, 1, "VOD must fail on the very first broken cut");
     crate::aq::aq_destroy(&mut *aq);
+}
+
+fn library_after_one(aq: &mut AuQueue, net: &mut HlsNet) -> HlsCursor {
+    let mut cursor = open(aq, net, LIBRARY_ENTRY);
+    assert_eq!(hls_cursor_next(&mut cursor, aq, net, None).unwrap().unwrap().sequence, 0);
+    cursor
+}
+
+#[test]
+fn a_frozen_library_playlist_publishes_only_source_failure() {
+    plx_base::eventlog::with_private_log(|| {
+        let mut aq = crate::aq::aq_new(1024);
+        let mut net = net(vec![("start.m3u8", MASTER.into()), ("media.m3u8", media(1, "", false)),
+            ("media.m3u8", media(1, "", false))], Arc::new(Observer::default()));
+        let mut cursor = library_after_one(&mut aq, &mut net);
+        cursor.live_unchanged_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(31));
+        let Err(HlsExit::Failed(why)) = hls_cursor_next(&mut cursor, &mut *aq, &mut net, None)
+            else { panic!("frozen library must fail") };
+        assert_eq!(why, "HLS library playlist stopped advancing");
+        assert!(matches!(hls_failure_effects(why, true).collect::<Vec<_>>()[..], [DemuxEffect::IoFailed]));
+        let lines = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+        assert_eq!(lines.matches("library playlist unchanged").count(), 1);
+        crate::aq::aq_destroy(&mut *aq);
+    });
+}
+
+#[test]
+fn library_pause_and_long_targets_allow_late_growth() {
+    for (paused, target) in [(true, 1), (false, 4)] {
+        let page = |n| ("media.m3u8", media(n, "", false).replace("DURATION:1", &format!("DURATION:{target}")));
+        let mut net = net(vec![("start.m3u8", MASTER.into()), page(1), page(1), page(2)],
+            Arc::new(Observer { paused, ..Observer::default() }));
+        let mut aq = crate::aq::aq_new(1024);
+        let mut cursor = library_after_one(&mut aq, &mut net);
+        cursor.live_unchanged_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(31));
+        assert_eq!(hls_cursor_next(&mut cursor, &mut *aq, &mut net, None).unwrap().unwrap().sequence, 1);
+        assert_eq!(cursor.live_unchanged_since, None);
+        crate::aq::aq_destroy(&mut *aq);
+    }
+}
+
+fn check_bad_polls(bad: &[&str], retries: usize) {
+    plx_base::eventlog::with_private_log(|| {
+        let mut replies = vec![("start.m3u8", MASTER.into()), ("media.m3u8", media(1, "", false))];
+        replies.extend(bad.iter().map(|s| ("media.m3u8", s.to_string())));
+        replies.push(("media.m3u8", media(2, "", true)));
+        let mut net = net(replies, Arc::new(Observer::default()));
+        let mut aq = crate::aq::aq_new(1024);
+        let mut cursor = library_after_one(&mut aq, &mut net);
+        let result = hls_cursor_next(&mut cursor, &mut *aq, &mut net, None);
+        if bad == ["abort"] {
+            assert!(matches!(result, Err(HlsExit::Aborted)));
+        } else if bad.len() > retries {
+            assert!(matches!(result, Err(HlsExit::Failed("HTTPS request failed"))));
+        } else {
+            assert_eq!(result.unwrap().unwrap().sequence, 1);
+        }
+        let lines = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+        assert_eq!(lines.matches("retrying playlist refresh").count(), retries);
+        crate::aq::aq_destroy(&mut *aq);
+    });
+}
+
+#[test]
+fn one_bad_playlist_poll_recovers() {
+    check_bad_polls(&["503"], 1);
+    check_bad_polls(&["not a playlist"], 1);
+    check_bad_polls(&[&media(1, "", false).replace("0.ts", "changed.ts")], 1);
+}
+
+#[test]
+fn three_bad_playlist_polls_end_the_read_but_abort_is_immediate() {
+    check_bad_polls(&["abort"], 0);
+    check_bad_polls(&["503", "503", "503"], 2);
+}
+
+#[test]
+fn a_dropped_playlist_connection_recovers_on_the_next_poll() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::time::{Duration, Instant};
+    plx_base::eventlog::with_private_log(|| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = Origin::http("127.0.0.1", listener.local_addr().unwrap().port().into());
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(5);
+            for page in [Some(MASTER.into()), Some(media(1, "", false)), None, Some(media(2, "", true))] {
+                let mut socket = loop {
+                    if let Ok((socket, _)) = listener.accept() { break socket; }
+                    if Instant::now() >= until { return; }
+                    std::thread::sleep(Duration::from_millis(2));
+                };
+                socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut request = String::new();
+                let mut reader = BufReader::new(&socket);
+                while !request.ends_with("\r\n\r\n") { assert_ne!(reader.read_line(&mut request).unwrap(), 0); }
+                if let Some(body) = page {
+                    write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                }
+            }
+        });
+        let mut hs = plx_net::stream::http_stream_boxed();
+        let mut net = net(vec![], Arc::new(Observer::default()));
+        net.hs = &mut *hs;
+        let mut aq = crate::aq::aq_new(1024);
+        let mut cursor = hls_cursor_open(&origin, LIBRARY_ENTRY, &mut *aq, &mut net, true, None).unwrap();
+        for n in 0..2 {
+            assert_eq!(hls_cursor_next(&mut cursor, &mut *aq, &mut net, None).unwrap().unwrap().sequence, n);
+        }
+        plx_net::stream::http_close(&mut *hs);
+        crate::aq::aq_destroy(&mut *aq);
+        server.join().unwrap();
+        let lines = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+        assert_eq!(lines.matches("retrying playlist refresh").count(), 1);
+    });
+}
+
+#[test]
+fn lookahead_cannot_hide_exhausted_playlist_retries() {
+    let mut net = net(vec![("start.m3u8", MASTER.into()), ("media.m3u8", media(1, "", false)),
+        ("media.m3u8", "503".into()), ("media.m3u8", "503".into()), ("media.m3u8", "503".into())],
+        Arc::new(Observer::default()));
+    let mut aq = crate::aq::aq_new(1024);
+    let mut cursor = library_after_one(&mut aq, &mut net);
+    let timeline = crate::hls::SegmentTimeline::default();
+    let clock = timeline.begin(std::time::Duration::from_secs(1)).unwrap();
+    let result = unsafe { hls_prefetch_same_encoder(
+        &mut cursor, &mut *aq, &mut net, "aac", timeline, clock, None,
+    ) };
+    assert!(matches!(result, Err(HlsExit::Failed("HTTPS request failed"))));
+    crate::aq::aq_destroy(&mut *aq);
+}
+
+#[test]
+fn first_playlist_and_first_media_open_still_fail_fast() {
+    for first in [true, false] {
+        let mut replies = Vec::new();
+        if !first { replies.push(("start.m3u8", MASTER.into())); }
+        replies.push((if first { "start.m3u8" } else { "media.m3u8" }, "503".into()));
+        let mut net = net(replies, Arc::new(Observer::default()));
+        let mut aq = crate::aq::aq_new(1024);
+        let result = hls_cursor_open(&Origin::parse("https://192.0.2.10:32400").unwrap(),
+            LIBRARY_ENTRY, &mut *aq, &mut net, true, None)
+            .and_then(|mut cursor| hls_cursor_next(&mut cursor, &mut *aq, &mut net, None));
+        assert!(matches!(result, Err(HlsExit::Failed("HTTPS request failed"))));
+        crate::aq::aq_destroy(&mut *aq);
+    }
 }

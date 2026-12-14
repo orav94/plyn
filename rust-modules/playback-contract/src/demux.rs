@@ -197,6 +197,8 @@ pub enum DemuxEffect {
     DurationNs(i64),
     VideoRaster { width: i32, height: i32 },
     VideoTailNs(i64),
+    /// Last queued audio PTS, or the covered end of an HLS segment queued
+    /// without audio packets. This does not certify decoder acceptance.
     AudioTailNs(i64),
     AudioExpected(bool),
     PrimeRunwayMax(i64),

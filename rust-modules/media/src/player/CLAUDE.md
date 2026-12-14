@@ -491,6 +491,11 @@ something.
     `Prepared` (the candidate's projection and remux follow the rebuilt stream), a refusal as
     `OriginalTrial(Failed)`, a second suspend as `Prepared`; a failed open of the rebuilt Original
     still rolls back to the retained HLS. A trial that is `Starting` or `AwaitingFrame` is refused.
+- **An HLS hold needs a producer that can refill.** The presentation tick consumes the
+  worker request but skips every begin trigger at video EOF or while either queue is parked.
+  A segment queued without audio packets advances audio coverage to its end. Only a segment
+  with no active audio stream selects the video-only decoder prime. A declared audio stream
+  still needs accepted audio during a gap. Progressive playback infers the lane from real media.
 - **A starved direct-play (progressive) stream at Quality=Original is HELD and reads Buffering, like
   a starved HLS one** (`feed_pump::maybe_begin_rebuffer`; the pump passes the Feed a
   `HoldRoute` built from `route::uses_hls_transport`, `is_preview` and `is_progressive_original`).
