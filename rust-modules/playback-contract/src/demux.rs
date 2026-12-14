@@ -114,7 +114,10 @@ pub trait DemuxClock {
     fn begin_pause_lane(&mut self, lane: PauseLane);
     fn pause_event(&mut self, lane: PauseLane) -> PauseEvent;
     fn seeking(&self) -> bool;
-    fn take_seek_ns(&self) -> Option<i64>;
+    /// Target and physical reopen epoch, consumed together. Epoch zero
+    /// denotes a fresh Load (including resume), never an in-place retry.
+    fn take_seek(&self) -> Option<(i64, u32)>;
+    fn take_seek_ns(&self) -> Option<i64> { self.take_seek().map(|(ns, _)| ns) }
     fn user_sequence(&self) -> u64;
     fn desired_audio_idx(&self) -> i32;
     fn applied_rate_permille(&self) -> i32;
@@ -183,6 +186,8 @@ pub enum DemuxEffect {
     TrackNames { audio: Vec<String>, subs: Vec<String> },
     SideAnchor(Option<Anchor>),
     ContainerHdr(Option<crate::video::ContainerHdr>),
+    /// An in-place av_seek_frame failed. Only that reopen may consume it.
+    SeekFailed { epoch: u32 },
     FirstAudioPts(i64),
     FileSize(i64),
     TransportRc(i32),

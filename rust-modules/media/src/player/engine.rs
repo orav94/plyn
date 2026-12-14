@@ -5694,6 +5694,68 @@ mod native_seek_tests {
         feed
     }
 
+    struct Reopen(u32);
+    impl Reopen {
+        fn arm() -> Self {
+            let session = Self(FEED_SHARED.begin_native_session().unwrap());
+            FEED_SHARED.arm_demux_seek(session.0, TARGET_NS);
+            assert_eq!(FEED_SHARED.seek_to_ns.swap(-1, Ordering::Acquire), TARGET_NS);
+            session
+        }
+    }
+    impl Drop for Reopen {
+        fn drop(&mut self) {
+            FEED_SHARED.retire_native_session(self.0);
+            FEED_SHARED.failed_seek_epoch.store(0, Ordering::Relaxed);
+            FEED_SHARED.demux_seek_epoch.store(0, Ordering::Relaxed);
+            FEED_SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn seek_prime_failed_reopen_skips_the_retry_budget() {
+        use plx_play_feed::feed_pump;
+        let _serial = plx_base::testlock::serial();
+        let _restore = arm(None);
+        let session = Reopen::arm();
+        let mut eng = super::prime_livelock_tests::engine_after_reload();
+        eng.native_epoch = session.0;
+        eng.flushed = true;
+        eng.rebase_pending = true;
+        let mut feed = feed_with(eng);
+        let old = FEED_SHARED.demux_seek_epoch.load(Ordering::Relaxed);
+        FEED_SHARED.arm_demux_seek(session.0, TARGET_NS);
+        FEED_SHARED.failed_seek_epoch.store(old, Ordering::Release);
+        assert!(!feed_pump::stuck_seek_due(&mut feed, 1, true, false, 1200));
+        let current = FEED_SHARED.demux_seek_epoch.load(Ordering::Relaxed);
+        FEED_SHARED.failed_seek_epoch.store(current, Ordering::Release);
+        assert!(!feed_pump::stuck_seek_due(&mut feed, 2, false, false, 1200));
+        assert!(feed_pump::stuck_seek_due(&mut feed, 3, true, false, 1200));
+        assert_eq!(feed_pump::retry_stuck_seek(&mut feed, 3, TARGET_NS, true),
+            feed_pump::StuckSeekAction::Reload);
+    }
+
+    #[test]
+    fn seek_prime_old_key_at_target_cannot_win_a_retry() {
+        use plx_play_feed::aq;
+        let _serial = plx_base::testlock::serial();
+        let _restore = arm(None);
+        let session = Reopen::arm();
+        let previous = FEED_SHARED.demux_seek_epoch.load(Ordering::Relaxed);
+        FEED_SHARED.arm_demux_seek(session.0, TARGET_NS);
+        let mut eng = super::prime_livelock_tests::engine_after_reload();
+        eng.native_epoch = session.0;
+        eng.flushed = true;
+        eng.rebase_pending = true;
+        eng.rebase_drops = plx_play_feed::native_executor::MAX_REBASE_DROPS;
+        FEED_SHARED.seek_target_ns.store(TARGET_NS, Ordering::Relaxed);
+        let q = aq::queue_ptr(&mut eng.aq_video);
+        assert_eq!(aq::aq_push_video(q, [0u8; 64].as_ptr(), 64, TARGET_NS, 1, previous, || false), 0);
+        tick(&mut eng);
+        assert!(eng.rebase_pending);
+        assert_eq!(eng.rebase_drops, plx_play_feed::native_executor::MAX_REBASE_DROPS + 1);
+    }
+
     #[test]
     fn seek_prime_sparse_landing_does_not_retry() {
         use plx_play_feed::{aq, feed_pump};
@@ -5701,6 +5763,9 @@ mod native_seek_tests {
         let _restore = arm(None);
         plx_play_feed::seek::set_seek_mode(SeekMode::NativeSeek);
         let mut eng = super::prime_livelock_tests::engine_after_reload();
+        let session = Reopen::arm();
+        eng.native_epoch = session.0;
+        let epoch = FEED_SHARED.demux_seek_epoch.load(Ordering::Relaxed);
         eng.flushed = true;
         eng.rebase_pending = true;
         FEED_SHARED.seek_target_ns.store(TARGET_NS, Ordering::Relaxed);
@@ -5708,8 +5773,8 @@ mod native_seek_tests {
         let au = [0u8; 64];
         let landing = TARGET_NS - 40_000_000_000;
         for i in 0..60 {
-            assert_eq!(aq::aq_push_with_drain(q, au.as_ptr(), 64, landing + i * V_STEP_NS,
-                c_int::from(i == 0), 1, || false), 0);
+            assert_eq!(aq::aq_push_video(q, au.as_ptr(), 64, landing + i * V_STEP_NS,
+                c_int::from(i == 0), epoch, || false), 0);
         }
         tick(&mut eng);
         let drops = eng.rebase_drops;

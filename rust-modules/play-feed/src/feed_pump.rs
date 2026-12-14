@@ -200,9 +200,10 @@ pub fn stuck_seek_due(feed: &mut FeedResources, now: u32, feed_allowed: bool,
     }
     if eng.flushed && eng.rebase_pending && !feed_allowed {
         eng.seek_armed_at = now;
+        return false;
     }
     eng.flushed && eng.rebase_pending
-        && now.wrapping_sub(eng.seek_armed_at) > budget_ms
+        && (FEED_SHARED.demux_seek_failed() || now.wrapping_sub(eng.seek_armed_at) > budget_ms)
         && !route_flight
         && !eng.dv_start.landing_held() // the Dolby Vision guard holds this landing and reloads it itself
 }
@@ -217,12 +218,12 @@ pub fn retry_stuck_seek(feed: &mut FeedResources, now: u32, target_ns: i64,
         eng.segment_landing = None;
         return StuckSeekAction::Reload;
     }
-    if eng.seek_retries < 2 && can_retry {
+    if eng.seek_retries < 2 && can_retry && !FEED_SHARED.demux_seek_failed() {
         if let Some(landing) = eng.segment_landing.as_mut() {
             landing.epoch = FEED_SHARED.seek_epoch.load(Relaxed);
         }
         eng.seek_retries += 1;
-        FEED_SHARED.seek_to_ns.store(target_ns, Release);
+        FEED_SHARED.arm_demux_seek(eng.native_epoch, target_ns);
         FEED_SHARED.seek_target_ns.store(target_ns, Relaxed);
         eng.seek_armed_at = now;
         StuckSeekAction::Retried(eng.seek_retries)
@@ -724,7 +725,7 @@ pub fn apply_inplace_seek_pre(feed: &mut FeedResources, mt: &MainThread,
         // keyframe. disp_base=0 (rebase to the landed keyframe).
         eng.flushed = true;
         eng.presentation_rearm_pending = false;
-        FEED_SHARED.seek_to_ns.store(t, Release); // the demux thread's av_seek target
+        FEED_SHARED.arm_demux_seek(eng.native_epoch, t);
         FEED_SHARED.seek_target_ns.store(t, Relaxed); // rebase guard: reject stale drifted keyframes
         FEED_SHARED.disp_base.store(0, Relaxed);
         log(&format!(

@@ -348,6 +348,10 @@ pub struct Shared {
     // the in-place seek's target content-ns, for the feed's rebase guard (drop stale drifted
     // keyframes). Distinct from seek_to_ns, which the demuxer consumes as it seeks. -1 = none.
     pub seek_target_ns: AtomicI64,
+    // Physical reopen, distinct from the viewer's coalescing seek_epoch:
+    // retries of the same intent must reject packets from the previous try.
+    pub demux_seek_epoch: AtomicU32,
+    pub failed_seek_epoch: AtomicU32,
     // UI loading state: true from a seek request until playback resumes at the new position (prime→
     // Play). The HUD shows a spinner + freezes the playhead at `seek_display_ns` so it doesn't
     // wobble through the seek/rebase. -1 display = not loading.
@@ -801,6 +805,8 @@ impl Shared {
             disp_base: AtomicI64::new(0),
             seek_to_ns: AtomicI64::new(-1),
             seek_target_ns: AtomicI64::new(-1),
+            demux_seek_epoch: AtomicU32::new(0),
+            failed_seek_epoch: AtomicU32::new(0),
             seeking: AtomicBool::new(false),
             seek_display_ns: AtomicI64::new(-1),
             seek_epoch: AtomicU32::new(0),
@@ -1036,6 +1042,22 @@ impl Shared {
         self.playpos_ns.store(playpos_ns, Ordering::Relaxed);
     }
 
+    /// Serialize the target and reopen number with the demuxer's take and
+    /// result publication under the same native session gate.
+    pub fn arm_demux_seek(&self, native_epoch: u32, target: i64) {
+        self.with_active_demux_epoch(native_epoch, || {
+            let next = self.demux_seek_epoch.load(Ordering::Relaxed).wrapping_add(1).max(1);
+            self.failed_seek_epoch.store(0, Ordering::Relaxed);
+            self.demux_seek_epoch.store(next, Ordering::Relaxed);
+            self.seek_to_ns.store(target, Ordering::Release);
+        });
+    }
+
+    pub fn demux_seek_failed(&self) -> bool {
+        let failed = self.failed_seek_epoch.load(Ordering::Acquire);
+        failed != 0 && failed == self.demux_seek_epoch.load(Ordering::Relaxed)
+    }
+
     /// A transcode restarted at a content offset (`FeedCommand::Rebase`): the published position
     /// carries `disp_base` from the first frame and `playpos_ns` gives instant HUD feedback until
     /// frames land. No seek is armed (the encode is 0-based at the offset), and `pts_shift` is the
@@ -1172,6 +1194,8 @@ impl Shared {
         self.disp_base.store(0, Ordering::Relaxed);
         self.seek_to_ns.store(-1, Ordering::Relaxed);
         self.seek_target_ns.store(-1, Ordering::Relaxed);
+        self.demux_seek_epoch.store(0, Ordering::Relaxed);
+        self.failed_seek_epoch.store(0, Ordering::Relaxed);
         self.seeking.store(false, Ordering::Relaxed);
         self.seek_display_ns.store(-1, Ordering::Relaxed);
         self.seek_epoch.store(0, Ordering::Relaxed);

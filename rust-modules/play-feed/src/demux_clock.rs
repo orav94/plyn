@@ -231,10 +231,10 @@ impl DemuxClock for FeedDemuxClock {
         PauseEvent { paused: snapshot.paused, sequence: snapshot.sequence, completed_ms }
     }
     fn seeking(&self) -> bool { FEED_SHARED.seeking.load(Ordering::Relaxed) }
-    fn take_seek_ns(&self) -> Option<i64> {
+    fn take_seek(&self) -> Option<(i64, u32)> {
         FEED_SHARED.with_active_demux_epoch(self.observer.native_epoch, || {
             let ns = FEED_SHARED.seek_to_ns.swap(-1, Ordering::Acquire);
-            (ns >= 0).then_some(ns)
+            (ns >= 0).then(|| (ns, FEED_SHARED.demux_seek_epoch.load(Ordering::Relaxed)))
         }).flatten()
     }
     fn user_sequence(&self) -> u64 { FEED_SHARED.hls_user_sequence() }
@@ -420,6 +420,16 @@ impl DemuxMedia for FeedDemuxMedia {
             }
             DemuxEffect::ContainerHdr(hdr) => {
                 *FEED_SHARED.container_hdr.lock().unwrap() = hdr;
+            }
+            DemuxEffect::SeekFailed { epoch } => {
+                if epoch == FEED_SHARED.demux_seek_epoch.load(Ordering::Relaxed) {
+                    if FEED_SHARED.dg_http_status.load(Ordering::Relaxed) == 410 {
+                        // A vanished session needs negotiation, never another Load of its URL.
+                        FEED_SHARED.demux_io_failed.store(true, Ordering::Release);
+                    } else {
+                        FEED_SHARED.failed_seek_epoch.store(epoch, Ordering::Release);
+                    }
+                }
             }
             DemuxEffect::FirstAudioPts(pts) =>
                 FEED_SHARED.first_audio_pts.store(pts, Ordering::Release),

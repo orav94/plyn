@@ -1083,6 +1083,12 @@ something.
   `plx_play_feed::seek::select_seek_mode_for_load` at every Load, the `/tmp/plxnative-seekmode` dev trigger
   `native|segment|reload` wins): the demuxer is `av_seek_frame`d to the target, then on the first
   post-seek keyframe `feed_stream` re-anchors the pipeline — no reload/decoder re-init.
+  Progressive video AUs carry the physical seek epoch. An older push can finish after the
+  flush, even at a plausible PTS. Only the current epoch anchors, however long the GOP.
+  Unmarked producers retain the bounded 6 s ahead / 30 s behind check (240 drops).
+  A missing landing gets two timed retries. A negative in-place `av_seek_frame` result
+  skips those retries and the watchdog requests a fresh Load at the next eligible tick.
+  HTTP 410 still goes through session recovery. Initial Load and resume use epoch zero.
   `Segment` (webOS 4.x) is Kodi-style: pump `flush()`, then `setTimeToDecode` + `sendSegmentEvent`
   through decompile-derived private offsets. `NativeSeek` (`VP_EXPORTED`, webOS 5+, issue #568; and a
   known webOS 3 release on the ACB plane, `plx_play_feed::seek::old_abi_seek_tested`) is

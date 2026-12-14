@@ -8086,6 +8086,8 @@ pub fn demux(
                 // Restarted (and the lane's grant withdrawn) by every seek and at loop exit.
                 let mut headroom = PreAudioHeadroom::default();
                 session.media().publish(DemuxEffect::FirstAudioPts(i64::MIN));
+                let mut video_epoch = 0;
+                let mut superseding_seek = None;
                 // INNER read loop
                 loop {
                     // Direct-play seek (and the armed resume, which is just a seek published before
@@ -8104,8 +8106,7 @@ pub fn demux(
                     // direct-play seek ran out the stuck-watchdog on PRE-seek packets
                     // (`rebase: dropping stale kf` at the old position) and escalated to a full
                     // reload. Seeking here needs no interrupt at all, so nothing can race it.
-                    let seek_ns = session.clock().take_seek_ns().unwrap_or(-1);
-                    if seek_ns >= 0 {
+                    if let Some((seek_ns, epoch)) = superseding_seek.take().or_else(|| session.clock().take_seek()) {
                         probe = OriginProbe::default();
                         // These are content from the old seek epoch until the first new packets land.
                         // Reset both the buffer facts and the transfer-window hysteresis together so
@@ -8140,6 +8141,18 @@ pub fn demux(
                             seek_ns / 1_000_000_000,
                             seek_began.elapsed().as_millis()
                         ));
+                        if sr < 0 && epoch != 0 {
+                            session.media().record(&format!("ff: seek failed epoch={epoch}"));
+                            session.media().publish(DemuxEffect::SeekFailed { epoch });
+                            // A slow reopen can outlive its watchdog. Service a retry
+                            // already armed while it ran, without reading old packets.
+                            superseding_seek = session.clock().take_seek();
+                            if superseding_seek.is_some() {
+                                continue;
+                            }
+                            break;
+                        }
+                        video_epoch = epoch;
                         headroom.restart(aq_p);
                         annexb_wait_key = (nal_input == NalInput::StartCodes).then_some(0u32);
                         if let Some(dec) = pcm_dec.as_mut() {
@@ -8344,13 +8357,13 @@ pub fn demux(
                                 break;
                             }
                         }
-                        let pushed = crate::aq::aq_push_with_drain(
+                        let pushed = crate::aq::aq_push_video(
                             aq_p,
                             aubuf.as_ptr(),
                             aubuf.len() as c_int,
                             pts,
                             kf.au_key(),
-                            1,
+                            video_epoch,
                             || state.drain_wire(),
                         );
                         av_packet_unref(pkt);

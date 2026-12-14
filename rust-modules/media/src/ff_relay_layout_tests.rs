@@ -1330,8 +1330,13 @@ fn seek_prime_refused_forward_reopen_reports_the_failed_seek() {
     lanes.wait_parked();
     let before = relay.log.seen().len();
     relay.log.refuse_ranges.store(true, Ordering::Release);
+    FEED_SHARED.demux_seek_epoch.store(17, Ordering::Relaxed);
     FEED_SHARED.seek_to_ns.store(4 * GROUP_MS * NS_PER_MS, Ordering::Release);
     let rest = lanes.drain_to_end();
+    let failed = FEED_SHARED.failed_seek_epoch.swap(0, Ordering::Acquire);
+    FEED_SHARED.demux_seek_epoch.store(0, Ordering::Relaxed);
+    assert_eq!(failed, 17);
+    assert!(!FEED_SHARED.demux_io_failed.load(Ordering::Acquire));
     let events = lanes.events.lock().unwrap().clone();
     assert!(relay.log.ranges()[before..].iter().any(Option::is_some));
     assert!(events.contains("seek_cb reopen refused"));
