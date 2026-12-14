@@ -511,18 +511,16 @@ unsafe fn hs_getb(
     }
 }
 
-/// next chunk-size line (skips trailing CRLF + extensions). Some(0)=last chunk.
+/// Next chunk size after the previous CRLF. Only a complete zero line starts the trailers.
+/// A close between chunks is a cut for both the blocking reader and the nonblocking drain.
 unsafe fn hs_next_chunk(
     hs: &mut HttpStream,
     deadline: Option<Instant>,
     pacer: &mut Pacer,
-) -> Result<Option<i64>, c_int> {
+) -> Result<i64, c_int> {
     let mut b;
     loop {
-        let Some(next) = hs_getb(hs, deadline, pacer)? else {
-            return Ok(None);
-        };
-        b = next;
+        b = hs_getb(hs, deadline, pacer)?.ok_or(-1)?;
         if b != b'\r' && b != b'\n' {
             break;
         }
@@ -546,7 +544,7 @@ unsafe fn hs_next_chunk(
     while b != b'\n' {
         b = hs_getb(hs, deadline, pacer)?.ok_or(-1)?;
     }
-    Ok(Some(sz))
+    Ok(sz)
 }
 
 /// After the last-chunk size line, consume trailer fields and the terminating CRLF so the next
@@ -2159,7 +2157,7 @@ pub fn http_read_until(
             }
             if hs.chunk_left <= 0 {
                 match hs_next_chunk(hs, deadline, pacer) {
-                    Ok(Some(0)) => match hs_skip_chunked_trailers(hs, deadline, pacer) {
+                    Ok(0) => match hs_skip_chunked_trailers(hs, deadline, pacer) {
                         Ok(()) => {
                             finish_body(hs);
                             return 0;
@@ -2170,18 +2168,13 @@ pub fn http_read_until(
                             return e;
                         }
                     },
-                    Ok(Some(cs)) => hs.chunk_left = cs,
+                    Ok(cs) => hs.chunk_left = cs,
                     Err(e) => {
                         if e == -1 {
                             hs.keep_alive = 0;
                             close_owned(hs);
                         }
                         return e;
-                    }
-                    Ok(None) => {
-                        hs.keep_alive = 0;
-                        close_owned(hs);
-                        return 0;
                     }
                 }
             }
@@ -2568,16 +2561,11 @@ pub fn http_drain_available(hs: *mut HttpStream, dst: &mut [u8]) -> c_int {
             }
             // Size line is in `buf`. Deadline-now keeps `hs_next_chunk` from `recv`.
             match hs_next_chunk(hs, Some(Instant::now()), &mut Pacer::new(&mut NoCheckpoint)) {
-                Ok(Some(0)) => {
+                Ok(0) => {
                     hs.chunk_left = -1;
                     return hs_finish_chunked_trailers_dontwait(hs);
                 }
-                Ok(Some(cs)) => hs.chunk_left = cs,
-                Ok(None) => {
-                    hs.keep_alive = 0;
-                    close_owned(hs);
-                    return -1;
-                }
+                Ok(cs) => hs.chunk_left = cs,
                 Err(e) if e == HTTP_READ_DEADLINE => return 0,
                 Err(e) => {
                     hs.keep_alive = 0;
