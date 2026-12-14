@@ -7883,3 +7883,117 @@ fn a_zero_byte_abandoned_acquisition_still_drives_the_recovery_decision() {
     );
     assert_eq!(controller.window_len(), bag, "acquisition bag untouched");
 }
+
+#[test]
+fn a_moderate_slowdown_recovers_above_the_floor_before_starvation() {
+    let plant = sim::Plant::default();
+    let catalog = measured_catalog().limited_to((3840, 2176), (1280, 720));
+    let mut controller = Controller::starting_at(Rung::P720, None, catalog);
+    let trace = sim::Trace::new(&[(120.0, 9_600), (420.0, 3_200)]);
+    let report = sim::run(
+        &plant,
+        &trace,
+        &mut controller,
+        &sim::TransactionModel::measured(),
+    )
+    .unwrap();
+    let first = report.commits.first().copied().expect("expected recovery");
+    assert_eq!(
+        first.1,
+        Rung::P720Low.kbps(),
+        "commits {:?}",
+        report.commits
+    );
+    assert_eq!(report.stall_ms_total, report.samples[0].stall_ms);
+    assert_eq!(report.expired, 0);
+    for (s, d) in report.samples.iter().zip(&report.decisions) {
+        if s.acquire_ms > plant.segment_ms {
+            assert!(!matches!(
+                d,
+                Decision::Prime(Proposal {
+                    direction: Direction::Up,
+                    ..
+                })
+            ));
+        }
+    }
+}
+
+#[test]
+fn ordinary_jitter_leaves_an_exploration_budget_after_a_long_play() {
+    let plant = sim::Plant::default();
+    let mut controller = controller_at(Rung::P720).pinned_to(Some(Rung::P720));
+    let mut legs = Vec::new();
+    for i in 1..=50 {
+        let end = f64::from(i * 100);
+        legs.extend([(end - 2.0, 10_000), (end, 3_500)]);
+    }
+    legs.push((5_020.0, 10_000));
+    let trace = sim::Trace::new(&legs);
+    let report = sim::run(
+        &plant,
+        &trace,
+        &mut controller,
+        &sim::TransactionModel::measured(),
+    )
+    .unwrap();
+    assert_eq!(
+        report
+            .samples
+            .iter()
+            .filter(|s| s.acquire_ms > plant.segment_ms)
+            .count(),
+        50
+    );
+    let last = report.samples.last().unwrap();
+    let (mut now, mut reserve) = (last.at_ms, last.buf_ms);
+    let point = sim::Calibration::point(Rung::P720.kbps()).unwrap();
+    let (_, next) = sim::step(
+        &plant,
+        &trace,
+        &point,
+        &mut now,
+        &mut reserve,
+        Rung::P720.kbps(),
+    );
+    controller = controller.pinned_to(None);
+    let decision = controller.observe(next, now as u64);
+    assert!(
+        controller.exploration_budget_ms(reserve).is_some(),
+        "B={reserve} R_s={:?}",
+        controller.prime_runway_ms()
+    );
+    assert!(matches!(
+        decision,
+        Decision::Prime(Proposal {
+            direction: Direction::Up,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_rejected_intermediate_recovery_is_skipped_after_active_media_completes() {
+    let mut controller = controller_at(Rung::P1080);
+    let segment = sample_bytes_with_total(2_289_250, 1_588_103, 2_039_000, 2_000, 4_000);
+    controller.observe_session_boundary(segment, Some(2_000), 2_039);
+    let Decision::Prime(first) = controller.observe_next(segment) else {
+        panic!("expected recovery")
+    };
+    assert_eq!(first.direction, Direction::Down);
+    assert_eq!(first.rung, Rung::P1080M6);
+    assert_eq!(
+        controller.candidate_boundary_verdict(first, segment, declared_bps(first.rung)),
+        CandidateVerdict::Unsustainable
+    );
+    assert!(controller.reject(
+        first,
+        RejectCause::CompletedUnsustainable,
+        controller.clock_ms()
+    ));
+    let Decision::Prime(next) = controller.observe_next(segment) else {
+        panic!("expected continued recovery")
+    };
+    assert_eq!(next.direction, Direction::Down);
+    assert!(next.rung < first.rung, "{first:?} followed by {next:?}");
+}
