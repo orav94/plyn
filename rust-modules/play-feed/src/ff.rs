@@ -1695,16 +1695,21 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
                     // as an explicit deadline. This distinguishes silence from a reset
                     // without relying on errno surviving the transport wrapper.
                     let unsized_body = direct_play && s.size < 0 && live_deadline.is_none();
+                    let before = if unsized_body { s.observer.playpos_ns() } else { None };
                     let deadline = live_deadline.or_else(|| unsized_body.then(||
                         read_started + plx_net::stream::media_stall_budget()));
                     let result = plx_net::stream::http_read_until(
                         *hs, dst as *mut c_uchar, n, deadline, checkpoint,
                     );
-                    if unsized_body && result == plx_net::stream::HTTP_READ_DEADLINE
-                        && (s.observer.paused() == Some(true)
-                            || s.observer.hls_buffer_ms().flatten().is_some_and(|ms| ms > 0))
-                    {
-                        continue;
+                    if unsized_body && result == plx_net::stream::HTTP_READ_DEADLINE {
+                        // A stale last position can leave a positive tail forever after
+                        // underrun. Require progress during this wait unless the viewer paused.
+                        if s.observer.paused() == Some(true)
+                            || (before.zip(s.observer.playpos_ns()).is_some_and(|(a, b)| b > a)
+                                && s.observer.hls_buffer_ms().flatten().is_some_and(|ms| ms > 0))
+                        {
+                            continue;
+                        }
                     }
                     result
                 }
