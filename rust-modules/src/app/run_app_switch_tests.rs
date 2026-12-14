@@ -23,13 +23,15 @@ mod app_switch {
         });
     }
 
-    fn interrupted_request(resume: i64) {
+    fn interrupted_request(resume: i64, relayed: bool) {
         let _serial = plx_base::testlock::serial();
         // Use the fixture clock sink so the native Load can actually settle.
-        let _sink;
+        let relay;
         let mut rig = Rig::new().unwrap();
-        _sink = RelayRig::install(&mut rig, RelayScript::Accepting);
-        route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
+        relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        if !relayed {
+            route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
+        }
         rig.request_at(resume);
         rig.accept_start();
         assert!(route::play_pending());
@@ -39,8 +41,16 @@ mod app_switch {
         rig.release.send(()).unwrap();
         poll_until("the abandoned plan did not close", || {
             backgrounded_iteration(&mut rig.app, &mut t);
-            requests_matching(&rig, "closeResourceSession=1", 0) == 1
+            if relayed {
+                !relay.closes().is_empty()
+            } else {
+                requests_matching(&rig, "closeResourceSession=1", 0) == 1
+            }
         });
+        if relayed {
+            assert_eq!(relay.opens().len(), 1);
+            assert_eq!(relay.closes().len(), 1);
+        }
         assert!(!route::has_url(&rig.app.player.session));
         assert!(!route::uri_restore_owed(&rig.app.player.session));
         rig.hold_answers();
@@ -66,16 +76,41 @@ mod app_switch {
             route::unpresented_resume_ns(&rig.app.player.session),
             resume
         );
+        assert_eq!(plx_play_feed::shared::FEED_SHARED.playpos_ns.load(Ordering::Relaxed), resume);
+        if relayed {
+            route::drain_scrobble();
+            assert!(route::is_relayed(&rig.app.player.session));
+            let opens = relay.opens();
+            assert_eq!(opens.len(), 2);
+            assert!(opens.iter().all(|open| open.start_ms == (resume / 1_000_000) as u64));
+            // Both opens reuse the fixture id. Only the first may have
+            // closed, before the second open, while the new play is live.
+            let closes = relay.closes();
+            assert_eq!(closes.len(), 1);
+            assert_eq!(closes[0].opens, 1);
+            assert_eq!(closes[0].session, "fixture");
+            assert_eq!(closes[0].stops, 0);
+        }
     }
 
     #[test]
     fn home_during_first_resolve() {
-        interrupted_request(0);
+        interrupted_request(0, false);
     }
 
     #[test]
     fn home_during_resume_resolve() {
-        interrupted_request(POSITION);
+        interrupted_request(POSITION, false);
+    }
+
+    #[test]
+    fn home_during_relay_first_resolve() {
+        interrupted_request(0, true);
+    }
+
+    #[test]
+    fn home_during_relay_resume_resolve() {
+        interrupted_request(POSITION, true);
     }
 
     #[test]
