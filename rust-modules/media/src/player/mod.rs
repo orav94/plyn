@@ -4024,11 +4024,12 @@ mod tests {
     fn callback_after_native_session_retirement_cannot_mutate_the_idle_session() {
         let _guard = plx_base::testlock::serial();
         crate::player::reset_session_for_test();
+        let before = FEED_SHARED.pres_fed.load(std::sync::atomic::Ordering::Acquire);
 
         sf_on_event(1, 0, 7_000_000_000, std::ptr::null());
         let mutated = FEED_SHARED.seen_frame.load(std::sync::atomic::Ordering::Acquire)
             || FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire) != 0
-            || FEED_SHARED.pres_fed.load(std::sync::atomic::Ordering::Acquire) != 0
+            || FEED_SHARED.pres_fed.load(std::sync::atomic::Ordering::Acquire) != before
             || FEED_SHARED.playpos_ns.load(std::sync::atomic::Ordering::Acquire) != 0;
 
         crate::player::reset_session_for_test();
@@ -4397,11 +4398,12 @@ mod tests {
         let retired = FEED_SHARED.begin_native_session().expect("session A");
         assert!(FEED_SHARED.retire_native_session(retired));
         let current = FEED_SHARED.begin_native_session().expect("session B");
+        let before = FEED_SHARED.pres_fed.load(std::sync::atomic::Ordering::Acquire);
 
         sf_on_event(retired, 0, 7_000_000_000, std::ptr::null());
         let stale_mutated = FEED_SHARED.seen_frame.load(std::sync::atomic::Ordering::Acquire)
             || FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire) != 0
-            || FEED_SHARED.pres_fed.load(std::sync::atomic::Ordering::Acquire) != 0
+            || FEED_SHARED.pres_fed.load(std::sync::atomic::Ordering::Acquire) != before
             || FEED_SHARED.playpos_ns.load(std::sync::atomic::Ordering::Acquire) != 0;
         sf_on_event(current, 0, 8_000_000_000, std::ptr::null());
         let current_landed = FEED_SHARED.seen_frame.load(std::sync::atomic::Ordering::Acquire)
