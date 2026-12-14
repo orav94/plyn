@@ -1244,7 +1244,13 @@ something.
   `player/lifecycle.rs`, its drivers (`drive_foreground` and the `poll_`/`park_` fns) are
   `player/foreground.rs`, and the transport-pause contract is `player/transport.rs`; `app::lifecycle`
   re-exports all three; details in the `docs/agent-reference.md` gotchas): OS
-  background suspends the active backend preserving the session. Foreground tracks one exact start
+  background suspends the active backend preserving the session. A started play with a
+  known duration queues `paused` at the intended position on the stop worker. Its fence
+  orders the next reporter behind it. A first resolve interrupted before a route exists
+  parks its request instead. The foreground claim resolves it again at its exact target
+  or exits Player if the request is refused. With overlapping resume workers, publication
+  keeps the newer flight's answer even if the suspended worker finishes last.
+  Foreground tracks one exact start
   attempt at a time, follows reducer-approved superseding or rollback attempts, retries an exact
   failure without repeating route preparation, and sends the addressed Play goal after readiness.
   Feed additionally arms its native hold before a paused restore Load and opens that hold after

@@ -2155,10 +2155,10 @@ unsafe fn ingest_wheel(app: &mut App, dy: i32) {
     }
 }
 
-/// Park the playing session for a later restore at the same spot: save its intended position and
-/// clock, drop the Engine, keep the session and the page stack. An app switch does this, and so
-/// does the pipeline taking the video decoder back ([`park_on_decoder_release`]); the restore is
-/// the foreground lifecycle's claim either way.
+/// Preserve the page stack and the intended position. A request interrupted
+/// before its first route gets a fresh resolve on return. For a started play
+/// the ordered worker reports the saved position as paused after the Engine
+/// releases its timeline lease. Both kinds of park use the foreground claim.
 fn park_playback(app: &mut App) {
     // INTENDED, not published: this snapshot is the only thing the foreground
     // restore has, and `suspend_bufferfeed` below drops the pending seek target
@@ -2204,7 +2204,7 @@ fn park_playback(app: &mut App) {
 }
 
 /// **The pipeline took the video decoder back** (`player::take_decoder_revoked`): park the session
-/// as an app switch would, and leave the restore to the viewer's next press
+/// as an app switch would, including its paused report. Leave the restore to the viewer's next press
 /// ([`claim_press_after_decoder_release`]). Measured 2026-10-13 on the dev set: a paused direct play
 /// left until the screensaver came on lost its decoder with NO `LIFECYCLE: background`, and the
 /// dead pipeline refused every Play after it, so the only way back was closing the app. Not

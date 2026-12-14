@@ -487,7 +487,7 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
     }
 
     /// The clock an `Input(DidForeground)` would restore with: the saved snapshot's while it is
-    /// `Suspended`, or the prepared one's after a refused Load. `None` in every state
+    /// `Suspended` or a `Request`, or the prepared one's after a refused Load. `None` in every state
     /// whose claim restores no clock, so a press can ask what the parked session would come back
     /// as before choosing the input it claims with.
     pub fn claimable_clock(&self) -> Option<ForegroundClock> {

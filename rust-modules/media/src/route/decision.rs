@@ -13565,7 +13565,7 @@ pub fn restore_uri_original(ps: &mut PlaybackSession,
     if parked_final_report.is_some() {
         // The parked attempt ends here, and the server hears it at its own position: the ordered stop worker posts A's `stopped`
         // timeline and then stops its transcode, and its fence holds the replacement's reporter behind the first (the resolve drains the worker, below). The park
-        // reported nothing, as a Feed's suspend does, and without this the retired-session mechanism of the next report
+        // can report paused. Without this stop the retired-session mechanism of the next report
         // (`report_timeline`) would post A's stop late, at the REPLACEMENT's position. Nothing else owns the encoder of a parked
         // session, so the worker takes it whether or not the ticket still names it.
         scrobble_stop(ps, parked_final_report, None);
