@@ -199,6 +199,13 @@ mod relay_rig {
             self.server.requests.lock().unwrap().clone()
         }
 
+        /// Publish the status as well as the failed read for a lost session.
+        pub(super) fn gone(&self, from: Option<u64>) {
+            self.set_script(RelayScript::Gone);
+            assert!(self.read_stream(from, 1).is_empty());
+            FEED_SHARED.dg_http_status.store(410, Ordering::Relaxed);
+        }
+
         pub(super) fn read_stream(&self, from: Option<u64>, n: usize) -> Vec<u8> {
             let mut s = std::net::TcpStream::connect(("127.0.0.1", self.server.port)).unwrap();
             s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -293,4 +300,15 @@ mod relay_rig {
             RelayAnswer::Refused(RelayReason::Busy)
         );
     }
+}
+
+/// A two-episode queue with a subtitle row. The relay can convert VC-1, while
+/// Standard needs the server to do it, including a second decision at resume.
+fn reload_queue(request: &str, convert: bool) -> String {
+    if convert && request.contains("/decision?") {
+        return r#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"decision":"transcode","Stream":[{"streamType":1,"decision":"transcode"},{"streamType":2,"decision":"transcode"}]}]}]}]}}"#.into();
+    }
+    queue_body(request, true)
+        .replace("h264", if convert { "vc1" } else { "h264" })
+        .replace(r#""selected":true}"#, r#""selected":true},{"id":3,"streamType":3,"codec":"srt"}"#)
 }

@@ -67,6 +67,13 @@ recovery's and still replaces it) with `Teardown::Replace` (the landed session k
 resources closed through `route::retire_replaced_play`, its object's `Unload` off the frame) and the start
 queued behind that release, and `begin_resume`'s open target waits in
 `PlayerAdapter::hold_next_open` until that teardown has reset the session.
+The queue, Up Next and the playing item stay available while a viewer edit resolves.
+Cancellation restores the running request's offers. An unplayable edit over a running Feed takes
+the same path before its verdict or identities can displace that play. The discarded plan's
+server resources are retired. A withdrawn edit leaves no pause goal for the next title.
+If a transcode resume is still being prepared,
+the outgoing Feed keeps its attempt address through the landing so the frame loop keeps pumping it.
+A refused resume before teardown restores that play and retires the unused landing.
 The one exception is a viewer who turned on Settings > Video & playback > Playback engine > Experimental
 (`UriEngine::On`, per profile, off by default): the route snapshots it into `ResolveEnv::uri_engine`,
 `OriginalRequest::uri_opt_in` carries it to the worker, `ProductQualifier` then answers the original
@@ -84,7 +91,7 @@ only its base layer (`pipeline_carries_dolby_vision`: a Profile 7 Feed converts,
 and a DTS track is declined to Feed on webOS 8+ where `tv.model.edidType` lacks `"dts"` (`EdidDts::Unsupported`,
 which omits `platformSupportDTS` / `"dts-support"` on `GenericPipeline` demuxers) unless a `dts_restore` /
 `dts_restore_plus` patch is installed (`Caps::dts_restored`, `UriDecline::PipelineNoDts`; Feed decodes natively
-or learns a stall). It is
+or recovers from a stall). It is
 NOT the server's decision, which the URI offer is made before (no Media Decision Engine round trip), so a
 file that clears these checks but that the server would still convert is offered all the same. A converted PMS output
 (`qualify_pms`) and any file whose Part carries a subtitle stream, whether or not a subtitle is on (the
@@ -651,10 +658,9 @@ something.
   play loads the combination, is refused once more, and the ladder converts it, one refused Load
   slower. Under Force Direct Play a row in force refuses before any Load: the Forced audio gate
   (`route/plan.rs`, `ForcedFailure::Audio`) reads the attempt's start value, so the read-out names
-  the codec and offers Switch to Auto. **A row is applied only on facet-clean proof** (S2a, #1046):
-  a NAMED refusal
-  (`num=200`, the stall) applies at once (its row has no `proofs`), but the DTS 601 of #695 names no
-  codec, so it is learned the other way. The machine's facet flight lands (`FlightLanded` carries the
+  the codec and offers Switch to Auto. **Learning a refusal** (S2a, #1046)
+  depends on the evidence. A named refusal (`num=200`) applies at once (its row has no `proofs`).
+  A silent stall and the DTS 601 of #695 require two clean rescues. The machine's facet flight lands (`FlightLanded` carries the
   `/decision` lanes, `route::plan::decision_lanes`), and only a flight of an AUDIO facet whose AUDIO lane is `Transcode`
   and whose VIDEO lane is `Copy`/`DirectPlay` (`recovery::proves`) is `Proving`, unless the request
   already showed a picture (a request that played the facet natively proves nothing about it: the
@@ -675,12 +681,14 @@ something.
   step (`ConfirmRefusal` then the ladder's effect; there is no confirmation state to wait in).
   **A relayed play is ruled on before the ladder** (`OpenFacts::relayed`, `route::is_relayed`): its
   bytes are the PC shader relay's, so no rung that asks the server to convert the original applies.
-  Any refusal of it, before or after its first picture (a Load refusal, a timeout, a stall, a source
-  failure, or the relay watch firing), is
-  `RecoveryEffect::NextPlayer`: nothing spent, state `Opening`, the codec-probe retry skipped. The pump
+  A stream HTTP 410 means the session is gone. Once per request, `RecoveryEffect::ReopenRelay`
+  asks the relay again at the playhead without a notice. A second 410 or any other failure,
+  before or after the first picture, takes `RecoveryEffect::NextPlayer`. Both return to `Opening`
+  and skip the codec-probe retry. The pump
   releases the Engine (`stop_for_replacement`) and leaves the adapter's released-attempt notice, the
   slot a failed Experimental play uses (`PlayerAdapter::hand_off_released_relay`), and the app's drain
-  continues the same request through `route::retry_failed_uri_after_release`'s relay branch: the
+  continues the same request through `route::retry_failed_uri_after_release`'s relay branch.
+  A reopen keeps the admitted relay recipe (`ReopenCurrent`). Only a fallback has the
   relay spent for the request (`BackendPolicy::relay_failed`; Experimental too under the "Standard"
   fallback), at the playhead (else the request's resume), with the viewer's pause, tracks and speed,
   and one notice a request (`route::take_relay_notice`, raised as the TV toast). Its reader gives a
@@ -698,13 +706,14 @@ something.
   returned does not tear the Engine down (that teardown would join the Load on the frame
   thread): the pump raises the feed's Load-timeout flags (`FeedCommand::NoteFailure`) and the
   next frame's `load_failed` branch hands the play on, parking the Load. The app's loop pumps
-  only a started play, so the watch does not run between a landing and its start.
-  **A relayed play being replaced is not failing** (`route::relayed_play_replaced`: relayed, and a
-  play request pending, e.g. the player menu's Relay preset pick): the new request's
-  `begin_attempt` gave it a fresh `OpenRecovery`, so a refusal or a starvation of the OLD source
-  while the re-plan flies would otherwise run the new ladder to `fail_engine_for_good`. The pump's
-  `recover_failed_open` answers `OpenRecoveryRun::Flying` and holds the connecting state instead:
-  no relay notice, no fallback, no Error; the re-plan's landing decides what plays
+  only a started play. A re-plan that lands over a live Feed keeps that Feed addressed, so
+  the loop continues to pump it while the replacement prepares its resume.
+  **A relay disconnect during replacement belongs to the outgoing play.**
+  `route::relayed_play_replaced` checks the current play while the resolve is pending and the
+  held outgoing play after landing, until teardown. A preset pick can close the old source
+  immediately. Running the new request's fresh recovery ladder on that failure would call
+  `fail_engine_for_good`. Instead, `recover_failed_open` answers `OpenRecoveryRun::Flying`
+  and holds the connecting state without a relay notice, fallback or Error
   (`relay_handoff_pump_tests.rs`).
   **The ladder** (the order of `OpenRecovery::decide`): (1) a pending Original trial's
   rollback, which narrows the attempt first by the facet the refusal named, because its rebase, the next
@@ -798,16 +807,17 @@ something.
   `pump` returns before the ladder (`settled_by_foreground`) and `ForegroundLifecycle` settles it as
   #1018's retry (`Prepared`, the Engine retired). A fresh play's synchronous refusal has no
   lifecycle behind it and stays the ladder's. A
-  silent stall is learned too (`play-feed/src/native_stall.rs`, checked in the pump): for surround native Opus
+  silent stall triggers recovery too (`play-feed/src/native_stall.rs`, checked in the pump): for surround native Opus
   (`channels > 2`) and any-width native DTS (`channels > 0`), with Load returned, feeding open
   (`feed_open && !seek_holding && !landing_held`, where `feed_open` requires `eng.stage >= Stage::Playing && FEED_TX.feed_allowed()`), no picture, both AU queues holding data and no
   audio AU accepted for `NATIVE_AUDIO_STALL_MS` (4 s; a slow server has empty queues, and waiting for `loadCompleted` in `Loading` or paused startup/seek holding keeps `feed_open` or `!seek_holding` false so healthy DTS sets never false-fire),
-  the stall is learned and recovered like `type=18` (`LoadRefusal::Stalled`), and never after the first
-  picture. A stall of a combination the attempt already lacks takes the next rung (for a manual Original
+  the pump takes the watchdog edge once (`Evidence::Stall`) and recovers this play
+  (`LoadRefusal::Stalled`). The watchdog stops after the first picture. A stall alone writes
+  nothing. Force Direct Play cannot earn a server conversion proof and may stall again on each play. A stall of a combination the attempt already lacks takes the next rung (for a manual Original
   the both-facets encode while the source's video is still fed and not yet excluded, else the read-out);
   it used to return from the watchdog with nothing done and leave the viewer on "Buffering..." for good
   (TV run G, 2026-10-26). Garbled playback (no stall, no event) still needs a static row. The event log
-  has `native audio: watching`, `STALL, no picture`, the `remembered` line, `devcaps: play start less learned
+  has `native audio: watching`, `STALL, no picture`, a `remembered` line when a row changes, `devcaps: play start less learned
   refusals` (once per play whose start value a stored row narrowed), and once per play the fed packets'
   `max` and `p95` size (the C1's 6-channel Opus decoder stalls at packets of 1536 B and above).
   A learned row records the firmware BUILD it was watched on (`tv::device::Info::build`, nyx's
@@ -818,8 +828,8 @@ something.
   forgotten.
   Debug switches (debug builds, files under `/tmp/<app id>/`, read at app start):
   `plxnative-nativeaudiowide` ignores the last two layers; with `plxnative-nativeaudiolearn` beside it
-  the exclusions stay ignored but refusals are learned and applied (the demo: a stall, a learned row,
-  an automatic server-converted replay); `plxnative-nativeaudioforget` applies no stored row this run
+  the exclusions stay ignored but refusals are learned and applied (the demo uses two clean stall rescues
+  before an automatic server-converted replay); `plxnative-nativeaudioforget` applies no stored row this run
   (a row recorded during the run is stored but does not apply either, until the next launch; the
   request in flight still converts). `plxnative-refuse601` publishes the
   firmware's `type=18 num=601` through `sf_on_event` once per play request, after the Load returned and

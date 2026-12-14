@@ -1,9 +1,9 @@
 //! **The player menu's reload door over a Standard play** (`docs/pc-shader-relay.md`, "The player
 //! menu's toggle", "The forced preset"): the Relay switch and the Relay preset pick re-plan a play
-//! whose Engine is a live Feed one. Driven the way the app's loop takes a landing (`app::run`'s
-//! `pump_play`, then `begin_resume` at the landed resume, then `start_playback_tracked`, then
-//! frames until the release machine has run), through the real `pump()` over the host sink on the
-//! relayed flight rig. The re-plan replaces the live player the way it replaces a live
+//! whose Engine is a live Feed one. These tests call `pump()` directly over the host sink
+//! and drive the landing, resume and start doors on the relayed flight rig. The app's
+//! `run_reload_door_tests` also exercises the loop's `is_started` gate.
+//! The re-plan replaces the live player the way it replaces a live
 //! Experimental one: the outgoing Engine is released, one new Load opens at the viewer's position,
 //! and the old demuxer never reads that position. The carried-track cases supply the
 //! Part's audio and subtitle streams through the metadata cache.
@@ -841,3 +841,19 @@ fn relay_carried_switch_on() { reload_with_tracks(false, true); }
 
 #[test]
 fn relay_carried_preset() { reload_with_tracks(true, true); }
+
+#[test]
+fn reload_door_quality_change_before_landing_still_defers_the_replacement() {
+    use crate::route::{self, Quality, ViewerReconfigure};
+    let (mut rig, _relay) = pictured(true, false, false);
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    assert!(route::request_viewer_reconfigure(&mut rig.ps, &mut meta,
+        ViewerReconfigure::Relay(false), Some(PLAYHEAD_NS), Some(false)));
+    let before = route::quality();
+    let change = if before == Quality::Original { Quality::Auto } else { Quality::Original };
+    assert!(route::set_quality(&mut rig.ps, change));
+    let landing = land(&mut rig);
+    route::restore_quality(before);
+    assert_eq!(landing.outcome, BufferfeedStartOutcome::Deferred);
+    app_frames_until(&mut rig, "the replacement", |rig| !rig.pa.release_busy());
+}
