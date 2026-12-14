@@ -24,6 +24,7 @@ use std::sync::Mutex;
 use super::flight::*;
 use super::plan::*;
 use super::prefs::*;
+use super::relay_open::RelayClose;
 use super::server_selection::{PutTrail, ServerSelection, StartPut};
 use super::track_memory::{SubMode, TrackContext};
 
@@ -356,6 +357,9 @@ pub struct PlaybackSession {
     /// relay, with this preset and output size. Installed by `apply_plan` from the plan's
     /// [`super::RelayOutcome::Relayed`]; read through [`is_relayed`] and [`relayed_play`].
     cur_relay: Option<super::RelayedPlay>,
+    /// Ownership of this accepted open. Kept across a park and a lost-session
+    /// retry until the new open answers. Never copied into a publication.
+    relay_close: Option<RelayClose>,
     /// The typed effect that opens a title on the relay ([`super::RelayPort`]), installed by the
     /// composition at boot. `None` in a session no composition wired: a relay that is on is then
     /// never contacted.
@@ -2188,6 +2192,7 @@ impl PlaybackSession {
         cur_side_link_kbps: None,
         side_link_port: None,
         cur_relay: None,
+        relay_close: None,
         relay_port: None,
         relay_request: super::relay_fallback::RelayRequestState::NONE,
         relay_toggle: None,
@@ -2317,6 +2322,7 @@ impl PlaybackSession {
             cur_side_link_kbps,
             side_link_port: _,
             cur_relay,
+            relay_close: _,
             relay_port: _,
             relay_request,
             relay_toggle,
@@ -2431,6 +2437,7 @@ impl PlaybackSession {
             cur_transport_kbps: *cur_transport_kbps,
             cur_side_link_kbps: *cur_side_link_kbps,
             cur_relay: cur_relay.clone(),
+            relay_close: None,
             relay_request: relay_request.clone(),
             relay_toggle: relay_toggle.clone(),
             cur_source_decodable: *cur_source_decodable,
@@ -2658,6 +2665,9 @@ pub(crate) fn retire_stopped_playback(ps: &mut PlaybackSession, kind: StopKind) 
     // an abandoned playback never spends: nothing will start under the plan that held the pick
     ps.pick_spend_on_start = None;
     if kind == StopKind::Visit {
+        // A visit can end while a lost-session reopen is pending, or after
+        // a successful reopen whose recovery ladder remembers that handoff.
+        retire_relay(ps.relay_close.take());
         ps.request = None;
         ps.held_pick = None;
         // the visit is over: nothing is left to prove, undo or write again of its start's selection PUT (a
@@ -9697,7 +9707,8 @@ impl ScrobbleWork {
 /// one for the id the periodic reporter last used when the encoder moved on after that report;
 /// the worker reads that id once the reporter is joined, so a tick in flight at the stop counts)
 /// and the server-side transcode stop. Replaces the inline `report_timeline` + `stop_transcode`
-/// pair in `engine::teardown`.
+/// pair in `engine::teardown`. A relayed play's close follows its PMS work.
+/// A lost-session handoff keeps its ownership until the reopen lands or the visit ends.
 ///
 /// Both ran inline on the SDL
 /// thread — two blocking PMS round trips, each bounded by `CONNECT_TIMEOUT_MS` + `SO_RCVTIMEO`
@@ -9745,7 +9756,14 @@ pub fn scrobble_stop(
     // that play's, under its own identities; the landed plan only had its resources reserved, which
     // close with it.
     let replaced = ps.replaced_play.take();
-    if replaced.is_none() && final_report.is_none() && report_th.is_none() && own.is_idle() {
+    let close = if ps.recovery.as_ref().is_some_and(|r| r.reopening_relay()) && replaced.is_none() {
+        // The resolve worker drains this stop *before* it tries the reopen.
+        // Closing here could therefore pause the very session it will reuse.
+        None
+    } else {
+        ps.relay_close.take()
+    };
+    if close.is_none() && replaced.is_none() && final_report.is_none() && report_th.is_none() && own.is_idle() {
         // Nothing to post and nobody to wait for, so no worker. The record a reporter left must
         // still go with its playback, and a take is only ordered after the reporter's last POST
         // while the effect lane is free: a reporter cut loose by a reload may be mid-POST on it.
@@ -9760,17 +9778,19 @@ pub fn scrobble_stop(
     }
     // Publish the fence and enqueue the owned position on this frame. The worker
     // serialises it behind any outstanding stop, even for a replay of the same item.
-    let works = match replaced {
-        Some(ReplacedPlay(replaced, duration_ns, position_ns)) => vec![{
+    let mut works = Vec::new();
+    match replaced {
+        Some((ReplacedPlay(replaced, duration_ns, position_ns), old_close)) => {
             // A URI play's own position was taken at the landing (its attempt view went with it), so a stop that found
             // no report of its own reports it there.
             let final_report = final_report.or_else(|| report_at(&replaced.rk, duration_ns, position_ns));
-            scrobble_work(replaced, final_report, report_th, mark_watched, true)
-        },
-            scrobble_work(own.unreported(), None, None, false, false),
-        ],
-        None => vec![scrobble_work(own, final_report, report_th, mark_watched, true)],
-    };
+            works.push(scrobble_work(replaced, final_report, report_th, mark_watched, true));
+            works.push(scrobble_work(own.unreported(), None, None, false, false));
+            works.extend(old_close.map(StopWork::Relay));
+        }
+        None => works.push(scrobble_work(own, final_report, report_th, mark_watched, true)),
+    }
+    works.extend(close.map(StopWork::Relay));
     if let Some(refused) = spawn_scrobble_work(works) {
         // Thread refusal is extraordinarily rare, but dropping the old reporter handle and
         // opening the stop fence would recreate the exact new-before-old race. Pay the old
@@ -9789,7 +9809,7 @@ pub fn scrobble_stop(
 /// more try, then inline under its own exception), never the stop's own inline exception, which
 /// stays a stop's alone. A later stop joins the same queue even while the fallback
 /// is getting started. Its generation completes once the whole queue has run.
-fn spawn_retirement(works: Vec<ScrobbleWork>) {
+fn spawn_retirement(works: Vec<StopWork>) {
     if let Some(refused) = spawn_scrobble_work(works) {
         plx_base::task::spawn_small_or_inline(
             "replaced-stop",
@@ -9799,9 +9819,15 @@ fn spawn_retirement(works: Vec<ScrobbleWork>) {
     }
 }
 
+fn retire_relay(close: Option<RelayClose>) {
+    if let Some(close) = close {
+        spawn_retirement(vec![StopWork::Relay(close)]);
+    }
+}
+
 /// **Retire the play a re-plan replaced** ([`ReplacedPlay`], captured where the landing overwrote
 /// it): its `stopped` at `final_report` (the position its Engine reached), after its reporter
-/// `report_th`, then its encoder and logical resource close. The start hands this to
+/// `report_th`, then its encoder, logical resource and relay close. The start hands this to
 /// the ordered worker without waiting for earlier retirements. The
 /// session's own (landed) identities are not touched: they are the play that continues. Nothing is
 /// marked watched and no stop record reaches the app, because the title plays on. `false` when no
@@ -9811,8 +9837,10 @@ pub(crate) fn retire_replaced_play(
     final_report: Option<(String, i64, i64)>,
     report_th: Option<std::thread::JoinHandle<()>>,
 ) -> bool {
-    let Some(ReplacedPlay(replaced, _, _)) = ps.replaced_play.take() else { return false };
-    spawn_retirement(vec![scrobble_work(replaced, final_report, report_th, false, false)]);
+    let Some((ReplacedPlay(replaced, _, _), close)) = ps.replaced_play.take() else { return false };
+    let mut works = vec![scrobble_work(replaced, final_report, report_th, false, false)];
+    works.extend(close.map(StopWork::Relay));
+    spawn_retirement(works);
     true
 }
 
@@ -9923,9 +9951,9 @@ impl Replacement {
 
     /// A physical stop or replacement commits the handover. Only a landed
     /// plan displaced resource identities, so only it owes a retirement.
-    fn take(&mut self) -> Option<ReplacedPlay> {
+    fn take(&mut self) -> Option<(ReplacedPlay, Option<RelayClose>)> {
         self.resolving = None;
-        self.landed.take().map(|held| held.play)
+        self.landed.take().map(|held| (held.play, held.session.relay_close))
     }
 }
 
@@ -10102,6 +10130,20 @@ pub(crate) fn replaced_play_report(ps: &PlaybackSession, position_ns: i64) -> Op
     (!ids.rk.is_empty()).then(|| (ids.rk.clone(), position_ns / 1_000_000, dur / 1_000_000))
 }
 
+enum StopWork {
+    Plex(Box<ScrobbleWork>),
+    Relay(RelayClose),
+}
+
+impl StopWork {
+    fn run(self) {
+        match self {
+            Self::Plex(work) => work.run(),
+            Self::Relay(close) => close.run(),
+        }
+    }
+}
+
 /// One stop's work from its identities. `stop_mail`: the app hears of the stop (a real end of the
 /// playback; a replacement inside a play that continues posts none).
 fn scrobble_work(
@@ -10110,7 +10152,7 @@ fn scrobble_work(
     report_th: Option<std::thread::JoinHandle<()>>,
     mark_watched: bool,
     stop_mail: bool,
-) -> ScrobbleWork {
+) -> StopWork {
     let logical_session = ids.closed_logical();
     let session = if ids.encoder.is_empty() { ids.logical_session.clone() } else { ids.encoder.clone() };
     let stop_mail = final_report.as_ref().filter(|_| stop_mail).map(|(rk, pos_ms, dur_ms)| {
@@ -10127,7 +10169,7 @@ fn scrobble_work(
         (final_report.is_some() || report_th.is_some()).then(|| TIMELINE_STOP_FENCE.announce());
     let PlaybackIdentities { client, sid, rk, encoder, play_queue_id, play_queue_item_id,
         audio_stream_id, subtitle_stream_id, live, reported, .. } = ids;
-    ScrobbleWork {
+    StopWork::Plex(Box::new(ScrobbleWork {
         client,
         _token_hold: client.map(|c| c.hold_token_for_teardown()),
         final_report,
@@ -10153,7 +10195,7 @@ fn scrobble_work(
         stop_mail,
         live_fence: live.as_ref().map(|_| ResolveWorker::enter()),
         live,
-    }
+    }))
 }
 
 /// The OS refused the first thread for this queue. Its caller still owns the
@@ -10171,14 +10213,14 @@ impl RefusedScrobble {
 
 /// A busy worker owns every later submission until it retires under the queue
 /// lock. Only the first submission can need the caller's refused-spawn fallback.
-fn spawn_scrobble_work(works: Vec<ScrobbleWork>) -> Option<RefusedScrobble> {
+fn spawn_scrobble_work(works: Vec<StopWork>) -> Option<RefusedScrobble> {
     submit_scrobble_work(works, || {
         plx_base::task::spawn_small_keeping("scrobble", || SCROBBLE_JOIN.run_queue(None))
     })
 }
 
 fn submit_scrobble_work(
-    works: Vec<ScrobbleWork>,
+    works: Vec<StopWork>,
     spawn: impl FnOnce() -> Option<std::thread::JoinHandle<()>>,
 ) -> Option<RefusedScrobble> {
     let join_generation = SCROBBLE_JOIN.enqueue(works)?;
@@ -10200,7 +10242,7 @@ struct ScrobbleJoinState {
 struct ScrobbleJoin {
     /// Some, even when empty, while the worker owns the drain. The only nested
     /// lock order is queue then state. Neither is held over a join or a POST.
-    queue: Mutex<Option<std::collections::VecDeque<ScrobbleWork>>>,
+    queue: Mutex<Option<std::collections::VecDeque<StopWork>>>,
     state: std::sync::Mutex<ScrobbleJoinState>,
     changed: std::sync::Condvar,
 }
@@ -10222,7 +10264,7 @@ impl ScrobbleJoin {
 
     /// One generation covers the entire run, including work handed over
     /// after a concurrent drainer took its handle. Only the frame submits.
-    fn enqueue(&self, works: Vec<ScrobbleWork>) -> Option<u64> {
+    fn enqueue(&self, works: Vec<StopWork>) -> Option<u64> {
         let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pending) = queue.as_mut() {
             pending.extend(works);
@@ -12046,7 +12088,7 @@ impl ResolveEnv {
             backends: ps.backends,
             uri_preflight_port: ps.uri_preflight_port.clone(),
             side_link_port: ps.side_link_port.clone(),
-            relay_port: ps.relay_port.clone(),
+            relay_port: ps.relay_port.as_ref().map(super::RelayPort::for_resolve),
             relay_refused: false,
             uri_offers: super::uri_preflight::UriOfferEligibility::ALL,
             feed_original_eligible: ps.backends.feed,
@@ -13206,13 +13248,18 @@ fn request_play_with_queue(
         // catch_unwind OUTSIDE the mailbox write, like `metadata::finish_season_job`: a panicking
         // resolve must still land (as !ok) or PLAY_BUSY latches and the screen wedges on a spinner
         // forever.
-        let plan = std::panic::catch_unwind(|| {
+        let mut plan = std::panic::catch_unwind(|| {
             if !live_ready || (env.live.is_some() && PLAY_GEN.load(Ordering::SeqCst) != gen) {
                 return Plan { direct_play_mode: env.direct_play_mode, ..Default::default() };
             }
             build_stream(off, &rk, &part, &vc, &ac, &env)
         })
             .unwrap_or_else(|_| Plan { direct_play_mode: env.direct_play_mode, ..Default::default() });
+        // Keep accepted opens even when the planner discarded the stream,
+        // the request was cancelled during open or planning unwound.
+        if let Some(port) = &env.relay_port {
+            plan.relay_closes = port.take_accepted();
+        }
         let landing = PlayLanding {
             gen,
             trace_generation,
@@ -14098,7 +14145,7 @@ pub fn spend_confirmed_picks(ps: &mut PlaybackSession, meta: &mut plx_data::stor
 /// plan learned no id, and the codec quartet when the plan resolved no video codec — and each says
 /// below why it stays.
 fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore,
-    plan: Plan, rk: &str, candidate_purpose: CandidatePurpose) -> Option<RouteStartTransaction> {
+    mut plan: Plan, rk: &str, candidate_purpose: CandidatePurpose) -> Option<RouteStartTransaction> {
     // These IDs name the route transformation class for this request's selected streams.
     // A later recovery plan can qualify another fixed recipe; a seek/reload keeps its spent
     // history. URI remains Unknown until the IO composition qualifies the exact source.
@@ -14131,6 +14178,10 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
         String::new()
     };
     let source_ready = plan.uri_source_ready || !plan.url.is_empty();
+    let relay_close = plan.relay.as_ref().and_then(|r| r.relayed())
+        .filter(|_| source_ready)
+        .and_then(|play| plan.relay_closes.iter().rposition(|c| c.id() == play.session))
+        .map(|index| plan.relay_closes.swap_remove(index));
     let resolve_failed = !source_ready && plan.verdict.is_none();
     // A REFUSED plan installs too (its verdict feeds the error read-out) but selected nothing, so
     // only a playable one makes the selection below known.
@@ -14376,6 +14427,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             cur_src: plan.src_measure,
             cur_transport_kbps: plan.transport_kbps,
             cur_side_link_kbps: plan.side_link_kbps,
+            relay_close,
             cur_relay: plan.relay.as_ref().and_then(|outcome| outcome.relayed().cloned()),
             relay_request,
             relay_toggle: plan.relay_toggle,
@@ -14472,6 +14524,10 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             replaced_play.landed = Some(Box::new(BeforeStart {
                 play, session: prior, item: previous_item, ticket, quality, hls, timeline,
             }));
+        } else {
+            // A lost-session retry has now either acquired its own session
+            // reference or fallen back. The old stop has already run.
+            retire_relay(prior.relay_close.take());
         }
         s.replaced_play = replaced_play;
         if viewer_re_plan { crate::player::route_fx::reset_audio_track(s); }
