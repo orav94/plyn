@@ -114,6 +114,63 @@ mod app_switch {
     }
 
     #[test]
+    fn parked_request_keeps_direct_play_disabled() {
+        let _serial = plx_base::testlock::serial();
+        let _sink;
+        let mut rig = Rig::serving_with(|r| {
+            if r.contains("/decision?") && r.contains("directPlay=0") {
+                return reload_queue(r, true);
+            }
+            queue_body(r, true).into()
+        }).unwrap();
+        _sink = RelayRig::install(&mut rig, RelayScript::Accepting);
+        route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
+        let previous = route::direct_play_mode();
+        route::restore_direct_play_mode(route::DirectPlayMode::Disabled);
+        rig.request_at(POSITION);
+        rig.accept_start();
+        let mut t = 16;
+        edge(&mut rig, t, 0x104);
+        rig.release.send(()).unwrap();
+        assert!(route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+        let split = rig.requests.lock().unwrap().len();
+        backgrounded_iteration(&mut rig.app, &mut t);
+        foreground(&mut rig, t);
+        route::restore_direct_play_mode(previous);
+        started(&mut rig, &mut t);
+        let requests = rig.requests.lock().unwrap().clone();
+        for batch in [&requests[..split], &requests[split..]] {
+            let first = batch.iter().find(|r| r.contains("/decision?")).unwrap();
+            assert!(first.contains("directPlay=0"), "Direct Play was enabled during resolve");
+        }
+        assert!(route::direct_play_disabled(&rig.app.player.session));
+    }
+
+    #[test]
+    fn parked_request_keeps_the_queue_on_next() {
+        let _serial = plx_base::testlock::serial();
+        let _sink;
+        let mut rig = Rig::serving_with(season_body).unwrap();
+        _sink = RelayRig::install(&mut rig, RelayScript::Accepting);
+        route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
+        playing_season_episode_at(&mut rig, "2", 30_000);
+        let mut t = 100;
+        rig.hold_answers();
+        perform_on_a_mounted_player(&mut rig.app, plx_appkit::player_hud::command::HudCommand::Next, t);
+        assert!(route::play_pending());
+        edge(&mut rig, t, 0x104);
+        rig.answer_held();
+        assert!(route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+        let split = rig.requests.lock().unwrap().len();
+        backgrounded_iteration(&mut rig.app, &mut t);
+        foreground(&mut rig, t);
+        started(&mut rig, &mut t);
+        assert_eq!(requests_matching(&rig, "POST /playQueues", split), 0, "Next created a new queue");
+        assert_eq!(requests_matching(&rig, "GET /playQueues/1", split), 1);
+        assert_eq!(route::pq_item_id(&rig.app.player.session), "13");
+    }
+
+    #[test]
     fn back_during_resolve_does_not_park_a_request() {
         let _serial = plx_base::testlock::serial();
         let mut rig = Rig::new().unwrap();
