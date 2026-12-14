@@ -6698,6 +6698,30 @@ mod preference_effect_tests {
     use std::sync::mpsc::{self, TryRecvError};
 
     #[test]
+    fn stale_relay_tests_drop_the_receipt_before_worker_admission() {
+        use plx_plex::plex::session::{ProfilePrefs, RelayEngine};
+        let _serial = plx_base::testlock::serial();
+        let mut owner = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut bridge = owner.bridge();
+        let address = plx_plex::plex::relay_address::parse("192.168.1.20").unwrap();
+        for (engine, stored) in [
+            (RelayEngine::On, "http://192.168.1.20:8790"),
+            (RelayEngine::Off, "http://192.168.1.20:8787"),
+        ] {
+            let inputs = &mut bridge.retained.screen_inputs;
+            std::sync::Arc::make_mut(&mut inputs.session).prefs.relay_address = stored.into();
+            inputs.preferences = Some(ProfilePrefs { relay_engine: Some(engine), ..Default::default() });
+            let (reply, receipt) = mpsc::channel();
+            let mut emitted = Vec::new();
+            let mut present = plx_machine::present::Present::new();
+            bridge.preference_effect(PreferenceCmd::TestRelay { address, reply },
+                &mut Effects::new(&mut emitted, MachineId::Nav, &mut present));
+            assert!(bridge.retained.relay_test.is_none());
+            assert_eq!(receipt.try_recv(), Err(TryRecvError::Disconnected));
+        }
+    }
+
+    #[test]
     fn controlled_preferences_are_rejected_before_capture_or_persistence() {
         fn submit(d: &mut Dispatcher<AppHost>, bridge: &mut Bridge) {
             let mut report = FrameReport::default();

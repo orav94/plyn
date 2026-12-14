@@ -197,8 +197,8 @@ notice. An accepted open, a change to Address or Relay player, or a successful T
 clears the memory. Turning Relay on in the player menu always asks afresh. A valid decline
 such as `source_unreachable` says nothing about the next title.
 
-The outcome is recorded on the plan (`Plan::relay`), with whether the contract says a notice is due
-(`RelayRefusal::notice`).
+The plan records the outcome in `Plan::relay`. `RelayRefusal::notice` says whether the refusal
+qualifies for a notice. At landing, the session suppresses repeated absence notices.
 
 ### A relayed play
 

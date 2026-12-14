@@ -1,4 +1,6 @@
 mod relay_absent {
+    // The rig steps playback_tick without ProductFrameRuntime::results, so
+    // these tests deliver land_relay_settings directly, like the frame clock.
     use super::*;
     use plx_media::route;
     use plx_plex::plex::session::RelayLibrary;

@@ -13787,7 +13787,13 @@ impl RelayAbsence {
     }
 
     fn land(&mut self, plan: &Plan, now: u32, dropped_on: bool) -> Option<super::RelayNotice> {
-        if plan.relay_revision != self.revision { return None; }
+        // A settings reset invalidates evidence about the endpoint. A valid
+        // decline still explains why this title went to another player.
+        if plan.relay_revision != self.revision {
+            return plan.relay.as_ref()?.refusal()
+                .filter(|r| r.reason != super::RelayReason::Unreachable)
+                .and_then(super::RelayNotice::of_refusal);
+        }
         if !plan.relay_closes.is_empty() || plan.relay.as_ref()?.relayed().is_some() {
             self.since = None;
             return None;

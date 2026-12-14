@@ -61,8 +61,8 @@ fn choose_setting(choice: Choice, reply: Sender<bool>) {
 }
 
 /// Share the existing account preference worker and its wake with Settings probes.
-/// A refused spawn drops the receipt, which the page handles as no answer.
-fn preference_read(work: impl FnOnce() + Send + 'static) {
+/// Load, Save and Test connection all wake after sending. A refused spawn drops the receipt.
+fn preference_worker(work: impl FnOnce() + Send + 'static) {
     plx_base::task::spawn_small("acct-prefs", move || {
         work();
         plx_machine::present::wake_from_worker();
@@ -71,7 +71,7 @@ fn preference_read(work: impl FnOnce() + Send + 'static) {
 
 fn test_relay(base_url: String, reply: Sender<plx_media::route::RelayHealth>) {
     use plx_media::route::{RelayHttp, RelayOpener};
-    preference_read(move || {
+    preference_worker(move || {
         let _ = reply.send(RelayHttp.health(&base_url));
     });
 }
@@ -105,13 +105,13 @@ pub(super) fn execute(command: PreferenceCmd) {
             };
             // A refused spawn drops the reply sender. The screen reports its disconnected
             // receipt as retryable without claiming that an account call ran.
-            preference_read(move || {
+            preference_worker(move || {
                 let outcome = request.load();
                 let _ = reply.send(AccountPreferenceReply { request: Some(request), outcome });
             });
         }
         PreferenceCmd::Save { request, base, update, reply } => {
-            plx_base::task::spawn_small("acct-prefs", move || {
+            preference_worker(move || {
                 let outcome = request.save(&base, update);
                 let _ = reply.send(AccountPreferenceReply { request: Some(request), outcome });
             });
