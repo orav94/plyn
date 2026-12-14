@@ -88,6 +88,9 @@ SAME64(sizeof(AVDictionaryEntry), 16, "AVDictionaryEntry is not two 32-bit point
 
 /* --- AVFormatContext: modelled through `duration`. FFmpeg 5.0 deleted filename[1024], which is
        why duration is at +48 here and +1064 on the n3.3 televisions ship. --- */
+SAME32(offsetof(AVFormatContext, iformat), 4, "AVFormatContext.iformat moved");
+SAME64(offsetof(AVFormatContext, iformat), 8, "AVFormatContext.iformat moved [host]");
+SAME(offsetof(AVInputFormat, name), 0, "AVInputFormat.name moved");
 SAME32(offsetof(AVFormatContext, pb), 16, "AVFormatContext.pb moved");
 SAME64(offsetof(AVFormatContext, pb), 32, "AVFormatContext.pb moved [host]");
 SAME32(offsetof(AVFormatContext, nb_streams), 24, "AVFormatContext.nb_streams moved");
