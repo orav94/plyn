@@ -149,6 +149,10 @@ A re-plan checks the carried subtitle against the same embedded track pick Feed 
 play. For an external subtitle, the direct landing must be able to restore that exact track from
 the resolved item's selection, which includes the viewer's override. A missing or mismatched track leaves the relay unoffered.
 
+The relay also checks the picture and copied tracks when it probes the source. Interlaced video or
+an audio or subtitle track whose codec FFmpeg cannot identify is declined (`unsupported`). The app
+plays the source directly without showing a relay notice.
+
 ### The open
 
 One `GET /v1/open` per resolve at most (a second candidate of the same resolve reuses the first
@@ -181,6 +185,13 @@ The outcome is recorded on the plan (`Plan::relay`), with whether the contract s
 
 ### A relayed play
 
+- **When the television stops reading**, the relay keeps the session. A paused player keeps its
+  stream open and the session with it. Once no stream has been open for a minute, the relay
+  pauses the session's encoding and keeps its cache; the next request resumes it. A reader that
+  vanishes without closing its connection (the set's power pulled) is noticed once the
+  connection has gone 400 s (about 6.5 to 7 minutes) with data outstanding and no
+  acknowledgement; its stream then ends like a closed one. A session no stream has used for
+  the relay's `idle_s` ends.
 - **Seeks** are in place, like any direct play. The in-place seek watchdog gives a relayed play
   4000 ms before it retries (`RELAYED_SEEK_STUCK_MS`), since a cold relay seek takes about 2 s;
   every other play keeps 1200 ms.
