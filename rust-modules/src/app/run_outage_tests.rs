@@ -9,6 +9,7 @@ mod outage {
         Direct,
         Progressive,
         Hls,
+        FrozenPlaylist,
         Long,
         Auto,
         Truncated,
@@ -301,12 +302,42 @@ mod outage {
         assert_eq!(log.matches("open recovery: no rung left for").count(), 1);
     }
 
+    #[test]
+    fn frozen_library_playlist_reloads_at_playhead_then_expires_once() {
+        run(Case::FrozenPlaylist);
+    }
+
+    // The host sink has no demuxer. Publish the pictured cursor's IoFailed, then
+    // leave the fresh encoder stalled before its first picture.
+    fn frozen_playlist(rig: &mut Rig, mut t: u32) {
+        use plx_play_feed::shared::FEED_SHARED as feed;
+        let ps = &rig.app.player.session;
+        assert!(route::uses_hls_transport(ps));
+        let old = route::transcode_session(ps);
+        let start = t;
+        feed.demux_io_failed.store(true, Ordering::Release);
+        wait_replacement(rig, &mut t);
+        let ps = &rig.app.player.session;
+        assert!(route::uses_hls_transport(ps));
+        assert_ne!(route::transcode_session(ps), old);
+        assert!(rig.requests.lock().unwrap().iter().any(|r|
+            r.contains("/decision?") && r.contains("offset=17")));
+        while t - start < 30_000 {
+            assert_ne!(player::state(&rig.app.player.session), player::PlaybackState::Error);
+            relay_step(rig, &mut t);
+        }
+        for _ in 0..10 { relay_step(rig, &mut t); }
+        assert_eq!(player::state(&rig.app.player.session), player::PlaybackState::Error);
+        let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+        assert_eq!(log.matches("open recovery: no rung left for").count(), 1);
+    }
+
     fn run(case: Case) {
         let subtitles = case == Case::Subtitles;
-        let transcode = matches!(case, Case::Hls | Case::Progressive | Case::Subtitles);
+        let transcode = matches!(case, Case::Hls | Case::FrozenPlaylist | Case::Progressive | Case::Subtitles);
         let long = case == Case::Long;
         let auto = case == Case::Auto;
-        let hls = case == Case::Hls;
+        let hls = matches!(case, Case::Hls | Case::FrozenPlaylist);
         let _serial = plx_base::testlock::serial();
         plx_base::eventlog::with_private_log(|| {
             struct Decoder;
@@ -376,6 +407,9 @@ mod outage {
             let ps = &mut rig.app.player.session;
             assert!(!route::is_relayed(ps));
             assert_eq!(route::is_transcoding(ps), transcode);
+            if case == Case::FrozenPlaylist {
+                return frozen_playlist(&mut rig, t);
+            }
             if case == Case::BackwardSeek {
                 let ack = origin.disconnect();
                 wait_replacement(&mut rig, &mut t);
