@@ -1607,3 +1607,72 @@ fn matroska_clock_replays_the_audio_prefix_before_video() {
         assert_eq!(audio, i * 32_000_000);
     }
 }
+
+/// Integration (robust round 2, cross-lane): a source whose clock starts at 10 s (`feed-clock`
+/// part I) and that also jumps back to its own start halfway through (part II: two copies of one
+/// MPEG-TS recording spliced end to end). The real demuxer moves the start to 0:00 and leaves the
+/// jump in the stream; the real pump over the host sink then plays from 0:00, answers the jump
+/// once, and both lanes play on across it.
+#[test]
+#[ignore = "needs host FFmpeg and the ffmpeg CLI"]
+fn an_offset_source_with_a_splice_plays_from_zero_and_answers_the_jump_once() {
+    let _g = plx_base::testlock::serial();
+    let Some(mut p) = prepare_with("offset-splice", |dir| {
+        let seg = dir.join("segment.ts");
+        assert!(Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-y"])
+            .args(["-f", "lavfi", "-i", "color=s=320x180:r=25:d=6,noise=alls=20:allf=t+u"])
+            .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6"])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "25", "-b:v", "500k"])
+            .args(["-c:a", "eac3", "-b:a", "192k", "-output_ts_offset", "10", "-f", "mpegts"])
+            .arg(&seg)
+            .status()
+            .expect("run ffmpeg")
+            .success());
+        let one = std::fs::read(&seg).unwrap();
+        let out = dir.join("spliced.ts");
+        std::fs::write(&out, [one.as_slice(), one.as_slice()].concat()).unwrap();
+        out
+    }) else { return };
+    assert!(p.first_audio_s >= 10.0, "the fixture's clock starts at {} s", p.first_audio_s);
+    let demux_log = p.run.finish_log();
+    assert!(demux_log.contains("the stream's clock starts at"), "{demux_log}");
+    let (mut video, mut audio) = (Vec::new(), Vec::new());
+    for (lane, es) in [(p.run.video_lane(), 1), (p.run.audio_lane(), 2)] {
+        loop {
+            let node = plx_play_feed::aq::aq_pop(lane, std::ptr::null_mut());
+            if node.is_null() {
+                break;
+            }
+            let (got, key, pts, len, data) = unsafe { plx_play_feed::aq::au_fields(node) };
+            let bytes = unsafe { std::slice::from_raw_parts(data, len.max(0) as usize) }.to_vec();
+            unsafe { libc::free(node as *mut c_void) };
+            assert_eq!(got, es);
+            if es == 1 { video.push((pts, key, bytes)) } else { audio.push((pts, bytes)) }
+        }
+    }
+    const S: i64 = 1_000_000_000;
+    assert!(video.len() > 250 && audio.len() > 300, "{} video, {} audio AUs", video.len(), audio.len());
+    let first = video[0].0;
+    assert!((0..S).contains(&first) && video[0].1 == 1, "first video AU at {first} ns, key {}", video[0].1);
+    let jumps: Vec<usize> = (1..video.len()).filter(|&i| video[i].0 < video[i - 1].0 - S).collect();
+    assert_eq!(jumps.len(), 1, "one backward jump in the demuxed video: {jumps:?}");
+    let landed = video[jumps[0]].0;
+    assert!((landed - first).abs() < S / 2, "the splice returns to the start: {first} then {landed}");
+
+    let play = crate::player::engine::discontinuity_tests::play_demuxed(&video, &audio, 11 * S + S / 2);
+    let summary = format!(
+        "first frame fed to {} ns, video fed to {} ns, audio fed to {} ns",
+        play.first_frame_video_ns, play.max_fed_video_ns, play.max_fed_audio_ns
+    );
+    eprintln!("offset-splice: {summary}");
+    // The first frame feeds ahead of a clock at 0 by at most the throttle's lead; a source left
+    // on its own clock would feed from 10 s.
+    let lead = crate::player::engine::MAX_FEED_AHEAD_NS + S;
+    assert!((0..lead).contains(&play.first_frame_video_ns), "plays from 0:00: {summary}");
+    assert_eq!(play.log.matches("feed: backward jump key=").count(), 1, "{summary}\n{}", play.log);
+    assert!(!play.log.contains("feed: backward jump exceeds"), "{}", play.log);
+    assert!(!play.log.contains("feed: throttle watchdog"), "{}", play.log);
+    assert!(play.max_fed_video_ns > 11 * S, "video plays on across the jump: {summary}");
+    assert!(play.max_fed_audio_ns > 11 * S, "audio plays on across the jump: {summary}");
+}

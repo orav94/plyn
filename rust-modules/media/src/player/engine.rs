@@ -6736,7 +6736,7 @@ mod explicit_source_start_tests {
 }
 
 #[cfg(test)]
-mod discontinuity_tests {
+pub(crate) mod discontinuity_tests {
     use super::*;
     use crate::player::{adapter::PlayerAdapter, attempt_view::Backend, pump::pump, test_physical};
     use plx_play_feed::{aq, ffi_host as host, shared::FEED_TX};
@@ -6766,6 +6766,23 @@ mod discontinuity_tests {
     impl Rig {
         // Like pump's end_of_film_tests, with a cap small enough to park the next push.
         fn playing() -> Self {
+            let mut rig = Self::started(true);
+            for i in 0..=100 {
+                rig.push(i * STEP, i == 0, true);
+            }
+            for _ in 0..51 {
+                rig.tick(true);
+            }
+            assert!(rig.pa.engine().unwrap().max_fed_video_pts.abs_diff(10 * S) <= 1);
+            assert_eq!(rig.pa.engine().unwrap().max_fed_audio_pts, 10 * S);
+            assert!(FEED_SHARED.seen_frame.load(Relaxed));
+            assert!(FEED_SHARED.pres_fed.load(Relaxed) >= 9 * S);
+            rig
+        }
+
+        /// A progressive Feed past its Load, nothing queued yet. `small_video_lane` swaps the
+        /// video lane for one small enough to park the next push.
+        fn started(small_video_lane: bool) -> Self {
             crate::player::reset_session_for_test();
             FEED_TX.reset();
             crate::player::claim_hold::clear();
@@ -6779,24 +6796,16 @@ mod discontinuity_tests {
             assert!(FEED_SHARED.mark_native_load_returned(epoch, None).is_some());
             let mut eng = streaming_engine_for_test(epoch);
             eng.load_th = None;
-            aq::aq_destroy(eng.aq_video.as_deref_mut().unwrap());
-            eng.aq_video = Some(aq::aq_new(100 * 64));
+            if small_video_lane {
+                aq::aq_destroy(eng.aq_video.as_deref_mut().unwrap());
+                eng.aq_video = Some(aq::aq_new(100 * 64));
+            }
             pa.install(eng);
             FEED_SHARED.duration_ns.store(4000 * S, Relaxed);
             let mut ps = crate::route::PlaybackSession::IDLE;
             ps.begin_attempt_view(crate::route::RouteStartAttempt::fixture(), Backend::Feed);
-            let mut rig = Self { ps, pa, now: 1000 };
+            let rig = Self { ps, pa, now: 1000 };
             assert!(crate::route::is_progressive_original(&rig.ps));
-            for i in 0..=100 {
-                rig.push(i * STEP, i == 0, true);
-            }
-            for _ in 0..51 {
-                rig.tick(true);
-            }
-            assert!(rig.pa.engine().unwrap().max_fed_video_pts.abs_diff(10 * S) <= 1);
-            assert_eq!(rig.pa.engine().unwrap().max_fed_audio_pts, 10 * S);
-            assert!(FEED_SHARED.seen_frame.load(Relaxed));
-            assert!(FEED_SHARED.pres_fed.load(Relaxed) >= 9 * S);
             rig
         }
 
@@ -6841,6 +6850,60 @@ mod discontinuity_tests {
             FEED_SHARED.dg_vpres_at.store(stamp, Relaxed);
             plx_play_feed::feed_pump::CLOCK_WATCH_SINCE_MS.store(stamp, Relaxed);
             self.tick(false);
+        }
+    }
+
+    /// What the real pump made of one demuxed source: the event log, the video lane's high-water
+    /// mark on the first frame that fed past 0, and how far each lane fed in the end.
+    pub(crate) struct DemuxedPlay {
+        pub log: String,
+        pub first_frame_video_ns: i64,
+        pub max_fed_video_ns: i64,
+        pub max_fed_audio_ns: i64,
+    }
+
+    /// Integration (robust round 2, `feed-clock` parts I and II together): the access units a real
+    /// demux of a file produced (`(pts, key, bytes)` per lane, in demux order) played from a fresh
+    /// start through the real `pump` over the host sink, the clock advancing 200 ms a frame, until
+    /// both lanes have fed to `until_ns` (and ten frames more) or 400 frames have passed.
+    pub(crate) fn play_demuxed(video: &[(i64, i32, Vec<u8>)], audio: &[(i64, Vec<u8>)], until_ns: i64) -> DemuxedPlay {
+        let mut rig = Rig::started(false);
+        {
+            let mut eng = rig.pa.engine().unwrap();
+            for (pts, key, bytes) in video {
+                let q = eng.aq_video.as_deref_mut().unwrap();
+                assert_eq!(aq::aq_push(q, bytes.as_ptr(), bytes.len() as c_int, *pts, *key, 1), 0);
+            }
+            for (pts, bytes) in audio {
+                let q = eng.aq_audio.as_deref_mut().unwrap();
+                assert_eq!(aq::aq_push(q, bytes.as_ptr(), bytes.len() as c_int, *pts, 1, 2), 0);
+            }
+        }
+        let mut first_frame_video_ns = None;
+        let log = plx_base::eventlog::with_private_log(|| {
+            let mut settle = 10;
+            for _ in 0..400 {
+                rig.tick(true);
+                let eng = rig.pa.engine().unwrap();
+                if eng.max_fed_video_pts > 0 {
+                    first_frame_video_ns.get_or_insert(eng.max_fed_video_pts);
+                }
+                let (v, a) = (eng.max_fed_video_pts, eng.max_fed_audio_pts);
+                if v >= until_ns && a >= until_ns {
+                    settle -= 1;
+                    if settle == 0 {
+                        break;
+                    }
+                }
+            }
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        let eng = rig.pa.engine().unwrap();
+        DemuxedPlay {
+            log,
+            first_frame_video_ns: first_frame_video_ns.unwrap_or(i64::MIN),
+            max_fed_video_ns: eng.max_fed_video_pts,
+            max_fed_audio_ns: eng.max_fed_audio_pts,
         }
     }
 
