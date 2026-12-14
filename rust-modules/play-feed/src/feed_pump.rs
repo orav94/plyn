@@ -1059,6 +1059,8 @@ pub fn should_begin_hls_rebuffer(
 pub const HLS_DEBT_RESERVE_GATE_MS: i64 =
     (crate::native_executor::PRIME_NS / 1_000_000) + 2 * (NATIVE_POSITION_PERIOD_MS as i64);
 
+/// The pump consults these triggers only while the producer can refill both
+/// queues. EOF or a parked lane disarms every trigger, including a worker request.
 pub fn should_begin_hls_rebuffer_with_debt(
     requested: bool,
     _trial_reserve_ms: i64,
@@ -1209,6 +1211,19 @@ fn maybe_begin_rebuffer(route: HoldRoute, mt: &MainThread, eng: &mut Engine, hoo
     // Consume atomically: a worker request racing this tick must either be the value returned here
     // or remain set for the next tick, never be erased by a later unconditional store.
     let requested = FEED_SHARED.hls_rebuffer_requested.swap(false, Acquire);
+    let vq = crate::aq::queue_ptr(&mut eng.aq_video);
+    let aq = crate::aq::queue_ptr(&mut eng.aq_audio);
+    // A hold cannot buy more media at EOF or while a producer is parked.
+    // Consume the request above even here, so it cannot pause after the queue drains.
+    if crate::aq::aq_producer_done(vq)
+        || crate::aq::aq_would_park(vq)
+        || crate::aq::aq_would_park(aq)
+    {
+        restart_native_clock_watch();
+        eng.hls_debt.reset();
+        eng.hls_debt.seen_pos_ticks = FEED_SHARED.dg_pos_ticks.load(Acquire);
+        return;
+    }
     let requested_tail_ns = FEED_SHARED.hls_rebuffer_request_tail_ns.load(Acquire);
     let current_tail_ns = FEED_SHARED.hls_video_tail_ns.load(Acquire);
     let requested = rebuffer_request_is_current(requested, requested_tail_ns, current_tail_ns);
@@ -1217,8 +1232,6 @@ fn maybe_begin_rebuffer(route: HoldRoute, mt: &MainThread, eng: &mut Engine, hoo
     let buffered_ms = hls_buffered_ms();
     let silence_ms = native_clock_silence_ms();
     let clock_stopped = native_clock_stopped(silence_ms, buffered_ms);
-    let vq = crate::aq::queue_ptr(&mut eng.aq_video);
-    let aq = crate::aq::queue_ptr(&mut eng.aq_audio);
     let pos_ticks = FEED_SHARED.dg_pos_ticks.load(Acquire);
     let position_ns = FEED_SHARED.pres_fed.load(Relaxed);
     let callback_ms = FEED_SHARED.dg_vpres_at.load(Relaxed);
@@ -1227,10 +1240,7 @@ fn maybe_begin_rebuffer(route: HoldRoute, mt: &MainThread, eng: &mut Engine, hoo
         && position_ns != PRES_NONE
         && trial_reserve_ms < 0
         && (FEED_SHARED.hls_candidate_generation.load(Acquire) & 1) == 0
-        && buffered_ms.is_some()
-        && !crate::aq::aq_producer_done(vq)
-        && !crate::aq::aq_would_park(vq)
-        && !crate::aq::aq_would_park(aq);
+        && buffered_ms.is_some();
     let reserve_sufficient = buffered_ms.is_some_and(|ms| ms > HLS_DEBT_RESERVE_GATE_MS);
     if !eligible {
         eng.hls_debt.reset();
