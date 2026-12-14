@@ -6879,6 +6879,70 @@ mod discontinuity_tests {
         }
     }
 
+    fn audio_reaches_splice_first(restart: i64) {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        host::reset_seek_probe_for_test(None);
+        // With 3 s of the old timeline still queued, audio's 3.6 s budget
+        // reaches the restart while video's 1.6 s budget still holds it back.
+        for i in 1..=30 {
+            rig.push(10 * S + i * STEP, false, true);
+        }
+        for i in 0..=50 {
+            rig.push(restart + i * STEP, i == 0, true);
+        }
+        rig.tick(true);
+        assert!(host::feed_log_for_test(1).len() < 30);
+        assert_eq!(host::feed_log_for_test(2).len(), 30, "audio crossed before video");
+        for _ in 0..45 {
+            rig.tick(true);
+        }
+        let shift = FEED_SHARED.pts_shift.load(Relaxed);
+        assert_eq!(restart + shift, 13 * S + 1);
+        for lane in [2, 1] {
+            let pts = host::feed_log_for_test(lane);
+            assert_eq!(pts.len(), 81, "lane {lane} lost units");
+            for (i, value) in pts[30..].iter().enumerate() {
+                assert!(value.abs_diff(restart + shift + i as i64 * STEP) <= 1);
+            }
+        }
+    }
+
+    #[test]
+    fn queued_audio_waits_for_video_restart_at_zero() {
+        audio_reaches_splice_first(0);
+    }
+
+    #[test]
+    fn queued_audio_waits_for_three_second_backjump() {
+        audio_reaches_splice_first(10 * S);
+    }
+
+    #[test]
+    fn stale_key_without_timestamp_progress_exhausts_probe_once() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        host::reset_seek_probe_for_test(None);
+        let text = plx_base::eventlog::with_private_log(|| {
+            for batch in 0..2 {
+                for i in 0..60 {
+                    rig.push(0, batch == 0 && i == 0, false);
+                }
+                rig.tick(false);
+                assert!(!FEED_SHARED.demux_io_failed.load(Relaxed));
+            }
+            rig.push(0, false, false);
+            // If the key survived overflow this would confirm or overflow again.
+            rig.push(S, false, false);
+            rig.tick(false);
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert!(FEED_SHARED.demux_io_failed.load(Relaxed));
+        assert_eq!(text.matches("feed: backward jump exceeds video probe budget").count(), 1);
+        assert_eq!(FEED_SHARED.pts_shift.load(Relaxed), 0);
+        assert!(host::feed_log_for_test(1).is_empty());
+    }
+
     #[test]
     fn isolated_old_key_does_not_move_the_clock() {
         let _serial = plx_base::testlock::serial();
