@@ -131,6 +131,15 @@ struct RetryContext {
     sub_mode: SubMode,
 }
 
+/// Inputs a cancelled resolve cannot recover from the last landed route.
+/// A fresh launch has no retry context. The queue shares its rows with the
+/// worker until a landing replaces this session or the visit ends.
+struct PendingResolve {
+    retry: Option<RetryContext>,
+    queue: Option<super::queue_navigation::QueueContinuation>,
+    same_episode_feed_retry: bool,
+}
+
 /// Everything the main thread needs to resolve and render the playback in progress, in one struct.
 ///
 /// **Owned by [`crate::player::machine::Player`], a field of `App`, and reached ONLY as a
@@ -258,6 +267,8 @@ pub struct PlaybackSession {
     /// Written synchronously by [`request_play`] rather than by [`apply_plan`], because the
     /// server can refuse before a playable plan exists.
     request: Option<PlaybackRequest>,
+    /// Retained across a park with the descriptor, never published to screens.
+    pending_resolve: Option<Box<PendingResolve>>,
     /// Resume target which has not yet been proven by a presented frame.  It survives a refused
     /// retry plan so the next quality choice does not restart a two-hour film at zero; cleared by
     /// [`confirm_resume_presented`] once the replacement actually shows a frame.
@@ -2176,6 +2187,7 @@ impl PlaybackSession {
         finished: false,
         repair_status: plx_os::tv::native_video::State::Idle,
         request: None,
+        pending_resolve: None,
         requested_resume_ns: 0,
         url: String::new(),
         tsession: String::new(),
@@ -2306,6 +2318,7 @@ impl PlaybackSession {
             finished,
             repair_status,
             request,
+            pending_resolve: _,
             requested_resume_ns,
             url,
             tsession,
@@ -2422,6 +2435,7 @@ impl PlaybackSession {
             finished: *finished,
             repair_status: *repair_status,
             request: request.clone(),
+            pending_resolve: None,
             requested_resume_ns: *requested_resume_ns,
             url: url.clone(),
             tsession: tsession.clone(),
@@ -2669,6 +2683,7 @@ pub(crate) fn retire_stopped_playback(ps: &mut PlaybackSession, kind: StopKind) 
         // a successful reopen whose recovery ladder remembers that handoff.
         retire_relay(ps.relay_close.take());
         ps.request = None;
+        ps.pending_resolve = None;
         ps.held_pick = None;
         // the visit is over: nothing is left to prove, undo or write again of its start's selection PUT (a
         // replacement keeps it, for the retry it serves)
@@ -10017,6 +10032,7 @@ impl BeforeEdit {
         ps.carried_selection = self.selection;
         ps.sub_mode = self.sub_mode;
         ps.pending_queue = None;
+        ps.pending_resolve = None;
         ps.resolve_failed = false;
         if let Some(lang) = self.forced_lang {
             if let Some(ctx) = &mut ps.track_ctx { ctx.forced_lang = lang; }
@@ -13112,11 +13128,13 @@ fn request_play_with_queue(
         if retry.is_none() { ps.clear_reconfigure_pause_goal(); }
     }
     let repeated_edit = reconfiguring && trace_generation.is_some();
+    // An interrupted first launch is still the same logical request, even
+    // though its foreground resolve must plan as fresh.
     let continuing = repeated_edit || same_episode_feed_retry
+        || matches!(origin, crate::player::report::AttemptOrigin::Resume)
         || (retry.is_some() && matches!(origin,
             crate::player::report::AttemptOrigin::AutoHandoff
-            | crate::player::report::AttemptOrigin::Recovery
-            | crate::player::report::AttemptOrigin::Resume));
+            | crate::player::report::AttemptOrigin::Recovery));
     let metric_request = if continuing {
         ps.metric_request.unwrap_or_else(||
             crate::player::backend::LogicalRequestId::new(accepted_revision))
@@ -13182,6 +13200,9 @@ fn request_play_with_queue(
         if !same_episode_feed_retry { s.begin_attempt(caps); }
         s.attempt_origin = origin;
         s.request = Some(request.clone());
+        s.pending_resolve = Some(Box::new(PendingResolve {
+            retry, queue: queue.clone(), same_episode_feed_retry,
+        }));
         // A retry resumes where its context says; a new play where the viewer asked
         // ([`request_fresh`]); a preview from the beginning.
         s.requested_resume_ns = if request.preview {
@@ -13790,6 +13811,26 @@ fn apply_retry_enhancement(env: &mut ResolveEnv, retry: RetryContext) {
     if retry.suppress_enhancement {
         env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
     }
+}
+
+/// Reissue the resolve interrupted by Home. The descriptor and inputs
+/// belong to the accepted request, even when the preceding title left a
+/// different Direct Play mode or an enhanced audio contract on the session.
+/// Only a real retry carries retry overrides. The foreground claim supplies
+/// the target, including any room rejoin while the request was parked.
+pub fn reissue_parked_request(
+    ps: &mut PlaybackSession,
+    meta: &mut plx_data::stores::metadata::MetadataStore,
+    resume_ns: i64,
+) -> bool {
+    let (Some(request), Some(inputs)) = (ps.request.clone(), ps.pending_resolve.as_deref()) else {
+        return false;
+    };
+    let resume_ns = if request.live.is_some() { 0 } else { resume_ns };
+    let retry = inputs.retry.map(|r| RetryContext { resume_ns, ..r });
+    request_play_with_queue(ps, meta, ps.attempt_caps(), request, retry, None, true,
+        crate::player::report::AttemptOrigin::Resume, inputs.queue.clone(),
+        inputs.same_episode_feed_retry, None, resume_ns)
 }
 
 /// `overrides` is what the viewer's recovery changes about this retry ([`begin_recovery`] answers it): its
@@ -14478,6 +14519,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             finished: false,
             repair_status: plx_os::tv::native_video::State::Idle,
             request,
+            pending_resolve: None,
             requested_resume_ns,
             url: plan.url,
             tsession: plan.tsession,

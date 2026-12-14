@@ -2174,7 +2174,10 @@ fn park_playback(app: &mut App) {
     // a live play still parks the outgoing route (including URL-less URI).
     let park = if plx_media::route::play_pending() && !plx_media::route::has_url(ps)
         && !app.adapters.player.playback_needs_teardown(ps) {
-        ForegroundEvent::ParkRequest { resume_ns: plx_media::route::unpresented_resume_ns(ps) }
+        ForegroundEvent::ParkRequest {
+            resume_ns: plx_media::route::unpresented_resume_ns(ps),
+            viewer_paused: ps.reconfigure_pause_goal().unwrap_or(false),
+        }
     } else {
         let viewer_paused = viewer_paused_for(ps, &app.adapters.player);
         match plx_media::route::park_report_duration_ns(ps) {

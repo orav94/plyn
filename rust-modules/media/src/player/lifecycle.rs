@@ -179,8 +179,9 @@ pub enum ForegroundEvent<Attempt = crate::route::RouteStartAttempt> {
     Park { saved_ns: i64, viewer_paused: bool },
     /// A started play has a timeline sample to send once the old reporter is fenced.
     ParkStarted { saved_ns: i64, viewer_paused: bool, duration_ns: i64 },
-    /// The worker lost its generation before installing a route.
-    ParkRequest { resume_ns: i64 },
+    /// The worker lost its generation before installing a route. A retry
+    /// can already have a viewer pause goal, even without an Engine.
+    ParkRequest { resume_ns: i64, viewer_paused: bool },
     /// An app-switch suspend arrived while a flight was pending: drop it and park the session back
     /// where it was suspended.
     ParkFlight,
@@ -350,8 +351,9 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
         fx: &mut Vec<ForegroundEffect<Attempt>>,
     ) -> Handled {
         match *ev {
-            ForegroundEvent::ParkRequest { resume_ns } => {
-                self.state = ForegroundState::Request { resume_ns, clock: ForegroundClock::Playing };
+            ForegroundEvent::ParkRequest { resume_ns, viewer_paused } => {
+                let clock = if viewer_paused { ForegroundClock::Paused } else { ForegroundClock::Playing };
+                self.state = ForegroundState::Request { resume_ns, clock };
                 Handled::Yes
             }
             ForegroundEvent::Park { saved_ns, viewer_paused }
@@ -2277,7 +2279,8 @@ mod foreground_resume_tests {
         let clock_answered = |id, accepted| Ev::ClockAnswered { id, accepted };
 
         let events: Vec<Ev> = vec![
-            Ev::ParkRequest { resume_ns: NS },
+            Ev::ParkRequest { resume_ns: NS, viewer_paused: false },
+            Ev::ParkRequest { resume_ns: NS, viewer_paused: true },
             Ev::ParkStarted { saved_ns: NS, viewer_paused: false, duration_ns: NS * 2 },
             Ev::Park { saved_ns: 777, viewer_paused: true },
             Ev::Park { saved_ns: 777, viewer_paused: false },
@@ -2713,8 +2716,10 @@ mod foreground_resume_tests {
                         vec![Fx::ReportPaused { saved_ns, duration_ns }],
                         Handled::Yes,
                     ),
-                    ForegroundEvent::ParkRequest { resume_ns } => (
-                        ForegroundState::Request { resume_ns, clock: playing }, vec![], Handled::Yes,
+                    ForegroundEvent::ParkRequest { resume_ns, viewer_paused } => (
+                        ForegroundState::Request { resume_ns, clock: if viewer_paused { paused } else { playing } },
+                        vec![],
+                        Handled::Yes,
                     ),
                     ForegroundEvent::Park { saved_ns, viewer_paused } => (
                         ForegroundState::Suspended {

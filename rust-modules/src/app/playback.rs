@@ -2090,12 +2090,7 @@ pub(super) fn resolve_parked_request(
     if plx_media::route::play_pending() {
         return true;
     }
-    let accepted = plx_media::route::retry_current_play(ps, meta, resume_ns,
-        plx_media::player::RetryOverrides {
-            direct_play: None,
-            version: None,
-            origin: plx_media::player::report::AttemptOrigin::Resume,
-        });
+    let accepted = plx_media::route::reissue_parked_request(ps, meta, resume_ns);
     if accepted {
         ps.set_reconfigure_pause_goal(clock == super::lifecycle::ForegroundClock::Paused);
     }
