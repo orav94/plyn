@@ -460,7 +460,8 @@ fn root_form(
     for a in rows.iter().copied().filter(|a| !matches!(a, Action::SetQuality(_))) {
         // the Relay switch states the play's route, which the session read when the row set was
         let row = if a == Action::ToggleRelay { Row::new(label(a)).toggle(relay == Some(true)) } else { row_for(ps, a) };
-        options = options.item(MoreRow::Act(a), RowKind::Button, a, row);
+        options = options.item(MoreRow::Act(a), RowKind::Button, a, row)
+            .disabled(a == Action::ToggleRelay && plx_media::route::relay_toggle_pending(ps));
         // The Relay preset drill-in sits under the switch, only while the play is relayed: a preset
         // changes nothing for a play the relay does not process.
         if a == Action::ToggleRelay {
@@ -750,8 +751,14 @@ impl MoreMenuState {
         relay: Option<bool>,
         presets: RelayPresets,
     ) -> bool {
+        // The switch can become available again without changing direction
+        // (a cancelled or declined flip). Only the root has this binding.
+        let form = self.menu.form();
+        let pending_changed = form.index_of(&MoreRow::Act(Action::ToggleRelay))
+            .and_then(|index| form.binding_at(index))
+            .is_some_and(|row| row.disabled != plx_media::route::relay_toggle_pending(ps));
         let core = &mut self.core;
-        if forced == core.forced && rows == core.rows && current == core.current && speed == core.speed && speeds == core.speeds
+        if !pending_changed && forced == core.forced && rows == core.rows && current == core.current && speed == core.speed && speeds == core.speeds
             && relay == core.relay && presets == core.presets {
             return false;
         }

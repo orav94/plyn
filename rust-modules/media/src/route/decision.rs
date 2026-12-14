@@ -2400,7 +2400,10 @@ impl PlaybackSession {
             pick_spend_on_start: None,
             confirmed_pick_spends: Vec::new(),
             reconfigure_pause_goal: *reconfigure_pause_goal,
-            replaced_play: Replacement::EMPTY,
+            replaced_play: Replacement {
+                published_relay_pending: relay_toggle_pending(self),
+                ..Replacement::EMPTY
+            },
             backends: *backends,
             uri_preflight_port: None,
             side_link_port: None,
@@ -7735,9 +7738,16 @@ pub fn set_relayed_for_test(ps: &mut PlaybackSession, play: Option<super::Relaye
 }
 /// **The player menu's Relay row** (`docs/pc-shader-relay.md`, "The player menu's toggle"):
 /// `None` offers no row (the relay is off, or this title is one it could never play); `Some(on)`
-/// offers it, reading On while the play [`is_relayed`].
+/// offers it, reading On while the play [`is_relayed`]. [`relay_toggle_pending`] disables
+/// the switch while its own flip is resolving, without changing this reading.
 pub fn relay_toggle(ps: &PlaybackSession) -> Option<bool> {
     ps.relay_toggle.as_ref().map(|_| is_relayed(ps))
+}
+/// A second Relay press must not supersede the first. A screen publication
+/// carries only the answer, never the rollback state the live session owns.
+pub fn relay_toggle_pending(ps: &PlaybackSession) -> bool {
+    ps.replaced_play.published_relay_pending || ps.replaced_play.resolving.as_ref()
+        .is_some_and(|edit| matches!(edit.intent.0, ViewerReconfigure::Relay(_)))
 }
 /// Test-only: offer the Relay row for `rating_key` (or none) without resolving a play.
 #[cfg(any(test, feature = "test-support"))]
@@ -9901,12 +9911,14 @@ fn retire_unstarted_landing(ps: &mut PlaybackSession) {
 /// can supersede the first resolve, including over a still-unstarted landing.
 /// Neither may replace the original rollback point.
 struct Replacement {
+    /// Only set in a read-only screen publication.
+    published_relay_pending: bool,
     resolving: Option<Box<BeforeEdit>>,
     landed: Option<Box<BeforeStart>>,
 }
 
 impl Replacement {
-    const EMPTY: Self = Self { resolving: None, landed: None };
+    const EMPTY: Self = Self { published_relay_pending: false, resolving: None, landed: None };
 
     /// A physical stop or replacement commits the handover. Only a landed
     /// plan displaced resource identities, so only it owes a retirement.
@@ -12871,7 +12883,7 @@ pub fn request_viewer_reconfigure(ps: &mut PlaybackSession,
         // Offered only where the resolve offered the row, and a flip to what is already playing
         // is no edit.
         ViewerReconfigure::Relay(on) => {
-            if ps.relay_toggle.is_none() || *on == is_relayed(ps) { return false; }
+            if relay_toggle_pending(ps) || relay_toggle(ps) != Some(!*on) { return false; }
         }
         // Only a relayed play has a preset to change, and a fixed preset whose name is the one
         // the relay already plays is no edit (whole names: `A` is not `A+A`). Automatic always

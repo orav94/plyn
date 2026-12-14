@@ -35,7 +35,12 @@ mod reload_door_b {
             route::control_phase_label().starts_with("Failed")
                 || (is_started(ps) == Some(true) && ps.attempt_view().attempt() != old)
         });
-        assert_eq!(is_started(&rig.app.player.session), Some(true), "replacement in {}", route::control_phase_label());
+        assert_eq!(
+            is_started(&rig.app.player.session),
+            Some(true),
+            "replacement in {}",
+            route::control_phase_label()
+        );
         relay_step(rig, t);
     }
 
@@ -43,10 +48,17 @@ mod reload_door_b {
         use plx_machine::machine::{InputKind, Key};
         // The screen reads the published playback, including the duration a jump requires.
         let app = &mut rig.app;
-        publish_frame(&mut app.runtime.bridge(&mut app.bridge), &app.player.session, true,
-            app.adapters.player.backend_viewer_paused());
+        publish_frame(
+            &mut app.runtime.bridge(&mut app.bridge),
+            &app.player.session,
+            true,
+            app.adapters.player.backend_viewer_paused(),
+        );
         let at = plx_ui::fixture::tick(*t + 16);
-        let mut tap = [plx_ui::fixture::key(Key::Other, at), plx_ui::fixture::key_up(Key::Other, at)];
+        let mut tap = [
+            plx_ui::fixture::key(Key::Other, at),
+            plx_ui::fixture::key_up(Key::Other, at),
+        ];
         for event in &mut tap {
             if let InputKind::Key { wcode, .. } = &mut event.kind {
                 *wcode = code;
@@ -67,16 +79,27 @@ mod reload_door_b {
         flip(&mut rig);
         for _ in 0..3 {
             // Three distinct taps inside a single jump burst.
-            for _ in 0..14 { relay_step(&mut rig, &mut t); }
+            for _ in 0..14 {
+                relay_step(&mut rig, &mut t);
+            }
             key(&mut rig, &mut t, plx_ui::consts::WCODE_FASTFORWARD);
         }
         key(&mut rig, &mut t, 72); // Pause
         let goal = AT + 30_000_000_000;
         let ps = &rig.app.player.session;
-        assert_eq!((player::intended_pos_known_ns(ps), ps.readout().paused()), (Some(goal), true));
+        assert_eq!(
+            (player::intended_pos_known_ns(ps), ps.readout().paused()),
+            (Some(goal), true)
+        );
         rig.answer_held();
         land(&mut rig, &mut t);
-        assert_eq!((FEED_SHARED.playpos_ns.load(Ordering::Relaxed), feed_paused()), (goal, true));
+        assert_eq!(
+            (
+                FEED_SHARED.playpos_ns.load(Ordering::Relaxed),
+                feed_paused()
+            ),
+            (goal, true)
+        );
     }
 
     #[test]
@@ -99,8 +122,10 @@ mod reload_door_b {
     }
 
     fn choice() -> Option<RelayChoice> {
-        route::recall_all::<RelayChoiceEntry>("").into_iter()
-            .find(|entry| entry.rating_key == "1").and_then(|entry| entry.relay)
+        route::recall_all::<RelayChoiceEntry>("")
+            .into_iter()
+            .find(|entry| entry.rating_key == "1")
+            .and_then(|entry| entry.relay)
     }
 
     fn standard(rig: &mut Rig) -> u32 {
@@ -124,11 +149,27 @@ mod reload_door_b {
             relay = RelayRig::install(&mut rig, RelayScript::Accepting);
             let mut t = standard(&mut rig);
             relay.set_script(RelayScript::Declining(route::RelayReason::Unreachable));
+            use plx_appkit::more_menu::{Action, MoreMenuState, MoreRow};
+            let disabled = |menu: &MoreMenuState| {
+                let form = menu.menu().form();
+                let index = form.index_of(&MoreRow::Act(Action::ToggleRelay)).unwrap();
+                form.binding_at(index).unwrap().disabled
+            };
+            let mut menu = MoreMenuState::new(&rig.app.player.session.publication());
+            assert!(!disabled(&menu));
             flip(&mut rig);
+            assert!(menu.refresh(&rig.app.player.session.publication()));
+            assert!(disabled(&menu));
             land(&mut rig, &mut t);
+            assert!(menu.refresh(&rig.app.player.session.publication()));
+            assert!(!disabled(&menu));
             assert_eq!(route::relay_toggle(&rig.app.player.session), Some(false));
             let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
-            assert_eq!(log.matches("relay notice: player.relay.unavailable").count(), 1);
+            assert_eq!(
+                log.matches("relay notice: player.relay.unavailable")
+                    .count(),
+                1
+            );
             assert_eq!(choice(), Some(RelayChoice::Never));
         });
     }
@@ -182,7 +223,14 @@ mod reload_door_b {
             land(&mut rig, &mut t);
             let ps = &rig.app.player.session;
             assert!(route::is_transcoding(ps) && player::speed_offer(ps).is_empty());
-            assert_eq!((player::applied_rate(ps), ps.requested_rate_permille()), (Some(1000), 1000));
+            assert!(
+                !player::speed_unsupported(ps),
+                "a missing offer is not a PCM refusal"
+            );
+            assert_eq!(
+                (player::applied_rate(ps), ps.requested_rate_permille()),
+                (Some(1000), 1000)
+            );
             let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
             assert_eq!(log.matches("speed notice:").count(), 1);
         });

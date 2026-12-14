@@ -107,6 +107,29 @@ fn a_flip_that_is_cancelled_declined_or_fails_to_start_remembers_nothing() {
     tidy();
 }
 
+#[test]
+fn a_pending_flip_refuses_only_another_flip() {
+    let (_g, _session, sid) = seated();
+    let mut ps = playing(sid, true);
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    let ask = |ps: &mut PlaybackSession, meta: &mut _, edit| {
+        request_viewer_reconfigure(ps, meta, edit, Some(1), Some(false))
+    };
+    assert!(ask(&mut ps, &mut meta, ViewerReconfigure::Relay(false)));
+    let gen = resolve_gen();
+    assert!(relay_toggle_pending(&ps));
+    assert!(relay_toggle_pending(&ps.publication()));
+    assert_eq!(relay_toggle(&ps), Some(true));
+    assert!(!ask(&mut ps, &mut meta, ViewerReconfigure::Relay(false)));
+    assert_eq!(resolve_gen(), gen);
+    assert!(ask(&mut ps, &mut meta, ViewerReconfigure::Speed(1000)));
+    assert!(!relay_toggle_pending(&ps));
+    assert_ne!(resolve_gen(), gen);
+    finish(&mut ps);
+    assert_eq!(choice_of(sid, SHOW), None);
+    tidy();
+}
+
 /// **Turning the relay off on a relayed play** re-plans the same title at the viewer's position,
 /// paused if they were, at their speed, with their subtitle pick; it remembers "never" for the
 /// show, and the new request's catalog asks the relay afresh (nothing is spent by the flip).
