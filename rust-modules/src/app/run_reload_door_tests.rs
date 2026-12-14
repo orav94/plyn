@@ -73,6 +73,35 @@ mod reload_door {
     }
 
     #[test]
+    fn a_speed_pick_during_resume_does_not_reload_the_outgoing_feed() {
+        let _serial = plx_base::testlock::serial();
+        let _relay;
+        let Some(mut rig) = Rig::serving_with(|r| reload_queue(r, true)) else {
+            return;
+        };
+        _relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        let mut t = picture(&mut rig);
+        flip_off(&mut rig);
+        assert!(route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+        rig.hold_answers();
+        relay_step(&mut rig, &mut t);
+        assert!(route::resume_flight_outstanding());
+        let ps = &mut rig.app.player.session;
+        assert_eq!(is_started(ps), Some(true));
+        // Return to Normal so the test needs no host speed decoder.
+        ps.accept_requested_rate(1250);
+        let before = plx_media::player::seek_pending(ps);
+        assert!(rig.app.adapters.player.set_play_rate(ps, 1000));
+        assert_eq!(ps.requested_rate_permille(), 1000);
+        assert_eq!(
+            (ps.readout().rate_reload(), plx_media::player::seek_pending(ps)),
+            (false, before),
+            "the next Load applies the pick"
+        );
+        rig.answer_held();
+    }
+
+    #[test]
     fn rejected_resume_keeps_the_outgoing_route_and_its_attempt() {
         let _serial = plx_base::testlock::serial();
         let _relay;
