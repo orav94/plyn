@@ -9233,6 +9233,11 @@ pub(in crate::app) mod lifecycle_regression_tests {
         /// The fixture server, registered under `machine_id` (the registry's id for the client).
         fn serving_registered_as(machine_id: &str, respond: impl Fn(&str) -> String + Send + 'static)
             -> Option<Rig> {
+            Self::serving_with_stop_gate(machine_id, respond, None)
+        }
+
+        fn serving_with_stop_gate(machine_id: &str, respond: impl Fn(&str) -> String + Send + 'static,
+            mut stops: Option<stop_chain::StopGate>) -> Option<Rig> {
             plx_plex::plex::reset_servers_for_test();
             plx_media::route::retire_pending_stops(); // the stop mailbox is process-global
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -9249,6 +9254,9 @@ pub(in crate::app) mod lifecycle_regression_tests {
             let worker = match plx_base::task::spawn_small_keeping("lifecycle-fixture", move || {
                 let mut first = true;
                 while !stopping.load(Ordering::Acquire) {
+                    if let Some(gate) = &mut stops {
+                        gate.poll();
+                    }
                     let (mut socket, _) = match plx_base::testnet::accept(&listener) {
                         Ok(v) => v,
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -9289,6 +9297,12 @@ pub(in crate::app) mod lifecycle_regression_tests {
                         let mut held = closed.lock().unwrap();
                         while *held && !stopping.load(Ordering::Acquire) {
                             held = opened.wait_timeout(held, Duration::from_millis(50)).unwrap().0;
+                        }
+                    }
+                    if let Some(gate) = &mut stops {
+                        if request.contains("/:/timeline") && request.contains("state=stopped") {
+                            gate.hold(socket);
+                            continue;
                         }
                     }
                     let body = respond(&request);
@@ -9474,6 +9488,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
     include!("run_uri_boot_tests.rs");
     include!("run_livetv_tests.rs");
     include!("run_relay_rig.rs");
+    include!("run_stop_chain_tests.rs");
     include!("run_outage_tests.rs");
     include!("run_relay_bounded_tests.rs");
     include!("run_relay_gone_tests.rs");

@@ -69,6 +69,7 @@ pub(crate) struct FlightRig {
     answered: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// How long (ms) the server takes to answer an encoder stop ([`FlightRig::slow_stops`]); 0 normally.
     stop_delay_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    concurrent_stops: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// [`FlightRig::begin_attempt`] ran, so the drop gives the report its idle state back.
     attempt_begun: bool,
     /// The body a live `/decision` is answered with: video copied, audio transcoded, until
@@ -171,9 +172,17 @@ impl FlightRig {
         let count_answers = answered.clone();
         let stop_delay_ms: std::sync::Arc<std::sync::atomic::AtomicU64> = Default::default();
         let slow_stop = stop_delay_ms.clone();
+        let concurrent_stops = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let defer = concurrent_stops.clone();
         let decision_body: std::sync::Arc<std::sync::Mutex<&'static [u8]>> = std::sync::Arc::new(std::sync::Mutex::new(MDE_TRANSCODE_COPY));
         let serve_body = decision_body.clone();
+        let mut pending: Vec<(std::time::Instant, std::net::TcpStream)> = Vec::new();
         let server = std::thread::spawn(move || loop {
+            pending.retain_mut(|(until, socket)| {
+                if std::time::Instant::now() < *until { return true; }
+                write_json(socket, EMPTY_MC);
+                false
+            });
             match plx_base::testnet::accept(&listener) {
                 Ok((mut socket, _)) => {
                     let line = drain_http(&mut socket);
@@ -185,7 +194,12 @@ impl FlightRig {
                     // nor counted. Every other request waits here while the test holds answers.
                     if stop {
                         // ...unless a test makes the server slow to answer one ([`FlightRig::slow_stops`]).
-                        std::thread::sleep(std::time::Duration::from_millis(slow_stop.load(Ordering::SeqCst)));
+                        let wait = std::time::Duration::from_millis(slow_stop.load(Ordering::SeqCst));
+                        if !wait.is_zero() && defer.load(Ordering::SeqCst) {
+                            pending.push((std::time::Instant::now() + wait, socket));
+                            continue;
+                        }
+                        std::thread::sleep(wait);
                     } else {
                         let since = std::time::Instant::now();
                         while hold.load(Ordering::SeqCst) && since.elapsed() < HOLD_SAFETY {
@@ -226,7 +240,7 @@ impl FlightRig {
         plx_plex::plex::client_for(sid).unwrap().set_link(plx_plex::plex::probe::Location::Local);
         plx_plex::plex::serverinfo::store_for_test(sid, Subscription::Yes, "1.43.4");
         install_plan(ps, shape, port, sid);
-        FlightRig { _serial: Some(serial), done, server: Some(server), log, refusals, held, answered, stop_delay_ms, attempt_begun: false, decision_body, shape, port, sid }
+        FlightRig { _serial: Some(serial), done, server: Some(server), log, refusals, held, answered, stop_delay_ms, concurrent_stops, attempt_begun: false, decision_body, shape, port, sid }
     }
 
     /// A NEW play request for the rig's item, planned onto the same route again: what reopening the
@@ -502,6 +516,12 @@ impl FlightRig {
     /// busy server does: a frame that waited for one would show it. `Duration::ZERO` restores the instant answer.
     pub(crate) fn slow_stops(&self, each: std::time::Duration) {
         self.stop_delay_ms.store(each.as_millis() as u64, Ordering::SeqCst);
+    }
+
+    /// Keep serving the next resolve during a slow stop. Otherwise the resolve itself
+    /// would wait out the stop before its start frame could be tested.
+    pub(crate) fn serve_during_slow_stops(&self) {
+        self.concurrent_stops.store(true, Ordering::SeqCst);
     }
 
     /// How many answers (to anything but an encoder stop) the server has written.
