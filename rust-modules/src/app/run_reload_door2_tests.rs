@@ -85,6 +85,40 @@ mod reload_door2 {
     }
 
     #[test]
+    fn a_failed_preset_that_keeps_the_relay_never_claims_standard_took_over() {
+        let _serial = plx_base::testlock::serial();
+        plx_base::eventlog::with_private_log(|| {
+            let relay;
+            let Some(mut rig) = Rig::serving_with(no_conversion) else {
+                return;
+            };
+            relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+            let mut t = picture(&mut rig, false);
+            let before = route::sess(&rig.app.player.session);
+            relay.set_script(RelayScript::Declining(route::RelayReason::Unreachable));
+            let preset = plx_plex::plex::session::RelayPreset::Auto;
+            assert!(route::request_viewer_reconfigure(
+                &mut rig.app.player.session,
+                rig.app.runtime.metadata_mut(),
+                route::ViewerReconfigure::RelayPreset(preset),
+                Some(AT),
+                Some(false),
+            ));
+            poll_until("refused preset did not land", || {
+                relay_step(&mut rig, &mut t);
+                !route::play_pending()
+            });
+            relay_step(&mut rig, &mut t);
+            assert_eq!(relay.opens().len(), 2);
+            let ps = &rig.app.player.session;
+            assert_eq!(route::sess(ps), before);
+            assert!(route::is_relayed(ps) && is_started(ps) == Some(true));
+            let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+            assert!(!log.contains("relay notice:"));
+        });
+    }
+
+    #[test]
     fn a_fresh_unplayable_request_still_shows_the_failure() {
         let _serial = plx_base::testlock::serial();
         let _relay;
