@@ -29,6 +29,15 @@ mod outage {
             }
             let _decoder = Decoder;
             plx_media_codecs::ffi::force_speed_decoder_for_test(true);
+            use plx_telemetry::telemetry::consent::{self, Consent};
+            struct Trace(Consent);
+            impl Drop for Trace {
+                fn drop(&mut self) {
+                    player::report::reset_latches_for_test();
+                    consent::install(self.0.clone());
+                }
+            }
+            let _trace = Trace(consent::current().unwrap_or_default());
             let origin;
             let down = Arc::new(AtomicBool::new(false));
             let unavailable = down.clone();
@@ -45,7 +54,7 @@ mod outage {
                 fn drop(&mut self) { route::restore_quality(self.0); }
             }
             let _quality = QualityGuard(route::quality());
-            route::restore_quality(route::Quality::Original);
+            route::restore_quality(if transcode == Some(true) { route::Quality::Auto } else { route::Quality::Original });
             rig.request();
             rig.accept_start();
             rig.release.send(()).unwrap();
@@ -68,8 +77,11 @@ mod outage {
                 route::arm_auto_fixture(ps, &url, 7400, "http://127.0.0.1:9", false, (1280, 720));
                 assert!(route::auto_original_watch(ps).is_some());
             } else if let Some(hls) = transcode {
-                route::install_transcode_for_test(ps, false, hls);
-                route::install_active_encoder_for_test("test-encoder");
+                assert_eq!(route::uses_hls_transport(ps), hls);
+                if hls {
+                    assert!(player::transport::set_transport_paused(ps, &mut rig.app.adapters.player, true));
+                    relay_step(&mut rig, &mut t);
+                }
             } else if !long {
                 rig.pick_subtitle(3);
                 relay_step(&mut rig, &mut t);
@@ -79,6 +91,11 @@ mod outage {
                 rig.app.player.session.accept_requested_rate(1250);
             }
             let ps = &rig.app.player.session;
+            consent::install(Consent { errors: true, asked_version: consent::POLICY_VERSION, ..Consent::default() });
+            player::report::note_refusal_recovery_delivery(ps);
+            let delivery = player::report::last_delivery_requested_for_test();
+            assert!(delivery.is_some());
+            let old_encoder = route::transcode_session(ps);
             let mut attempt = ps.attempt_view().attempt().unwrap();
             let start = t;
             down.store(true, Ordering::Release);
@@ -122,17 +139,23 @@ mod outage {
             poll_until("no replacement after recovery", || {
                 relay_step(&mut rig, &mut t);
                 let ps = &rig.app.player.session;
-                assert!(t-start < if long { 45_000 } else { 30_000 });
+                assert!(t-start < if long { 45_000 } else { 30_000 }, "{:?} {:?} {:?}",
+                    player::state(ps), is_started(ps),
+                    std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap().lines()
+                        .filter(|s| s.contains("recovery:") || s.contains("reload_transcode") || s.contains("refused") || s.contains("StartFailed"))
+                        .collect::<Vec<_>>());
                 ps.attempt_view().attempt().is_some_and(|a| a != attempt) && is_started(ps)==Some(true)
             });
             assert_eq!(origin.read_stream(None, 4).len(), 4);
             let ps = &rig.app.player.session;
             if !long {
                 assert_eq!(errors(), 0);
+                assert_eq!(player::report::last_delivery_requested_for_test(), delivery);
+                assert!(plx_play_feed::shared::FEED_TX.feed_allowed(), "a paused replacement needs its first keyframe");
                 assert_eq!(route::is_transcoding(ps), transcode.is_some());
                 if let Some(hls) = transcode {
                     assert_eq!(route::uses_hls_transport(ps), hls);
-                    assert_ne!(route::transcode_session(ps), "test-encoder");
+                    assert_ne!(route::transcode_session(ps), old_encoder);
                     assert!(rig.requests.lock().unwrap().iter().filter(|r| r.contains("/decision?") && r.contains("offset=17")).count() >= 3);
                 } else {
                     assert_eq!(tries.len(), 2, "{tries:?}");
@@ -142,6 +165,9 @@ mod outage {
             show_picture_at(&mut rig, AT);
             let ps = &rig.app.player.session;
             assert!(route::failure(ps).is_none());
+            if transcode == Some(true) {
+                assert!(ps.readout().paused());
+            }
             if !long && !auto && transcode.is_none() {
                 assert_eq!((route::cur_audio_sid(ps), route::cur_sub_sid(ps)), (2, 3));
                 assert!(ps.readout().paused());
