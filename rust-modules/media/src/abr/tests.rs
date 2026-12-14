@@ -8028,3 +8028,40 @@ fn reserve_history_counts_media_time_and_never_revives_evicted_costs() {
     assert_eq!(controller.window_len(), 4);
     assert_eq!(controller.prime_runway_ms(), Some(1_000));
 }
+
+#[test]
+fn a_late_fetch_cannot_shorten_its_own_history_at_the_hd_ceiling() {
+    let mut controller = controller_at(Rung::P1080High).pinned_to(Some(Rung::P1080High));
+    for _ in 0..100 {
+        controller.observe_next(sample(60_000, 370, 5_400));
+    }
+    controller = controller.pinned_to(None);
+    assert_eq!(
+        controller.observe_next(sample(60_000, 1_750, 3_900)),
+        Decision::Stay
+    );
+}
+
+#[test]
+fn a_single_capacity_dip_at_the_hd_ceiling_does_not_switch() {
+    let plant = sim::Plant::default();
+    let mut controller = controller_at(Rung::P1080High);
+    let trace = sim::Trace::new(&[(120.0, 45_000), (122.0, 11_600), (150.0, 45_000)]);
+    let report = sim::run(
+        &plant,
+        &trace,
+        &mut controller,
+        &sim::TransactionModel::measured(),
+    )
+    .unwrap();
+    let mut late = report
+        .samples
+        .iter()
+        .filter(|s| s.acquire_ms > plant.segment_ms);
+    let dip = late.next().unwrap();
+    assert_eq!(dip.b_max_ms, 5_852);
+    assert!(dip.buf_ms < 2 * plant.segment_ms);
+    assert!(late.next().is_none());
+    assert!(report.commits.is_empty(), "{:?}", report.commits);
+    assert!(report.decisions.iter().all(|d| *d == Decision::Stay));
+}
