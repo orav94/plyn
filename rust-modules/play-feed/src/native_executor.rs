@@ -1599,6 +1599,42 @@ fn meet_dv_landing(eng: &mut Engine, kf_pts: i64, key: c_int) -> bool {
     }
 }
 
+fn observe_stale_video(eng: &mut Engine, key: c_int, pts: i64, len: c_int) {
+    // One old keyframe can be seek debris. Retain at most one
+    // queue budget and 120 units while proving half a second of
+    // stale video. Never restart the decoder on a dependent frame.
+    let shared = eng.shared;
+    let splice = &mut eng.splice;
+    if key != 0 && splice.key_pts.is_none() {
+        splice.key_pts = Some(pts);
+    }
+    let Some(start) = splice.key_pts else {
+        eng.pending_video = None;
+        return;
+    };
+    splice.bytes = splice.bytes.saturating_add(len as usize);
+    if splice.video.len() >= 120 || splice.bytes > AQ_VIDEO_BYTES as usize {
+        plx_base::eventlog::log("feed: backward jump exceeds video probe budget");
+        crate::feed_pump::note_failure(plx_playback_contract::feed::FailureFlag::DemuxIoFailed);
+        *splice = Default::default();
+        eng.pending_video = None;
+        return;
+    }
+    splice.video.push_back(eng.pending_video.take().unwrap());
+    if pts.saturating_sub(start) >= 500_000_000 {
+        let mark = eng.max_fed_video_pts.max(eng.max_fed_audio_pts);
+        let shift = mark.saturating_add(1).saturating_sub(start);
+        let old_shift = shared.pts_shift.swap(shift, Ordering::Relaxed);
+        splice.old_audio_from = Some(eng.max_fed_video_pts.saturating_sub(old_shift)
+            .saturating_sub(STALE_BACKJUMP_NS));
+        splice.key_pts = None;
+        splice.bytes = 0;
+        plx_base::eventlog::log(&format!(
+            "feed: backward jump key={start} mark={mark} pts_shift={shift}"
+        ));
+    }
+}
+
 fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: &FeedHooks) {
     if eng.dv_start.landing_held() {
         return; // the landing keyframe is held until the player's driver reloads without the node
@@ -1610,9 +1646,8 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
     };
     let slice = FeedSlice::begin(hooks.feed_clock_us);
     let mut fed = 0;
-    let mut examined = 0;
-    while fed < 120 && examined < 120 {
-        examined += 1;
+    // Count discarded and staged units as work too.
+    for _ in 0..120 {
         if eng.pending_video.is_none() && eng.splice.key_pts.is_none() {
             eng.pending_video = eng.splice.video.pop_front();
         }
@@ -1622,6 +1657,9 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
             let mut eof: c_int = 0;
             let n = aq::aq_pop(qp, &mut eof);
             if n.is_null() {
+                if eof != 0 && eng.splice.key_pts.is_some() {
+                    eng.splice = Default::default(); // no following video can confirm this key
+                }
                 // true EOF (producer done + video lane drained): signal end-of-stream ONCE so the
                 // pipeline drains its last frames instead of hanging on them (Kodi keys EOS to the
                 // video drain). Keyed on the video lane only.
@@ -1792,36 +1830,7 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         }
         let mut fp = pts + shared.pts_shift.load(Ordering::Relaxed) + pts_nudge_ns();
         if fp < eng.max_fed_video_pts - STALE_BACKJUMP_NS {
-            // One old keyframe can be seek debris. Retain at most one
-            // queue budget and 120 units while proving half a second of
-            // stale video. Never restart the decoder on a dependent frame.
-            let splice = &mut eng.splice;
-            if key != 0 && splice.key_pts.is_none() {
-                splice.key_pts = Some(pts);
-            }
-            let Some(start) = splice.key_pts else {
-                eng.pending_video = None;
-                continue;
-            };
-            splice.bytes = splice.bytes.saturating_add(len as usize);
-            if splice.video.len() >= 120 || splice.bytes > AQ_VIDEO_BYTES as usize {
-                *splice = Default::default();
-                eng.pending_video = None;
-                continue;
-            }
-            splice.video.push_back(eng.pending_video.take().unwrap());
-            if pts.saturating_sub(start) >= 500_000_000 {
-                let mark = eng.max_fed_video_pts.max(eng.max_fed_audio_pts);
-                let shift = mark.saturating_add(1).saturating_sub(start);
-                let old_shift = shared.pts_shift.swap(shift, Ordering::Relaxed);
-                splice.old_audio_from = Some(eng.max_fed_video_pts.saturating_sub(old_shift)
-                    .saturating_sub(STALE_BACKJUMP_NS));
-                splice.key_pts = None;
-                splice.bytes = 0;
-                plx_base::eventlog::log(&format!(
-                    "feed: backward jump key={start} mark={mark} pts_shift={shift}"
-                ));
-            }
+            observe_stale_video(eng, key, pts, len);
             continue;
         }
         if eng.splice.key_pts.is_some() {
@@ -1835,7 +1844,8 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         // of the presented position — keep it pending and retry once the pipeline presents more.
         // Skipped while priming (to reach PRIME_NS before Play; the per-tick slice below is waived
         // until the lane holds its prime depth, then spreads the rest). Each lane's queue is
-        // pts-ordered, so if the head is over budget everything behind it is too; breaking is right.
+        // normally ordered. Keep this head pending and let the progressive
+        // pump prime across it if the native clock falls silent.
         let pres = eng.feed_pace.lane_reference(shared, true);
         if !eng.prime_play {
             let budget = if es == 1 {
@@ -2089,7 +2099,7 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
             continue;
         }
         if fp < eng.max_fed_audio_pts - STALE_BACKJUMP_NS {
-            if eng.splice.key_pts.is_some() {
+            if eng.splice.key_pts.is_some() && !aq::aq_would_park(qp) {
                 break; // keep the restart until video publishes the shift
             }
             eng.pending_audio = None; // isolated late audio

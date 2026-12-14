@@ -1096,8 +1096,8 @@ pub fn should_begin_hls_rebuffer_with_debt(
 
 /// The states of a PROGRESSIVE (direct play) stream in which its native clock is, or is about to be,
 /// stopped or re-timed by something other than starvation, as plain values the pump samples each
-/// tick. While any holds, nothing is judged: the clock-debt watch resets and the silence
-/// observation restarts.
+/// tick. A parked queue or EOF disarms the starvation hold but can still
+/// leave an over-budget head for the throttle watchdog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProgressiveStall {
     /// The viewer paused: the clock is stopped on purpose.
@@ -1112,7 +1112,8 @@ pub struct ProgressiveStall {
     pub producer_done: bool,
     /// A video or audio queue is at its byte cap: the demuxer is parked, so the hold's own release
     /// ([`crate::native_executor::progressive_hold_releases`]) is already true and beginning one
-    /// would Pause and Play in the same tick, over and over.
+    /// would Pause and Play in the same tick, over and over. This does
+    /// not excuse a throttle stall.
     pub queue_parked: bool,
     /// The Dolby Vision landing guard holds the landing keyframe for its reload
     /// ([`crate::dv_start::Guard::landing_held`]): neither lane feeds, so the reserve it leaves is
@@ -1353,6 +1354,56 @@ fn progressive_stall_facts(
     }
 }
 
+/// True while a throttled lane owns the silence observation. A new seek
+/// resets FeedPace, including any attempts on the former timeline.
+fn watch_throttle(
+    eng: &mut Engine,
+    facts: ProgressiveStall,
+    position_ns: i64,
+    vq: *mut crate::aq::AuQueue,
+    aq: *mut crate::aq::AuQueue,
+) -> bool {
+    const SILENCE_MS: u32 = 3000;
+    const PRIME_ATTEMPTS: u8 = 3;
+    let blocked = eng.feed_pace.video_blocked.or(eng.feed_pace.audio_blocked);
+    if facts.clock_unavailable() || eng.feed_pace.stalled.is_some_and(|(pos, _, _)| pos != position_ns) {
+        eng.feed_pace.stalled = None;
+    }
+    let retry = eng.feed_pace.stalled;
+    if let Some(head) = blocked.or(retry.map(|(_, head, _)| head)).filter(|_| !facts.clock_unavailable()) {
+        // The pending AU is itself held data, even if popping it emptied the
+        // FIFO. A starvation hold here would hide the stall from the watch.
+        // Before the first callback, start timing only after a picture and
+        // a blocked head have both been observed.
+        let silent_ms = native_clock_silence_ms().unwrap_or_else(|| {
+            let now = crate::shared::vclock_ms();
+            now.wrapping_sub(*eng.feed_pace.awaiting_callback_ms.get_or_insert(now))
+        });
+        if silent_ms >= SILENCE_MS && FEED_TX.feed_allowed() {
+            let attempts = retry.map_or(0, |(_, _, count)| count);
+            if attempts >= PRIME_ATTEMPTS {
+                if !FEED_SHARED.demux_io_failed.load(Acquire) {
+                    log(&format!("feed: clock still silent after {attempts} primes pos={position_ns}"));
+                    note_failure(FailureFlag::DemuxIoFailed);
+                }
+                return true;
+            }
+            eng.feed_pace.stalled = Some((position_ns, head, attempts + 1));
+            log(&format!(
+                "feed: throttle watchdog head={head} pos={position_ns} qv={}B qa={}B",
+                crate::aq::aq_bytes(vq), crate::aq::aq_bytes(aq)
+            ));
+            eng.feed_pace.burst = true;
+            restart_native_clock_watch();
+            eng.feed_pace.awaiting_callback_ms = None;
+        }
+        eng.progressive_hold.reset();
+        return true;
+    }
+    eng.feed_pace.awaiting_callback_ms = None;
+    false
+}
+
 /// The progressive half of [`maybe_begin_rebuffer`]: sample the stream, decide purely
 /// ([`should_begin_progressive_rebuffer`]), and issue the hold's Pause.
 ///
@@ -1379,42 +1430,9 @@ fn maybe_begin_progressive_rebuffer(mt: &MainThread, eng: &mut Engine, hooks: &N
     let callback_ms = FEED_SHARED.dg_vpres_at.load(Relaxed);
     let reserve_ms = progressive_reserve_ns(position_ns, video, Some(audio)).map(|ns| ns / 1_000_000);
     let facts = progressive_stall_facts(eng, vq, aq);
-    let blocked = eng.feed_pace.video_blocked.or(eng.feed_pace.audio_blocked);
-    if facts.clock_unavailable() || eng.feed_pace.stalled.is_some_and(|(pos, _, _)| pos != position_ns) {
-        eng.feed_pace.stalled = None;
-    }
-    let retry = eng.feed_pace.stalled;
-    if let Some(head) = blocked.or(retry.map(|(_, head, _)| head)).filter(|_| !facts.clock_unavailable()) {
-        // The pending AU is itself held data, even if popping it emptied the
-        // FIFO. A starvation hold here would hide the stall from the watch.
-        // Before the first callback, start timing only after a picture and
-        // a blocked head have both been observed.
-        let silent_ms = native_clock_silence_ms().unwrap_or_else(|| {
-            let now = crate::shared::vclock_ms();
-            now.wrapping_sub(*eng.feed_pace.awaiting_callback_ms.get_or_insert(now))
-        });
-        if silent_ms >= 3000 && FEED_TX.feed_allowed() {
-            let attempts = retry.map_or(0, |(_, _, count)| count);
-            if attempts >= 3 {
-                if !FEED_SHARED.demux_io_failed.load(Acquire) {
-                    log(&format!("feed: clock still silent after {attempts} primes pos={position_ns}"));
-                    note_failure(FailureFlag::DemuxIoFailed);
-                }
-                return;
-            }
-            eng.feed_pace.stalled = Some((position_ns, head, attempts + 1));
-            log(&format!(
-                "feed: throttle watchdog head={head} pos={position_ns} qv={}B qa={}B",
-                crate::aq::aq_bytes(vq), crate::aq::aq_bytes(aq)
-            ));
-            eng.feed_pace.burst = true;
-            restart_native_clock_watch();
-            eng.feed_pace.awaiting_callback_ms = None;
-        }
-        eng.progressive_hold.reset();
+    if watch_throttle(eng, facts, position_ns, vq, aq) {
         return;
     }
-    eng.feed_pace.awaiting_callback_ms = None;
     if facts.clock_stopped_on_purpose() {
         restart_native_clock_watch();
         eng.progressive_hold.reset();

@@ -494,6 +494,12 @@ something.
   the demuxer is done and while a video or audio queue is at its byte cap (the hold's own release is
   already true: it would Pause and Play in one tick); a non-1x rate disarms only the clock-debt arm (the position then
   advances at the rate, not at the wall), because a stopped clock is a stopped clock at any rate.
+  A pending head beyond the feed-ahead budget gets its own response in this same progressive
+  sample. The cap and EOF still allow it. After a picture, outside Pause, prime, seek and landing,
+  three seconds of native clock silence allow one tick of live priming on the running clock.
+  Three such ticks without position progress and another silent interval raise DemuxIoFailed.
+  Video that jumps back beyond the reorder window needs a key and half a second of stale timestamps
+  before both lanes rebase together. The retained video replays from that key through normal Feed.
   After any of these the debt arm judges nothing until the position has moved 2 s past where the
   clock restarted (`clock_debt::DEBT_SETTLE_NS`): a first Play, a seek's, a hold's or a Resume's
   Play runs behind the wall for a few callbacks while the pipeline spins up, and an in-place seek
