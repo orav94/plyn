@@ -71,12 +71,6 @@ The queue, Up Next and the playing item stay available while a viewer edit resol
 At the landing `pump_play` refreshes the resume and pause goal from the outgoing attempt.
 Only a confirmed replacement in the requested direction writes a Relay choice, through the
 same start confirmation and loop drain as the pre-play track pick.
-
-An accepted relay open stays with its plan and then the playback it serves. The stop worker
-pauses the relay after the play's Plex work, and the abandonment worker handles discarded opens.
-A park keeps the session. A lost-session reopen keeps its old reference until the new plan lands
-or the visit ends. Only the last reference to an origin and session id sends a close, and a new
-open waits on its resolve worker for any close already on the wire.
 Cancellation restores the running request's offers. An unplayable edit over a running Feed takes
 the same path before its verdict or identities can displace that play. The discarded plan's
 server resources are retired. A withdrawn edit leaves no pause goal for the next title.
@@ -106,6 +100,12 @@ file that clears these checks but that the server would still convert is offered
 (`qualify_pms`) and any file whose Part carries a subtitle stream, whether or not a subtitle is on (the
 plan asks for `TrackChoice::Off`, which the opt-in does not certify), stay unqualified too, so those play on
 Feed; a URI failure keeps the one handoff to Feed.
+
+An accepted relay open stays with its plan and then the playback it serves. The stop worker
+pauses the relay after the play's Plex work, and the abandonment worker handles discarded opens.
+A park keeps the session. A lost-session reopen keeps its old reference until the new plan lands
+or the visit ends. Only the last reference to an origin and session id sends a close, and a new
+open waits on its resolve worker for any close already on the wire.
 
 The sequence's last step (`Op::Display`, the full-screen `setDisplayWindow` and `setState(PLAYING)`)
 goes through `PlaneOwner::show`, not straight to the sink: the C seam (`acb_finish`) returns the task id
