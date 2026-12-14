@@ -5160,6 +5160,11 @@ fn hls_feed_segment(
             session.media().publish(DemuxEffect::AudioTailNs(au.pts_ns));
         }
     }
+    // No audio AU will advance this lane. Publish coverage only after the
+    // whole segment is queued, never for a failed push or a private candidate.
+    if output.audio_tail_ns.is_none() {
+        session.media().publish(DemuxEffect::AudioTailNs(output.video_tail_ns));
+    }
     Ok(parked)
 }
 
@@ -6155,6 +6160,8 @@ fn hls_cursor_next_duration_ms(
     Ok(Some(duration_ms))
 }
 
+/// Project a complete segment with the same audio coverage as publication.
+/// A video-only segment covers its duration without requiring an audio AU.
 pub fn hls_buffer_fact_at(
     clocks: HlsBufferClocks,
     output: Option<&HlsSegmentOutput>,
@@ -6164,9 +6171,7 @@ pub fn hls_buffer_fact_at(
     let mut audio_expected = audio >= 0;
     if let Some(candidate) = output {
         video = video.max(candidate.video_tail_ns);
-        if let Some(tail) = candidate.audio_tail_ns {
-            audio = audio.max(tail);
-        }
+        audio = audio.max(candidate.audio_tail_ns.unwrap_or(candidate.video_tail_ns));
         audio_expected |= candidate.transfer.audio_expected;
     }
     // Starfish consumes a zero-based feed after a resume/seek while `playpos_ns` is already on the

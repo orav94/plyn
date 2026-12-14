@@ -927,7 +927,8 @@ pub fn tick_load(feed: &mut FeedResources, mt: &MainThread, now: u32,
 
 /// Playable HLS reserve in the same content-time coordinates as the demux controller. The main
 /// thread needs this read for the exact depleted-buffer fallback and for rebuffer diagnostics;
-/// ordinary ABR decisions remain on the worker.
+/// ordinary ABR decisions remain on the worker. Completed audioless segments
+/// advance audio coverage to their end, so a previous audio AU cannot pin the minimum.
 pub fn hls_buffered_ms() -> Option<i64> {
     let video = FEED_SHARED.hls_video_tail_ns.load(Acquire);
     if video < 0 {
