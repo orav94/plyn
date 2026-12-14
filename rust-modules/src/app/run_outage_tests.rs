@@ -11,6 +11,8 @@ mod outage {
         Long,
         Auto,
         Truncated,
+        LandedSeek,
+        FailedSeek,
     }
 
     const AT: i64 = 17_000_000_000;
@@ -43,6 +45,74 @@ mod outage {
     #[test]
     fn early_end_replaying_the_same_picture_expires_once() {
         run(Case::Truncated);
+    }
+
+    #[test]
+    fn outage_seek_after_landing_reloads_at_playhead() {
+        run(Case::LandedSeek);
+    }
+
+    #[test]
+    fn outage_seek_failed_reopen_retries_at_target() {
+        run(Case::FailedSeek);
+    }
+
+    fn seek_outage(rig: &mut Rig, origin: &RelayRig, mut t: u32, landed: bool) {
+        use plx_play_feed::shared::FEED_SHARED as feed;
+        const TARGET: i64 = 32_000_000_000;
+        const LATER: i64 = 49_000_000_000;
+        let ps = &mut rig.app.player.session;
+        let mut attempt = ps.attempt_view().attempt().unwrap();
+        feed.file_size.store(100_000, Ordering::Relaxed);
+        relay_step(rig, &mut t);
+        let mut ack = None;
+        if !landed {
+            ack = Some(origin.disconnect());
+            // The seek is the first read to hit the outage. The rig signals
+            // a normal read error, but this reopen publishes SeekFailed only.
+            feed.demux_io_failed.store(false, Ordering::Release);
+        }
+        assert!(rig.app.adapters.player.request_seek(&mut rig.app.player.session, TARGET));
+        poll_until("in-place seek", || {
+            relay_step(rig, &mut t);
+            feed.seek_to_ns.load(Ordering::Acquire) == TARGET
+        });
+        assert_eq!(rig.app.player.session.attempt_view().attempt(), Some(attempt));
+        let epoch = feed.demux_seek_epoch.load(Ordering::Relaxed);
+        assert_ne!(epoch, 0);
+        feed.seek_to_ns.store(-1, Ordering::Relaxed);
+        let expected = if landed {
+            // The host sink has no demuxer. Publish its landing and later clock.
+            feed.seek_landed_epoch.store(feed.seek_epoch.load(Ordering::Relaxed), Ordering::Release);
+            show_picture_at(rig, TARGET);
+            t = show_picture_at(rig, LATER);
+            let ps = &rig.app.player.session;
+            assert_eq!(ps.readout().unconfirmed_seek_target(), None);
+            assert_eq!(ps.readout().raw().seek_target_ns, Some(TARGET));
+            assert_eq!(player::intended_pos_ns(ps), LATER);
+            ack = Some(origin.disconnect());
+            LATER
+        } else {
+            feed.failed_seek_epoch.store(epoch, Ordering::Release);
+            TARGET
+        };
+        let start = t;
+        for slot in [0, 2000] {
+            poll_until("missing outage reload", || {
+                relay_step(rig, &mut t);
+                let ps = &rig.app.player.session;
+                assert_ne!(player::state(ps), player::PlaybackState::Error, "read-out at {}ms", t - start);
+                assert!(t - start < 30_000);
+                ps.attempt_view().attempt().is_some_and(|a| a != attempt) && is_started(ps) == Some(true)
+            });
+            let ps = &rig.app.player.session;
+            assert!(t - start >= slot);
+            assert_eq!(player::intended_pos_ns(ps), expected);
+            attempt = ps.attempt_view().attempt().unwrap();
+            origin.failed_connect();
+        }
+        origin.set_script(RelayScript::Accepting);
+        ack.unwrap().recv_timeout(Duration::from_secs(2)).unwrap();
     }
 
     fn repeated_early_end(rig: &mut Rig, mut t: u32) {
@@ -140,6 +210,9 @@ mod outage {
             let ps = &mut rig.app.player.session;
             assert!(!route::is_relayed(ps));
             assert_eq!(route::is_transcoding(ps), transcode);
+            if matches!(case, Case::LandedSeek | Case::FailedSeek) {
+                return seek_outage(&mut rig, &origin, t, case == Case::LandedSeek);
+            }
             if case == Case::Truncated {
                 return repeated_early_end(&mut rig, t);
             }
