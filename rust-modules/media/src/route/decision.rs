@@ -13786,14 +13786,14 @@ impl RelayAbsence {
         self.since.is_some_and(|since| now.wrapping_sub(since) < RELAY_ABSENCE_MS)
     }
 
-    fn land(&mut self, plan: &Plan, now: u32) -> Option<super::RelayNotice> {
+    fn land(&mut self, plan: &Plan, now: u32, dropped_on: bool) -> Option<super::RelayNotice> {
         if plan.relay_revision != self.revision { return None; }
         if !plan.relay_closes.is_empty() || plan.relay.as_ref()?.relayed().is_some() {
             self.since = None;
             return None;
         }
         let refusal = plan.relay.as_ref()?.refusal()?;
-        if refusal.reason == super::RelayReason::Unreachable && self.since.replace(now).is_some() {
+        if refusal.reason == super::RelayReason::Unreachable && self.since.replace(now).is_some() && !dropped_on {
             return None;
         }
         super::RelayNotice::of_refusal(refusal)
@@ -14107,7 +14107,12 @@ pub fn pump_play(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata
         // This edit cannot replace the running Feed. Cancel before installing
         // its verdict or taking the Engine's identities. A second edit may
         // also have superseded a playable plan still preparing its resume.
-        let notice = ps.relay_absence.land(&plan, ps.now_ms);
+        // A rejected On press leaves the viewer on the same picture with the
+        // switch still Off. Answer each such press, while remembering the
+        // failure for automatic plays and leaving their notice budget spent.
+        let dropped_on = ps.replaced_play.resolving.as_ref()
+            .is_some_and(|edit| matches!(edit.intent.0, ViewerReconfigure::Relay(true)));
+        let notice = ps.relay_absence.land(&plan, ps.now_ms, dropped_on);
         retire_abandoned_plan(plan);
         cancel_play(ps);
         restore_unstarted_replacement(ps, meta);
@@ -14315,7 +14320,7 @@ pub fn spend_confirmed_picks(ps: &mut PlaybackSession, meta: &mut plx_data::stor
 /// below why it stays.
 fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore,
     mut plan: Plan, rk: &str, candidate_purpose: CandidatePurpose) -> Option<RouteStartTransaction> {
-    let relay_notice = ps.relay_absence.land(&plan, ps.now_ms);
+    let relay_notice = ps.relay_absence.land(&plan, ps.now_ms, false);
     // These IDs name the route transformation class for this request's selected streams.
     // A later recovery plan can qualify another fixed recipe; a seek/reload keeps its spent
     // history. URI remains Unknown until the IO composition qualifies the exact source.
