@@ -957,12 +957,7 @@ impl Controller {
             if regime_changed {
                 self.acquisitions.reset();
             }
-            self.acquisitions.observe(
-                sample.bytes,
-                sample.total_fetch_us(),
-                sample.active_fetch_us(),
-                i64::from(sample.media_duration_ms),
-            );
+            self.acquisitions.observe_live(sample);
         }
         self.last_window = self.acquisitions.observed_readout(self.buffer.buffered_ms);
 
@@ -1106,7 +1101,10 @@ impl Controller {
         // on what a larger response can obtain. The experiment is funded only from reserve above
         // the current finite-bag runway; that conservation budget replaces both the former dwell
         // timer and the scaled-current-response prefilter.
-        if self.exploration_budget_ms(buffered).is_none() {
+        // A late completion may fit the observed order but consumed reserve itself.
+        if sample.total_fetch_us() > u64::from(sample.media_duration_ms()) * 1_000
+            || self.exploration_budget_ms(buffered).is_none()
+        {
             self.last_reason = Some(DecisionReason::Hls(HlsReason::EvidenceWindow));
             return Decision::Stay;
         }
@@ -1443,12 +1441,7 @@ impl Controller {
         if !sample.completed() {
             return;
         }
-        self.acquisitions.observe(
-            sample.bytes(),
-            sample.total_fetch_us(),
-            sample.active_fetch_us(),
-            i64::from(sample.media_duration_ms()),
-        );
+        self.acquisitions.observe_live(sample);
         self.last_window = self
             .acquisitions
             .observed_readout(sample.buffer.buffered_ms().unwrap_or(0));

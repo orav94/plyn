@@ -73,11 +73,17 @@ segments it can grow with the number of historical slow segments even while `R_o
 ordered stream is survivable. Keeping the two named prevents that adversarial exploration price
 from becoming the current-rung emergency trigger.
 
-The live certificate covers every repeatable completed acquisition since the
-operating-point/service-episode reset. The structurally marked first object of a fresh HLS cursor
-is the one exception: its one-time setup cost still updates delivery, production and reserve, but
-does not enter the repeatable acquisition episode. Once that boundary object is past, the
-certificate does not become a last-64-sample rule when diagnostics storage wraps. Production folds
+All three formulas use the same recent stretch. Append each repeatable completion, then
+keep the shortest suffix whose media durations cover the currently playable reserve. Keep
+at least the latest pair when available so a single late fetch can spend the preceding
+surplus. The ring holds at most 64 observations. With unknown reserve, retain what fits
+until the next measurement. Refill extends the stretch with new observations only. A
+committed switch or declared capacity collapse clears the history. The first object of a
+fresh HLS cursor still updates delivery, production and reserve but its one-time setup
+cost is excluded from repeatable acquisitions. An ordinary completion with `A > D` cannot
+launch an upshift even when the retained stretch remains sustainable.
+
+Production folds the retained observations in chronological order into
 an associative constant-space summary carrying `n`, `ΣA`, `ΣD`, `delta = Σ(A-D)`, `R_o`,
 `Σ max(A-D,0)`, `max min(A,D)` and the largest per-sample fixed overhead. For adjacent chunks `x`
 then `y`, the only order-sensitive composition is
@@ -88,8 +94,7 @@ R_o(x ++ y) = max(R_o(x), delta(x) + R_o(y))
 
 all sums add, and sample maxima take `max`. Every addition and unit conversion is checked; an
 overflow is an absorbing refusal, never a saturated pair of totals that can accidentally compare
-equal and authorize exploration. The separate 64-entry ring remains only for retired/offline
-order-statistic diagnostics.
+equal and authorize exploration. The same ring also serves retired order-statistic diagnostics.
 
 A failed discretionary experiment is followed by the exact next ordinary current-rung acquisition
 before its media can be credited. Let `D_next` be that object's parsed `EXTINF`, and `L` the balance

@@ -16,8 +16,8 @@
 //! to fund discretionary exploration. Its terminal `max min(A,D)` matters because a segment's
 //! media is credited only after the acquisition completes. Both are retrospective conservation
 //! identities, not confidence margins or a claim about an unseen future draw. Their sufficient
-//! statistics are folded into an exact associative summary, so an episode does not forget its
-//! first acquisition when the separate diagnostics ring wraps.
+//! statistics share one exact associative summary of the reserve-sized stretch selected
+//! by [`AcquisitionWindow::observe_live`].
 //!
 //! A higher rendition cannot be inferred from this bag: its larger request may obtain more service
 //! than the current demand-capped response ever asked for. The controller therefore spends only
@@ -25,23 +25,21 @@
 //! directly. A completed one-point upshift reduces to `A <= D && B_post >= A`; an abandoned prefix
 //! enters no bag.
 //!
-//! The bounded ring and its older transferred-byte/order-statistic machinery remain executable
+//! The ring's older transferred-byte/order-statistic machinery remain executable
 //! below for historical corpus comparisons and diagnostics. They are explicitly not a live ABR
 //! gate: adaptive invocation is data-dependent, candidate size changes the queried distribution,
 //! and no exchangeability theorem licenses its former probability interpretation.
 
 use super::Rung;
 
-/// **Storage bound on the retired diagnostics ring, not a live policy choice.** The exact live
-/// summary is episode-long and does not evict. The retired order-statistic readout asks for
+/// Storage bound for the live stretch and the diagnostics ring. The retired order-statistic readout asks for
 /// `n = k/eps - 1` (see [`AdmissionPolicy`]); that historical request is clamped to this
 /// implementation limit but no longer decides playback.
 ///
 /// A previous draft of the specification wrote `n <= 32` into the *derivation*, which silently made
 /// several `(n, k)` settings unreachable — at that cap `eps >= k/33`, so `k = 3` could not express
 /// an eps below 9.09%. Keeping the storage bound clearly separate from the derived length is what
-/// stops that from recurring: raising this constant changes what is *representable*, never what is
-/// *chosen*.
+/// stops that from recurring: the historical calibration does not select the live stretch.
 pub const WINDOW_CAPACITY: usize = 64;
 
 /// One observed acquisition. `bytes` on the wire, `acquisition_us` end to end.
@@ -65,7 +63,7 @@ struct Acquisition {
     overhead_us: u64,
 }
 
-/// Exact sufficient statistics for one finite operating-point episode.
+/// Exact sufficient statistics for a contiguous stretch at one operating point.
 ///
 /// For a sequence `x` followed by `y`, the ordered replay boundary composes as
 ///
@@ -400,15 +398,15 @@ impl Admission {
 /// Everything one acquisition-episode readout concluded, in one event-log line.
 ///
 /// The wire shape is shared deliberately. [`AcquisitionWindow::observed_readout`], the live mode,
-/// uses the whole finite episode immediately: `want=have`, `eps=0`, no bound, and only an empty
+/// uses the retained stretch immediately: `want=have`, `eps=0`, no bound, and only an empty
 /// episode is `filling`. [`AcquisitionWindow::readout`] is the retired order-statistic/corpus mode:
 /// it can have `have < want`, a non-zero epsilon and a transferred bound. Keeping both generations
 /// explicit prevents an archived shadow trace from being mistaken for the live controller.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AdmissionReadout {
-    /// Complete episode sample count live; samples held by the bounded ring in retired mode.
+    /// Retained sample count live; samples held by the bounded ring in retired mode.
     pub have: usize,
-    /// Samples used. Equal to the complete episode's `have` live; the requested order-stat length
+    /// Samples used. Equal to the retained stretch's `have` live; the requested order-stat length
     /// in retired readouts.
     pub want: usize,
     /// Zero live; the retired design ratio `k/(n+1)` in an order-statistic readout.
@@ -436,7 +434,7 @@ impl AdmissionReadout {
     /// and whether it completed; this line publishes every conservation term derived from the
     /// certified bag. The independent grader needs both and pairs them in log order.
     ///
-    /// * `have`/`want` — equal live and cover the complete current-operating-point episode. A retired
+    /// * `have`/`want` — equal live and cover the retained current-point stretch. A retired
     ///   readout may instead fill toward an order-statistic length.
     /// * `eps`/`clamp`/`bound` — `0/0/-1` live; retained only to make old captures unambiguous.
     /// * `demand`/`supply` — `sum A_i` against `sum D_i`, in milliseconds.
@@ -524,12 +522,9 @@ pub fn candidate_worst_case_bytes(
     numerator.saturating_add(7_999_999) / 8_000_000
 }
 
-/// One operating-point episode plus a bounded diagnostics ring of its most recent acquisitions.
-/// The associative `summary` never evicts; only `ring` does. The live controller calls
-/// [`Self::reset`] on every rung commit and immediately seeds the new episode from the completed
-/// candidate, so evidence from a smaller or larger request never crosses that actuator boundary.
-/// The retired transferred-byte methods below still use the ring for historical corpus work, but
-/// the live controller does not.
+/// The ring supplies both recent live observations and retired order statistics.
+/// Only the retained suffix enters the live summary. A commit or capacity collapse
+/// clears both, so a later refill cannot restore evidence from an earlier regime.
 #[derive(Clone, Copy, Debug)]
 pub struct AcquisitionWindow {
     ring: [Acquisition; WINDOW_CAPACITY],
@@ -559,6 +554,34 @@ impl Default for AcquisitionWindow {
 }
 
 impl AcquisitionWindow {
+    /// Retain the shortest recent suffix covering the playable reserve, up to
+    /// the ring capacity. Always include the latest completion and its predecessor
+    /// when available so one late segment can spend the preceding surplus.
+    pub(super) fn observe_live(&mut self, sample: super::SegmentSample) {
+        self.observe(
+            sample.bytes(),
+            sample.total_fetch_us(),
+            sample.active_fetch_us(),
+            i64::from(sample.media_duration_ms()),
+        );
+        // Overflow remains a refusal until a real reset. A growing reserve can
+        // extend the previous suffix by this observation only, never revive old costs.
+        if self.summary.overflowed {
+            return;
+        }
+        let reserve = sample.buffer.buffered_ms().unwrap_or(i64::MAX);
+        let mut suffix = AdmissionSummary::default();
+        for item in self.recent(self.summary.n) {
+            suffix = AdmissionSummary::from_sample(item).combine(suffix);
+            if suffix.n >= 2 && suffix.sum_duration_us / 1_000 >= reserve {
+                break;
+            }
+        }
+        self.summary = suffix;
+    }
+
+    /// Append without trimming. Standalone replay has no reserve observations.
+    /// Live callers use [`Self::observe_live`] to bound this same summary.
     /// `active_us` is the part that moved bytes; the rest of `acquisition_us` is fixed per-segment
     /// cost that [`Self::transferred_us`] must not scale. See [`Acquisition::overhead_us`]. A
     /// caller with no separate measurement passes `acquisition_us` for both, which reproduces the
@@ -606,7 +629,7 @@ impl AcquisitionWindow {
         self.summary.n
     }
 
-    /// **The largest fixed per-segment cost this episode has seen**, microseconds — connection,
+    /// **The largest fixed per-segment cost retained**, microseconds — connection,
     /// request, the AVIO open, FFmpeg's probe. `0` on an empty window, which leaves any caller
     /// adding it exactly where it was.
     ///
@@ -615,9 +638,9 @@ impl AcquisitionWindow {
     /// `predicted_transfer`'s own doc records the device measuring that coin landing wrong 53
     /// times in a row.
     ///
-    /// **The cost of that choice, stated rather than discovered later.** A max over the whole
-    /// finite operating-point episode lets ONE pathological open — a hiccup, a server reconnect —
-    /// inflate every warm-up deadline until the episode resets. Over-granting a downshift
+    /// **The cost of that choice, stated rather than discovered later.** A max over the
+    /// retained stretch lets ONE pathological open — a hiccup, a server reconnect —
+    /// inflate every warm-up deadline until that sample ages out. Over-granting a downshift
     /// deadline spends reserve while waiting for a candidate that is not coming, which is the
     /// mirror of the failure this exists to fix. Max is chosen because the failure that was
     /// actually MEASURED is the under-granting one (nineteen consecutive `warmup_deadline` with
@@ -744,8 +767,8 @@ impl AcquisitionWindow {
         })
     }
 
-    /// Exact conservation certificate for the complete finite episode already observed on the
-    /// CURRENT operating point, even while the statistical ring is filling or after it wraps. Every
+    /// Exact conservation certificate for the retained stretch on the CURRENT
+    /// operating point. Every
     /// sample enters at its actual acquisition cost: projecting a larger query here would turn a
     /// demand-capped response into a false capacity ceiling. This makes no claim about an unseen
     /// acquisition; it says only how much reserve the measured episode needs and whether it
@@ -767,7 +790,7 @@ impl AcquisitionWindow {
             .map(|admission| admission.runway_us)
     }
 
-    /// Telemetry for the exact full finite episode that the controller actually uses. The legacy
+    /// Telemetry for the exact retained stretch that the controller actually uses. The legacy
     /// order-statistic fields stay in the wire shape for compatibility, but are deliberately
     /// unavailable (`eps=0`, `bound=None`): no transferred candidate query decides current-point
     /// conservation any more.

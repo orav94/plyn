@@ -7997,3 +7997,34 @@ fn a_rejected_intermediate_recovery_is_skipped_after_active_media_completes() {
     assert_eq!(next.direction, Direction::Down);
     assert!(next.rung < first.rung, "{first:?} followed by {next:?}");
 }
+
+#[test]
+fn one_late_segment_neither_steps_down_nor_buys_an_upshift() {
+    let mut controller = controller_at(Rung::P720).pinned_to(Some(Rung::P720));
+    for _ in 0..100 {
+        controller.observe_next(sample(10_000, 500, 20_000));
+    }
+    controller = controller.pinned_to(None);
+    assert_eq!(
+        controller.observe_next(sample(10_000, 1_250, 19_500)),
+        Decision::Stay
+    );
+    assert!(controller.exploration_budget_ms(19_500).is_some());
+}
+
+#[test]
+fn reserve_history_counts_media_time_and_never_revives_evicted_costs() {
+    let mut controller = controller_at(Rung::P720).pinned_to(Some(Rung::P720));
+    for _ in 0..80 {
+        controller.observe_next(sample(10_000, 900, 150_000));
+    }
+    assert_eq!(controller.window_len(), WINDOW_CAPACITY);
+    for duration in [500, 1_000, 1_500] {
+        controller.observe_next(sample_of(duration, 10_000, 500, 3_000));
+    }
+    let window = controller.telemetry().window.admission.unwrap();
+    assert_eq!((window.samples, window.supply_us), (3, 3_000_000));
+    controller.observe_next(sample(10_000, 500, 5_000));
+    assert_eq!(controller.window_len(), 4);
+    assert_eq!(controller.prime_runway_ms(), Some(1_000));
+}
