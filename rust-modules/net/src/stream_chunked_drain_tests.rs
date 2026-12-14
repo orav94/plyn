@@ -534,3 +534,18 @@ fn http_body_blocking_read_rejects_a_cut_at_a_chunk_boundary() {
     server.join().unwrap();
     assert!(end < 0, "missing final chunk returned {end}");
 }
+
+#[test]
+fn http_body_interim_responses_are_bounded_and_never_the_final_status() {
+    for (reply, expected) in [
+        ("HTTP/1.1 100 Continue\r\n\r\n".repeat(9) + "HTTP/1.1 200 OK\r\n\r\n", 0),
+        ("HTTP/1.1 103 Early Hints\r\n\r\n".to_owned(), 0),
+        ("HTTP/1.1 101 Switching Protocols\r\n\r\n".to_owned(), 101),
+    ] {
+        let (port, server) = one_shot_server(reply.into_bytes());
+        let (mut hs, opened) = open_against(port);
+        http_close(&mut *hs);
+        server.join().unwrap();
+        assert_eq!((opened, hs_status(&*hs)), (-1, expected));
+    }
+}

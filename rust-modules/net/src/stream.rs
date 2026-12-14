@@ -1836,6 +1836,37 @@ fn http_open_with_timeouts_and_body_guarded(
     }
 }
 
+fn response_status(hdr: &[u8]) -> c_int {
+    // Parse status line + Content-Length + chunked. HEADERS ARE BYTES, not UTF-8 (RFC 9110
+    // §5.5: field values are octets, and a recipient must not reject the message for them).
+    // This used to run on `from_utf8(...).unwrap_or("")`, which meant ONE stray byte anywhere
+    // in the block — a Latin-1 character in a filename echoed back in a header, a mojibake
+    // title in an `X-Plex-*` round-trip — collapsed the WHOLE header block to "", left
+    // `status` at 0, and made the `status < 200` check below close a perfectly good 200 and
+    // report it as a transport failure. The bytes we actually care about are all ASCII, so
+    // reading them as bytes costs nothing and cannot be poisoned from a distance.
+    if hdr.starts_with(b"HTTP/1.") {
+        // `hdr[9..]` (a fixed index straight after "HTTP/1.x ") was also a panic: on the old
+        // `&str` it split a multi-byte char whose bytes straddled index 9, and on a byte slice
+        // it would still be an out-of-range index on a truncated line. `get` makes it total.
+        let rest = hdr.get(9..).unwrap_or(&[]);
+        let ndig = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+        // RFC 9110 §15: status-code is exactly 3DIGIT. Requiring that (rather than folding a
+        // digit run of any length) keeps the well-formed case bit-identical while making the
+        // accumulate below unable to overflow. Anything else stays 0 — which is what the old
+        // `parse().unwrap_or(0)` produced for a malformed line too, and 0 fails the check
+        // below exactly as before.
+        return if ndig == 3 {
+            rest[..3]
+                .iter()
+                .fold(0 as c_int, |acc, &b| acc * 10 + (b - b'0') as c_int)
+        } else {
+            0
+        };
+    }
+    0
+}
+
 unsafe fn perform_http_request(
     hs: &mut HttpStream,
     fd: c_int,
@@ -1923,11 +1954,33 @@ unsafe fn perform_http_request(
         }
     }
 
-    // read until end of headers (\r\n\r\n), keeping any body bytes that follow
+    // A receive can contain several interim heads and part of the final body. Keep every
+    // byte beyond each head and spend the same open deadline across the entire exchange.
     let cap = hs.buf.len();
-    let mut hdr_end: Option<usize> = None;
+    let mut interim = 0;
     hs.blen = 0;
-    while hdr_end.is_none() && (hs.blen as usize) < cap - 1 {
+    let hdr_end = loop {
+        let len = hs.blen as usize;
+        if let Some(pos) = hs.buf[..len].windows(4).position(|w| w == b"\r\n\r\n") {
+            let end = pos + 4;
+            let status = response_status(&hs.buf[..end]);
+            if !(100..200).contains(&status) || status == 101 {
+                hs.status = status;
+                break end;
+            }
+            interim += 1;
+            if interim > 8 {
+                close_owned(hs);
+                return Err(HttpOpenError::Transport);
+            }
+            hs.buf.copy_within(end..len, 0);
+            hs.blen -= end as c_int;
+            continue;
+        }
+        if len >= cap - 1 {
+            close_owned(hs);
+            return Err(if hs.interrupted() { HttpOpenError::Aborted } else { HttpOpenError::Transport });
+        }
         let r = recv_until(
             fd,
             hs.buf.as_mut_ptr().add(hs.blen as usize) as *mut c_void,
@@ -1951,60 +2004,8 @@ unsafe fn perform_http_request(
             return Err(error);
         }
         hs.blen += r as c_int;
-        let blen = hs.blen as usize;
-        let mut i = 3;
-        while i < blen {
-            if hs.buf[i - 3] == b'\r'
-                && hs.buf[i - 2] == b'\n'
-                && hs.buf[i - 1] == b'\r'
-                && hs.buf[i] == b'\n'
-            {
-                hdr_end = Some(i + 1);
-                break;
-            }
-            i += 1;
-        }
-    }
-    let hdr_end = match hdr_end {
-        Some(e) => e,
-        None => {
-            close_owned(hs);
-            return Err(if hs.interrupted() {
-                HttpOpenError::Aborted
-            } else {
-                HttpOpenError::Transport
-            });
-        }
     };
-
-    // Parse status line + Content-Length + chunked. HEADERS ARE BYTES, not UTF-8 (RFC 9110
-    // §5.5: field values are octets, and a recipient must not reject the message for them).
-    // This used to run on `from_utf8(...).unwrap_or("")`, which meant ONE stray byte anywhere
-    // in the block — a Latin-1 character in a filename echoed back in a header, a mojibake
-    // title in an `X-Plex-*` round-trip — collapsed the WHOLE header block to "", left
-    // `status` at 0, and made the `status < 200` check below close a perfectly good 200 and
-    // report it as a transport failure. The bytes we actually care about are all ASCII, so
-    // reading them as bytes costs nothing and cannot be poisoned from a distance.
     let hdr = &hs.buf[..hdr_end];
-    if hdr.starts_with(b"HTTP/1.") {
-        // `hdr[9..]` (a fixed index straight after "HTTP/1.x ") was also a panic: on the old
-        // `&str` it split a multi-byte char whose bytes straddled index 9, and on a byte slice
-        // it would still be an out-of-range index on a truncated line. `get` makes it total.
-        let rest = hdr.get(9..).unwrap_or(&[]);
-        let ndig = rest.iter().take_while(|b| b.is_ascii_digit()).count();
-        // RFC 9110 §15: status-code is exactly 3DIGIT. Requiring that (rather than folding a
-        // digit run of any length) keeps the well-formed case bit-identical while making the
-        // accumulate below unable to overflow. Anything else stays 0 — which is what the old
-        // `parse().unwrap_or(0)` produced for a malformed line too, and 0 fails the check
-        // below exactly as before.
-        hs.status = if ndig == 3 {
-            rest[..3]
-                .iter()
-                .fold(0 as c_int, |acc, &b| acc * 10 + (b - b'0') as c_int)
-        } else {
-            0
-        };
-    }
     if let Some(p) = find_ci(hdr, b"\r\ncontent-length:") {
         let v = &hdr[p + 17..];
         // Only spaces/tabs are skipped (the OWS the grammar allows after the colon), NOT the
@@ -2063,8 +2064,7 @@ unsafe fn perform_http_request(
         close_owned(hs);
         return Err(error);
     }
-    let bodyless_status = (100..200).contains(&hs.status) || hs.status == 204 || hs.status == 304;
-    if bodyless_status
+    if hs.status == 204
         || method.eq_ignore_ascii_case("HEAD")
         || (hs.content_length == 0 && hs.chunked == 0)
     {
