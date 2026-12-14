@@ -85,6 +85,81 @@ mod reload_door2 {
     }
 
     #[test]
+    fn a_refused_second_edit_restores_the_relay_under_a_pending_resume() {
+        let _serial = plx_base::testlock::serial();
+        let _transport = TransportPaused::keep();
+        let relay;
+        let refuse = Arc::new(AtomicBool::new(false));
+        let gate = refuse.clone();
+        let Some(mut rig) = Rig::serving_with(move |r| {
+            if gate.load(Ordering::Acquire) {
+                no_conversion(r)
+            } else {
+                reload_queue(r, true)
+            }
+        }) else {
+            return;
+        };
+        relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        let mut t = picture(&mut rig, false);
+        let before = route::sess(&rig.app.player.session);
+        let attempt = rig.app.player.session.attempt_view().attempt().unwrap();
+
+        // Land Standard, but hold its resume before it can replace the Feed.
+        flip_off(&mut rig);
+        assert!(route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+        rig.hold_answers();
+        relay_step(&mut rig, &mut t);
+        assert!(route::resume_flight_outstanding());
+        assert!(route::relayed_play_replaced(&rig.app.player.session));
+
+        refuse.store(true, Ordering::Release);
+        relay.set_script(RelayScript::Declining(route::RelayReason::Unreachable));
+        assert!(route::request_viewer_reconfigure(
+            &mut rig.app.player.session,
+            rig.app.runtime.metadata_mut(),
+            route::ViewerReconfigure::Relay(true),
+            Some(AT),
+            Some(false),
+        ));
+        rig.answer_held();
+        poll_until("second edit did not settle", || {
+            relay_step(&mut rig, &mut t);
+            !route::play_pending() && !route::resume_flight_outstanding()
+        });
+        let ps = &rig.app.player.session;
+        assert_eq!(
+            (route::is_relayed(ps), route::relay_toggle(ps)),
+            (true, Some(true))
+        );
+        assert_eq!(route::sess(ps), before);
+        assert_eq!(ps.attempt_view().attempt(), Some(attempt));
+        assert!(route::has_url(ps) && is_started(ps) == Some(true));
+        assert_ne!(player::state(ps), PlaybackState::Error);
+        assert_eq!(route::control_phase_label(), "Stable");
+        assert_eq!(ps.reconfigure_pause_goal(), None);
+
+        // Each edit begins with a direct-play decision. The resume can
+        // reserve its own suffixed session, so compare full IDs for cleanup.
+        poll_until("both edits must close all their server sessions", || {
+            relay_step(&mut rig, &mut t);
+            let requests = rig.requests.lock().unwrap();
+            let sessions = |path: &str| {
+                requests
+                    .iter()
+                    .filter(|r| r.contains(path))
+                    .filter_map(|r| {
+                        r.split(['?', '&', ' '])
+                            .find_map(|p| p.strip_prefix("session="))
+                    })
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            sessions("directPlay=1").len() == 2
+                && sessions("/decision?").is_subset(&sessions("closeResourceSession=1"))
+        });
+    }
+
+    #[test]
     fn a_failed_preset_that_keeps_the_relay_never_claims_standard_took_over() {
         let _serial = plx_base::testlock::serial();
         plx_base::eventlog::with_private_log(|| {
