@@ -76,13 +76,20 @@ mod app_switch {
             route::unpresented_resume_ns(&rig.app.player.session),
             resume
         );
-        assert_eq!(plx_play_feed::shared::FEED_SHARED.playpos_ns.load(Ordering::Relaxed), resume);
+        assert_eq!(
+            plx_play_feed::shared::FEED_SHARED
+                .playpos_ns
+                .load(Ordering::Relaxed),
+            resume
+        );
         if relayed {
             route::drain_scrobble();
             assert!(route::is_relayed(&rig.app.player.session));
             let opens = relay.opens();
             assert_eq!(opens.len(), 2);
-            assert!(opens.iter().all(|open| open.start_ms == (resume / 1_000_000) as u64));
+            assert!(opens
+                .iter()
+                .all(|open| open.start_ms == (resume / 1_000_000) as u64));
             // Both opens reuse the fixture id. Only the first may have
             // closed, before the second open, while the new play is live.
             let closes = relay.closes();
@@ -122,7 +129,8 @@ mod app_switch {
                 return reload_queue(r, true);
             }
             queue_body(r, true).into()
-        }).unwrap();
+        })
+        .unwrap();
         _sink = RelayRig::install(&mut rig, RelayScript::Accepting);
         route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
         let previous = route::direct_play_mode();
@@ -139,11 +147,53 @@ mod app_switch {
         route::restore_direct_play_mode(previous);
         started(&mut rig, &mut t);
         let requests = rig.requests.lock().unwrap().clone();
-        for batch in [&requests[..split], &requests[split..]] {
+        for (stage, batch) in [
+            ("original", &requests[..split]),
+            ("foreground", &requests[split..]),
+        ] {
             let first = batch.iter().find(|r| r.contains("/decision?")).unwrap();
-            assert!(first.contains("directPlay=0"), "Direct Play was enabled during resolve");
+            assert!(
+                first.contains("directPlay=0"),
+                "Direct Play was enabled during {stage} resolve"
+            );
         }
         assert!(route::direct_play_disabled(&rig.app.player.session));
+    }
+
+    #[test]
+    fn parked_request_keeps_a_retry_override_and_its_pause_goal() {
+        let _serial = plx_base::testlock::serial();
+        let _sink;
+        let mut rig = Rig::new().unwrap();
+        _sink = RelayRig::install(&mut rig, RelayScript::Accepting);
+        route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
+        rig.request_at(POSITION);
+        rig.accept_start();
+        // A retry can supersede an unresolved request. Its accepted mode
+        // and pause goal have never had a landing to install them.
+        assert!(route::retry_current_play(
+            &mut rig.app.player.session,
+            rig.app.runtime.metadata_mut(),
+            POSITION,
+            player::RetryOverrides {
+                direct_play: Some(route::DirectPlayMode::Forced),
+                version: None,
+                origin: player::report::AttemptOrigin::UserRetry,
+            },
+        ));
+        rig.app.player.session.set_reconfigure_pause_goal(true);
+        let mut t = 16;
+        edge(&mut rig, t, 0x104);
+        rig.release.send(()).unwrap();
+        assert!(route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+        backgrounded_iteration(&mut rig.app, &mut t);
+        foreground(&mut rig, t);
+        let pause = rig.app.player.session.reconfigure_pause_goal();
+        started(&mut rig, &mut t);
+        assert_eq!(
+            (route::forced_direct_play(&rig.app.player.session), pause),
+            (true, Some(true))
+        );
     }
 
     #[test]
@@ -156,7 +206,11 @@ mod app_switch {
         playing_season_episode_at(&mut rig, "2", 30_000);
         let mut t = 100;
         rig.hold_answers();
-        perform_on_a_mounted_player(&mut rig.app, plx_appkit::player_hud::command::HudCommand::Next, t);
+        perform_on_a_mounted_player(
+            &mut rig.app,
+            plx_appkit::player_hud::command::HudCommand::Next,
+            t,
+        );
         assert!(route::play_pending());
         edge(&mut rig, t, 0x104);
         rig.answer_held();
@@ -165,7 +219,11 @@ mod app_switch {
         backgrounded_iteration(&mut rig.app, &mut t);
         foreground(&mut rig, t);
         started(&mut rig, &mut t);
-        assert_eq!(requests_matching(&rig, "POST /playQueues", split), 0, "Next created a new queue");
+        assert_eq!(
+            requests_matching(&rig, "POST /playQueues", split),
+            0,
+            "Next created a new queue"
+        );
         assert_eq!(requests_matching(&rig, "GET /playQueues/1", split), 1);
         assert_eq!(route::pq_item_id(&rig.app.player.session), "13");
     }
