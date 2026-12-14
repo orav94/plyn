@@ -413,9 +413,12 @@ new end-to-end service evidence, not time or reserve standing in for it. Until t
 distributions are confidence-separated, the certificate carries across segments as the
 piecewise-stationary fact it measured. A new playback/controller also discards the frontier.
 
-Recovery is separate from this quality search. If an upshift has just displaced a lower actuator,
-that actuator is direct rollback evidence and is tried first. Otherwise, once the active response
-cannot replay its observed chronology, the smallest feasible HLS response minimizes worst-case
+Recovery is separate from this quality search. While the observed chronology remains
+survivable, an unsustainable stretch proposes the highest modeled sustainable lower rung.
+A candidate-specific recovery failure excludes that rung from this search until a switch
+commits. The floor remains the terminal fallback. An abandoned first fetch after an upshift
+tries the displaced actuator first. If that rollback fails, subsequent abandoned fetches
+go to the floor. Once the active response cannot replay its observed chronology, the smallest feasible HLS response minimizes worst-case
 time-to-picture; walking down through adjacent quality rungs only multiplies transaction latency.
 After the floor produces media, the ordinary ordinal exploration above restores as much quality as
 the measured reserve can fund. If that recovery has held the native playback clock, its completed
