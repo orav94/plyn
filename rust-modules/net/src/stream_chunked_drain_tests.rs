@@ -504,3 +504,33 @@ fn a_read_after_the_drain_consumed_the_last_chunk_is_a_clean_end() {
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8\r\nABCDEFGH\r\n0\r\n\r\n",
     );
 }
+
+#[test]
+fn http_body_early_hints_are_followed_by_the_final_response() {
+    let (port, server) = one_shot_server(
+        b"HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec(),
+    );
+    let (mut hs, opened) = open_against(port);
+    let status = hs_status(&*hs);
+    let mut bytes = [0; 2];
+    let n = http_read(&mut *hs, bytes.as_mut_ptr(), 2);
+    http_close(&mut *hs);
+    server.join().unwrap();
+    assert_eq!((opened, status, n, bytes), (0, 200, 2, *b"ok"));
+}
+
+#[test]
+fn http_body_blocking_read_rejects_a_cut_at_a_chunk_boundary() {
+    let (port, server) = one_shot_server(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nABCD\r\n".to_vec(),
+    );
+    let (mut hs, opened) = open_against(port);
+    assert_eq!(opened, 0);
+    let mut bytes = [0; 4];
+    assert_eq!(http_read(&mut *hs, bytes.as_mut_ptr(), 4), 4);
+    assert_eq!(&bytes, b"ABCD");
+    let end = http_read(&mut *hs, bytes.as_mut_ptr(), 4);
+    http_close(&mut *hs);
+    server.join().unwrap();
+    assert!(end < 0, "missing final chunk returned {end}");
+}

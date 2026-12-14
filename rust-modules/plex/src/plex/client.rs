@@ -1224,6 +1224,22 @@ impl StreamUrl {
 mod tests {
     use super::*;
 
+    #[test]
+    fn http_body_short_sidecar_is_not_a_subtitle() {
+        use std::io::{Read, Write};
+        use plx_base::testnet::{serve_once, CLIENT_WAIT};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = serve_once(listener, CLIENT_WAIT, |mut socket| {
+            let _ = socket.read(&mut [0; 4096]).unwrap();
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabcd").unwrap();
+        });
+        let client = Client::new(ServerId::UNSET, "fixture", Origin::http("127.0.0.1", port.into()), "", "cid");
+        let result = client.get_sidecar_bytes("/subtitle.srt");
+        server.join().unwrap();
+        assert!(result.is_err(), "short subtitle: {result:?}");
+    }
+
     fn a_client(machine: &str, token: &str) -> Client {
         Client::new(
             ServerId::from_raw(3),

@@ -502,6 +502,24 @@ mod tests {
     }
 
     #[test]
+    fn http_body_unicode_query_before_token_survives_a_redirect() {
+        use super::super::test_support::one_shot_echo;
+        let (port, server) = one_shot_echo("127.0.0.1:0",
+            b"HTTP/1.1 302 Found\r\nLocation: https://example.org/video\r\nContent-Length: 0\r\n\r\n".to_vec()).unwrap();
+        let origin = Origin::http("127.0.0.1", port.into());
+        let mut hs = super::super::http_stream_boxed();
+        let req = Request {
+            origin: &origin, path: "/x?title=日本語のタイトル&X-Plex-Token=t", credentials: None,
+            range_from: None, deadline: None, same_origin_only: false, credential_gate: allow_all,
+        };
+        let outcome = open_following(&mut *hs, &req, &mut plx_base::checkpoint::NoCheckpoint);
+        super::super::http_close(&mut *hs);
+        server.join().unwrap();
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(token_pair(req.path), Some("X-Plex-Token=t"));
+    }
+
+    #[test]
     fn the_token_is_carried_only_as_a_query_pair_that_is_not_already_there() {
         assert_eq!(
             token_pair("/a?x=1&X-Plex-Token=tok"),

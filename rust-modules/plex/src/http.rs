@@ -1524,15 +1524,21 @@ mod tests {
         );
     }
 
-    /// A server that promises 10 bytes and closes after 4 still hands the caller those 4 bytes as
-    /// a response. Reporting the short body (`note_short_body`) is observability only; what the
-    /// data layer does with a truncated body is decided where it was.
+    /// The same cut must fail for ordinary calls, bulk downloads and bounded probes.
     #[test]
-    fn the_plaintext_arm_hands_back_a_truncated_body_as_a_response() {
-        let (port, h) = one_shot_server(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabcd");
-        let r = loopback(port).expect("a truncated body is still a body — this must not become None");
-        h.join().unwrap();
-        assert_eq!((r.status, r.body.as_slice()), (200, &b"abcd"[..]));
+    fn http_body_truncated_plaintext_is_a_transport_failure() {
+        let failed = [0, 1, 2].map(|policy| {
+            let (port, h) = one_shot_server(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabcd");
+            let origin = Origin::http("127.0.0.1", port.into());
+            let failed = match policy {
+                0 => loopback(port).is_none(),
+                1 => request_bulk(&origin, "/x", Method::Get, &[], None).is_none(),
+                _ => request_probe(&origin, "/x", Method::Get, &[], 1024, 5, None).is_err(),
+            };
+            h.join().unwrap();
+            failed
+        });
+        assert_eq!(failed, [true; 3], "Api, Bulk, Probe");
     }
 
     /// **A non-2xx is a RESPONSE.** `http_open` refuses a 401 through its return value and leaves
