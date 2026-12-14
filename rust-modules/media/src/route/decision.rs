@@ -13900,6 +13900,17 @@ pub fn pump_play(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata
     if !is_preview(ps) {
         ACTIVE_TRACE_GENERATION.store(trace_generation, Ordering::SeqCst);
     }
+    // A lost session can reopen the admitted relay recipe. If the relay declines
+    // the fresh open, the replacement recipe still needs its own admission.
+    let candidate_purpose = if candidate_purpose == CandidatePurpose::ReopenCurrent
+        && ps.admitted_feed_offer == Some(super::backend_policy::OfferId::FEED_RELAY)
+        && ps.recovery.as_ref().is_some_and(|recovery| recovery.reopening_relay())
+        && !plan.relay.as_ref().is_some_and(|outcome| outcome.relayed().is_some())
+    {
+        CandidatePurpose::NewCandidate
+    } else {
+        candidate_purpose
+    };
     let route_start = apply_plan(ps, meta, plan, &rk, candidate_purpose);
     let uri_offer = match (uri_known, uri_pms_known, uri_selection, uri_duration_ms, route_start) {
         (Some(known), _, Some(selection), Some(duration_ms), Some(ticket))
