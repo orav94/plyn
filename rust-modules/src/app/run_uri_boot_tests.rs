@@ -2233,6 +2233,30 @@ mod uri_boot_tests {
         plx_os::tv::plane::installed().reset_for_test();
     }
 
+    #[test]
+    fn expired_uri_park_reports_once_even_on_exit() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::serving(false).unwrap();
+        let bus = compose_self_certified(&mut rig);
+        rig.request_at(12_000_000_000);
+        launch_uri(&mut rig);
+        play_uri_to_twelve_seconds(&mut rig, bus);
+        let mut fr = Frame::begin(&rig.app.player.session, rig.app.runtime.metadata_view());
+        event(&mut rig.app, &mut fr, 0x104);
+        bus.0.lock().unwrap().1 = CloseStatus::Released;
+        fr.now = fr.now.wrapping_add(900_000);
+        unsafe { playback_tick(&mut rig.app, &mut fr); }
+        plx_media::route::drain_scrobble();
+        let stops = || rig.requests.lock().unwrap().iter()
+            .filter(|r| r.contains("state=stopped")).cloned().collect::<Vec<_>>();
+        assert_eq!(stops().len(), 1);
+        assert!(stops()[0].contains("time=12000&"));
+        super::end_playback_for_exit(&mut rig.app.player.session, &mut rig.app.adapters.player);
+        plx_media::route::drain_scrobble();
+        assert_eq!(stops().len(), 1);
+        plx_os::tv::plane::installed().reset_for_test();
+    }
+
     /// **A host terminate while a URI attempt is parked still reports it stopped, at its own position.** The host's terminate reaches
     /// the library as a Suspend (the emulator's log: `stop requested (Suspend)`, then `the library is stopping, so the close
     /// cannot be asked`), which parks the attempt: its native session is closed, no route attempt is bound, and the exit's
