@@ -1726,6 +1726,9 @@ pub struct Plan {
     /// why, a relayed play, or the refusal of an open that was sent (whose reason says whether the
     /// viewer is owed a notice). `None` when the relay is off.
     pub relay: Option<super::RelayOutcome>,
+    /// Every acceptance from this resolve, including a stream discarded for audio.
+    /// The landing transfers the selected one and retires the rest off the frame.
+    pub(super) relay_closes: Vec<super::relay_open::RelayClose>,
     /// **The player menu's Relay row for this title** ([`super::RelayToggle`]): `Some` when the
     /// relay is on and the title is one it could play (`plan_relay::relay_toggle_offer`), `None`
     /// otherwise, the relay off included.
@@ -2647,7 +2650,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // direct play's picks, because the relayed file keeps every track in the source's order;
             // the video is the relay's HEVC, with the source's frame rate and no Dolby Vision. A track
             // list with no direct-play pick cannot be relayed after all: the resolve goes on as today
-            // (the relay's session is replaced by the next open or ends on its own).
+            // (the resolve worker carries the discarded acceptance to retirement on the plan).
             if let Some(accepted) = relay.accepted.as_ref().filter(|_| audio_sel.is_some() || tracks.is_empty()) {
                 log_memory(false);
                 let none = plx_data::metadata::Dovi::NONE;

@@ -27,7 +27,19 @@ mod relay_rig {
         Offline(mpsc::Sender<()>),
     }
 
+    #[derive(Clone, Debug)]
+    pub(super) struct Close {
+        pub base_url: String,
+        pub session: String,
+        pub stops: usize,
+        pub opens: usize,
+    }
+
     struct Server {
+        pms: Arc<Mutex<Vec<String>>>,
+        closes: Mutex<Vec<Close>>,
+        closing: AtomicBool,
+        hold_close: AtomicBool,
         port: u16,
         script: Mutex<RelayScript>,
         opens: Mutex<Vec<RelayOpenRequest>>,
@@ -40,6 +52,20 @@ mod relay_rig {
     const SIZE: usize = 1 << 20;
 
     impl RelayOpener for Server {
+        fn close(&self, base_url: &str, session: &str) {
+            let stops = self.pms.lock().unwrap().iter().filter(|r| r.contains("state=stopped")).count();
+            self.closing.store(true, Ordering::Release);
+            let since = Instant::now();
+            while self.hold_close.load(Ordering::Acquire) && since.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let opens = self.opens.lock().unwrap().len();
+            self.closes.lock().unwrap().push(Close {
+                base_url: base_url.into(), session: session.into(), stops, opens,
+            });
+            self.closing.store(false, Ordering::Release);
+        }
+
         fn open(&self, request: &RelayOpenRequest) -> RelayAnswer {
             self.opens.lock().unwrap().push(request.clone());
             if let RelayScript::Declining(reason) = &*self.script.lock().unwrap() {
@@ -150,6 +176,10 @@ mod relay_rig {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             listener.set_nonblocking(true).unwrap();
             let server = Arc::new(Server {
+                pms: rig.requests.clone(),
+                closes: Mutex::new(Vec::new()),
+                closing: AtomicBool::new(false),
+                hold_close: AtomicBool::new(false),
                 port: listener.local_addr().unwrap().port(),
                 script: Mutex::new(script),
                 opens: Mutex::new(Vec::new()),
@@ -224,6 +254,18 @@ mod relay_rig {
             let err = std::net::TcpStream::connect(("127.0.0.1", self.server.port)).unwrap_err();
             assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused);
             FEED_SHARED.demux_io_failed.store(true, Ordering::Release);
+        }
+
+        pub(super) fn closes(&self) -> Vec<Close> {
+            self.server.closes.lock().unwrap().clone()
+        }
+
+        pub(super) fn hold_close(&self, hold: bool) {
+            self.server.hold_close.store(hold, Ordering::Release);
+        }
+
+        pub(super) fn closing(&self) -> bool {
+            self.server.closing.load(Ordering::Acquire)
         }
 
         pub(super) fn opens(&self) -> Vec<RelayOpenRequest> {

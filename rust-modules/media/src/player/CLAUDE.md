@@ -101,6 +101,12 @@ file that clears these checks but that the server would still convert is offered
 plan asks for `TrackChoice::Off`, which the opt-in does not certify), stay unqualified too, so those play on
 Feed; a URI failure keeps the one handoff to Feed.
 
+An accepted relay open stays with its plan and then the playback it serves. The stop worker
+pauses the relay after the play's Plex work, and the abandonment worker handles discarded opens.
+A park keeps the session. A lost-session reopen keeps its old reference until the new plan lands
+or the visit ends. Only the last reference to an origin and session id sends a close, and a new
+open waits on its resolve worker for any close already on the wire.
+
 The sequence's last step (`Op::Display`, the full-screen `setDisplayWindow` and `setState(PLAYING)`)
 goes through `PlaneOwner::show`, not straight to the sink: the C seam (`acb_finish`) returns the task id
 of each call and the owner's `Plane` keeps a `Shown` state, `Done` only when BOTH tasks have completed

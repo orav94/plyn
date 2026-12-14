@@ -178,7 +178,7 @@ The answer is one of:
   direct play. The plan and the session carry the fact (`RelayOutcome::Relayed`,
   `route::is_relayed`, `route::relayed_play`). If no audio track plays directly after all, the
   outcome reads `not offered (audio)` and the resolve goes on to Standard; the Experimental offer,
-  already passed by then, is not made, and the relay's session ends on its own.
+  already passed by then, is not made. The plan carries the unused open to the abandonment worker.
 - **Declined by design** (`hdr`, `too_large`, `unsupported`, `unknown_server`, `bad_request`, or a
   reason the app does not know). The relay was never going to play this title: the resolve goes on
   exactly as today, the Experimental offer included. The fallback setting does not apply.
@@ -191,6 +191,13 @@ The outcome is recorded on the plan (`Plan::relay`), with whether the contract s
 
 ### A relayed play
 
+- **When a play ends or is replaced**, the ordered stop worker sends
+  `GET /v1/close?session=<id>` to the relay that accepted the open after the play's Plex
+  reports and resource cleanup. The abandonment worker retires unused opens. The close
+  pauses encoding and preserves the cache. It has 700 ms to connect and 1000 ms in all.
+  A park keeps the session. An open on the same port waits for an in-flight close to
+  return. A queued retirement skips the close while another open owns the same session,
+  including a replay or a successful lost-session reopen.
 - **When the television stops reading**, the relay keeps the session. A paused player keeps its
   stream open and the session with it. Once no stream has been open for a minute, the relay
   pauses the session's encoding and keeps its cache; the next request resumes it. A reader that

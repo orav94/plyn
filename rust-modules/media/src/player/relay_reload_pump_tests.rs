@@ -749,7 +749,7 @@ fn a_second_flip_over_an_unstarted_landing_closes_that_landing() {
 /// **The second flip's start never waits for the unstarted landing's closes** (review r8c, finding
 /// 2). Closing the landing that never started is two server round trips (its encoder's stop and its
 /// resource's close) that post no timeline, so nothing has to order them behind the stop worker,
-/// and the replacement start that follows in the same frame drains that worker. With a server that
+/// and the replacement start can enqueue its own retirement independently. With a server that
 /// takes its time over a stop, the start still returns at once: the closes ran off the frame, on
 /// the abandoned-plan worker.
 #[test]
@@ -856,4 +856,38 @@ fn reload_door_quality_change_before_landing_still_defers_the_replacement() {
     route::restore_quality(before);
     assert_eq!(landing.outcome, BufferfeedStartOutcome::Deferred);
     app_frames_until(&mut rig, "the replacement", |rig| !rig.pa.release_busy());
+}
+
+/// Unlike an unstarted landing, the first replacement here really played. Its
+/// predecessor is still closing the old resource when the next start arrives.
+#[test]
+fn stop_chain_second_flip_starts_while_the_first_retirement_is_closing() {
+    use crate::route::{self, ViewerReconfigure};
+    const SLOW_STOP: std::time::Duration = std::time::Duration::from_secs(3);
+    let (mut rig, _relay) = pictured(true, false, false);
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    let old = rig.pa.active_feed_attempt().unwrap();
+    rig.flight.serve_during_slow_stops();
+    rig.flight.slow_stops(SLOW_STOP);
+    assert!(route::request_viewer_reconfigure(&mut rig.ps, &mut meta,
+        ViewerReconfigure::Relay(false), Some(PLAYHEAD_NS), Some(false)));
+    let off = land(&mut rig);
+    assert_eq!(off.outcome, BufferfeedStartOutcome::Deferred);
+    app_frames_until(&mut rig, "the Off start", |rig| {
+        rig.pa.active_feed_attempt().is_some_and(|a| a != old)
+    });
+    let second = rig.pa.active_feed_attempt().unwrap();
+    let outgoing = route::sess(&rig.ps);
+    let at = PLAYHEAD_NS + 61_000_000_000;
+    show_a_picture_at(&mut rig, at);
+    rig.flight.wait_for("the old resource close", |f| f.stopped().iter().any(|s| s == OUTGOING_SESSION));
+    assert!(!route::scrobble_settled());
+    assert!(route::request_viewer_reconfigure(&mut rig.ps, &mut meta,
+        ViewerReconfigure::Relay(true), Some(at), Some(false)));
+    let on = land(&mut rig);
+    rig.flight.slow_stops(std::time::Duration::ZERO);
+    assert!(on.start_took < SLOW_STOP / 2,
+        "the second start waited for the previous stop: {:?} against {SLOW_STOP:?}", on.start_took);
+    one_reload_replaced(&mut rig, &on, second, &outgoing, at, false, "On");
+    assert_eq!(stopped_under(&rig, OUTGOING_SESSION).len(), 1);
 }

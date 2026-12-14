@@ -9233,6 +9233,11 @@ pub(in crate::app) mod lifecycle_regression_tests {
         /// The fixture server, registered under `machine_id` (the registry's id for the client).
         fn serving_registered_as(machine_id: &str, respond: impl Fn(&str) -> String + Send + 'static)
             -> Option<Rig> {
+            Self::serving_with_stop_gate(machine_id, respond, None)
+        }
+
+        fn serving_with_stop_gate(machine_id: &str, respond: impl Fn(&str) -> String + Send + 'static,
+            mut stops: Option<stop_chain::StopGate>) -> Option<Rig> {
             plx_plex::plex::reset_servers_for_test();
             plx_media::route::retire_pending_stops(); // the stop mailbox is process-global
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -9249,6 +9254,9 @@ pub(in crate::app) mod lifecycle_regression_tests {
             let worker = match plx_base::task::spawn_small_keeping("lifecycle-fixture", move || {
                 let mut first = true;
                 while !stopping.load(Ordering::Acquire) {
+                    if let Some(gate) = &mut stops {
+                        gate.poll();
+                    }
                     let (mut socket, _) = match plx_base::testnet::accept(&listener) {
                         Ok(v) => v,
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -9289,6 +9297,12 @@ pub(in crate::app) mod lifecycle_regression_tests {
                         let mut held = closed.lock().unwrap();
                         while *held && !stopping.load(Ordering::Acquire) {
                             held = opened.wait_timeout(held, Duration::from_millis(50)).unwrap().0;
+                        }
+                    }
+                    if let Some(gate) = &mut stops {
+                        if request.contains("/:/timeline") && request.contains("state=stopped") {
+                            gate.hold(socket);
+                            continue;
                         }
                     }
                     let body = respond(&request);
@@ -9474,6 +9488,8 @@ pub(in crate::app) mod lifecycle_regression_tests {
     include!("run_uri_boot_tests.rs");
     include!("run_livetv_tests.rs");
     include!("run_relay_rig.rs");
+    include!("run_stop_chain_tests.rs");
+    include!("run_relay_close_tests.rs");
     include!("run_outage_tests.rs");
     include!("run_seek_door_tests.rs");
     include!("run_relay_bounded_tests.rs");
@@ -13282,9 +13298,8 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert_eq!(requests_matching(&rig, "GET /library/metadata/", reads_from), 1, "one batch, at the exit");
     }
 
-    /// An Up Next chain stops one episode after another with no frame between them (the previous
-    /// worker may be stalled, and the main thread joins it before the next stop): every episode
-    /// still gets its own patch.
+    /// After a stalled server recovers, several queued Up Next stops can land
+    /// between two frames. Every episode still gets its own patch.
     #[test]
     fn two_stops_with_no_frame_between_them_each_patch_their_own_tile() {
         let _serial = plx_base::testlock::serial();
