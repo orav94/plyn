@@ -4813,7 +4813,11 @@ pub unsafe fn hls_demux_segment(
             first_au_at.get_or_insert_with(std::time::Instant::now);
             av_packet_unref(input.pkt);
         } else if si == ai && FEED_AUDIO.load(Ordering::Relaxed) {
-            let ast = *streams.add(ai as usize);
+            // Reading a new TS program can reallocate the stream array.
+            let Some(ast) = subs::live_stream(input.fmt, ai) else {
+                av_packet_unref(input.pkt);
+                continue;
+            };
             let raw_pts = pts_ns_opt(input.pkt, ast);
             let packet_duration = ((*input.pkt).duration > 0)
                 .then(|| av_rescale_q((*input.pkt).duration, stream_time_base(ast), NS_TB))
@@ -8203,7 +8207,11 @@ pub fn demux(
                         state.heal.video_queued(pts);
                         headroom.video_pushed(pts);
                     } else if si == ai && FEED_AUDIO.load(Ordering::Relaxed) {
-                        let ast = *streams.add(ai as usize);
+                        // Reading a new TS program can reallocate the stream array.
+                        let Some(ast) = subs::live_stream(fmt, ai) else {
+                            av_packet_unref(pkt);
+                            continue;
+                        };
                         let pts = pts_ns(pkt, ast);
                         if headroom.first_audio_ns.is_none() {
                             // Before the push, so the feed thread that pops this AU sees it: the
