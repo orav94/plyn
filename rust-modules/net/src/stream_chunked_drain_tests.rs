@@ -566,3 +566,48 @@ fn http_body_chunk_size_requires_a_complete_bounded_line() {
     });
     assert_eq!(rejected, [true; 4], "17 digits, overflow, cut zero, cut extension");
 }
+
+#[test]
+fn a_chunked_trailer_wait_survives_a_deadline_or_checkpoint_stop() {
+    use plx_base::checkpoint::TestCheckpoint;
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    for stop in [false, true] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (resume, wait) = std::sync::mpsc::channel();
+        let server = plx_base::testnet::serve_once(listener, CLIENT_WAIT, move |mut socket| {
+            socket.set_read_timeout(Some(CLIENT_WAIT)).unwrap();
+            let _ = socket.read(&mut [0; 2048]).unwrap();
+            socket.write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nABCD\r\n0\r\n",
+            ).unwrap();
+            // Hold the terminator until the client has actually interrupted its wait.
+            wait.recv_timeout(CLIENT_WAIT).unwrap();
+            socket.write_all(b"\r\n").unwrap();
+        });
+        let (mut hs, opened) = open_against(port);
+        assert_eq!(opened, 0);
+        let mut buf = [0; 4];
+        assert_eq!(http_read(&mut *hs, buf.as_mut_ptr(), 4), 4);
+        assert_eq!(&buf, b"ABCD");
+        let slice = Duration::from_millis(50);
+        if stop {
+            let mut checkpoint = TestCheckpoint::stopping_after(0, slice);
+            assert_eq!(http_read_until(&mut *hs, buf.as_mut_ptr(), 4, None, &mut checkpoint), HTTP_READ_STOPPED);
+        } else {
+            assert_eq!(
+                http_read_until(&mut *hs, buf.as_mut_ptr(), 4, Some(Instant::now() + slice), &mut NoCheckpoint),
+                HTTP_READ_DEADLINE,
+            );
+        }
+        assert!(!http_body_done(&*hs));
+        resume.send(()).unwrap();
+        let end = http_read(&mut *hs, buf.as_mut_ptr(), 4);
+        let done = http_body_done(&*hs);
+        http_close(&mut *hs);
+        server.join().unwrap();
+        assert_eq!((end, done), (0, true), "stop={stop}");
+    }
+}
