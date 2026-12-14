@@ -524,7 +524,7 @@ fn finish_open_recovery(ps: &mut crate::route::PlaybackSession, pa: &mut super::
     run: OpenRecoveryRun) {
     match run {
         OpenRecoveryRun::DecodeInApp { offset_ns } => decode_in_app(ps, pa, offset_ns),
-        OpenRecoveryRun::ReleaseRelay { played, .. } => release_failed_relay(ps, pa, played),
+        OpenRecoveryRun::ReleaseRelay { played } => release_failed_relay(ps, pa, played),
         OpenRecoveryRun::Flying | OpenRecoveryRun::Failed | OpenRecoveryRun::Quiet => {}
     }
 }
@@ -534,8 +534,8 @@ fn finish_open_recovery(ps: &mut crate::route::PlaybackSession, pa: &mut super::
 /// adapter's released-attempt slot, the one a failed Experimental play uses, so the app's drain
 /// re-resolves the same request (`route::retry_failed_uri_after_release`): at
 /// the playhead when this Engine had shown a picture (`played`), else at the request's own resume,
-/// with the viewer's pause, track picks and speed. When the request has no player left, or the
-/// position is unknown, the Engine fails as any other does.
+/// with the viewer's pause, track picks and speed. Both paths require a remaining fallback
+/// player and a known resume position before releasing the Engine.
 fn release_failed_relay(ps: &mut crate::route::PlaybackSession,
     pa: &mut super::adapter::PlayerAdapter, played: bool) {
     let Some(attempt) = pa.active_feed_attempt() else {

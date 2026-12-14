@@ -891,7 +891,7 @@ impl OpenRecovery {
     /// | `Proving`, after its reload | `LoadStarted` | none; `Opening` (a foreign Load: the proof is dropped) |
     /// | `Flight`, `Failed` | `LoadStarted` | none; `Opening`, `flights` and the excluded facets kept, the rung forgotten |
     ///
-    /// The ladder: `relayed` -> `ReopenRelay` once for a lost session, otherwise `NextPlayer` (both use the request’s picture history); else `pending_original` -> `Rollback`; else `forced` -> `DecodeInApp` (at most two channels) or `ShowError`; else a pipeline
+    /// The ladder: `relayed` -> `ReopenRelay` once for a lost session, otherwise `NextPlayer` (both use the request's picture history); else `pending_original` -> `Rollback`; else `forced` -> `DecodeInApp` (at most two channels) or `ShowError`; else a pipeline
     /// refusal, of an Engine with no picture (`no_frames`), of a [`suspect`] stream which narrows the
     /// attempt (the audio outside `aac`/`ac3`/`eac3`; else, for a numbered refusal of a play that is
     /// not a cold Auto Original, the source's video), with no flight spent -> `ConvertFacet`; else

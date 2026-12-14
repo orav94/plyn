@@ -84,6 +84,9 @@ mod relay_gone {
             });
             replacement(&mut rig, &mut t);
             if case == Case::Busy {
+                let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+                assert_eq!(log.matches("relay notice: player.relay.busy").count(), 1);
+                assert!(!log.contains("relay notice: player.relay.failed"));
                 assert_eq!(relay.opens().len(), 2);
                 assert!(!route::is_relayed(&rig.app.player.session));
                 assert_eq!(route::unpresented_resume_ns(&rig.app.player.session), AT);

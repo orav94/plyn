@@ -1931,7 +1931,10 @@ pub extern "C" fn seek_cb(op: *mut c_void, offset: i64, whence: c_int) -> i64 {
                         let status = plx_net::stream::hs_status(*hs);
                         let crossed = (status == 206 && start == target)
                             || (status == 200 && target == 0);
-                        if !crossed {
+                        if crossed {
+                            // A successful heal supersedes an earlier HTTP refusal.
+                            s.observer.publish(DemuxCallbackEffect::HttpStatus(status));
+                        } else {
                             plx_base::eventlog::log(&format!(
                                 "ff: seek_cb reopen refused: status={status} range_start={start} wanted={target}"
                             ));

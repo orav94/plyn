@@ -1,7 +1,8 @@
 //! **When a relayed play fails** (`docs/pc-shader-relay.md`): the play request's memory of the PC
-//! shader relay between its attempts. A relayed play that fails goes to the next player through the
-//! same released-attempt retry an Experimental (URI) failure takes ([`super::retry_failed_relay_after_release`]);
-//! what that retry needs and what the viewer is told is held here, on the session, per play request.
+//! shader relay between its attempts. A lost session (HTTP 410) gets one silent reopen per
+//! request. A second 410 or any other stream failure goes to the next player. Both use the
+//! same released-attempt retry as an Experimental (URI) failure ([`super::retry_failed_relay_after_release`]).
+//! This module holds the fallback policy and viewer notice for that request.
 //!
 //! Pure data and pure rules: nothing here reads a clock, a cell or a worker. The fallback setting is
 //! the one the request's own resolve captured at the press ([`super::RelayOn::fallback`]); the notice
