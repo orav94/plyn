@@ -1500,7 +1500,7 @@ pub(crate) fn hold_return_to_home(
 }
 
 /// What the loop remembers about the return hold: the fence count the last refetch was issued
-/// against (an exit that announced no stop is not held for), the source of the item that was
+/// against (a park pause as well as a stop advances it), the source of the item that was
 /// played (the one read waited for), when the hold was armed (for the log line), and the input a
 /// key press that ended the hold kept out of the frame that released the dip.
 pub(crate) struct ReturnHold {
@@ -1522,7 +1522,7 @@ impl Default for ReturnHold {
 }
 
 impl ReturnHold {
-    /// The refetch the hold waits for has been issued: stops announced so far are accounted for.
+    /// The refetch the hold waits for has been issued: stops and park pauses so far are accounted for.
     pub(crate) fn refetch_issued(&mut self) {
         self.stops_seen = plx_media::route::timeline_stops_announced();
     }
@@ -1544,7 +1544,7 @@ fn acts_on_the_new_screen(event: &plx_machine::machine::InputEvent<u32>) -> bool
 }
 
 /// The input half of the return hold, once a frame before the container's frame: hand back the
-/// input a releasing press kept out, arm the hold for an exit that reported a stop, and release it
+/// input a releasing press kept out, arm the hold if a stop or park pause was announced, and release it
 /// on a fresh press. The press that releases it is held out of THIS frame whole: the dip crosses
 /// its floor in this frame's tick, after input was delivered, so the page that would take the batch
 /// is still the player. It is delivered on the next frame, when Home owns input.

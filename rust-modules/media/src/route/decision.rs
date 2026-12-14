@@ -2283,9 +2283,8 @@ impl PlaybackSession {
     /// from inside a draw), the loop publishes this copy into the rig once per frame, exactly as
     /// `capture_views` publishes every store's snapshot beside it.
     ///
-    /// **Everything except [`queue`](Self::queue).** The PlayQueue rows are the only unbounded
-    /// field and nothing outside this module reads them ([`with_queue`] has no caller in `ui/`,
-    /// `screens/` or `app/`), so they are the one thing a per-frame copy must not carry. The
+    /// PlayQueue rows stay with the owner, both in [`queue`](Self::queue) and in
+    /// the pending resolve's continuation. Neither belongs in the per-frame copy. The
     /// destructuring is deliberate and load-bearing: adding a field to [`PlaybackSession`] without
     /// deciding whether a screen may see it FAILS THE BUILD here rather than silently publishing
     /// it or silently dropping it.
@@ -3080,8 +3079,8 @@ struct ReportedTimeline {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimelineLease {
     engine_epoch: u64,
-    /// Every stop announced before this Engine was published must finish its final old-playback
-    /// timeline effect before this reporter may send the replacement playback's first update.
+    /// Stops and park pauses announced before this Engine was published
+    /// must finish before its reporter sends the first update.
     required_stop: u64,
 }
 
@@ -10513,7 +10512,7 @@ impl TimelineStopFence {
             .announced
     }
 
-    /// Every announced stop has completed. Vacuously true before the first announce.
+    /// All announced stops and park pauses have completed. Vacuously true before the first announce.
     fn landed(&self) -> bool {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.completed >= state.announced
@@ -10526,7 +10525,7 @@ impl TimelineStopFence {
         }
     }
 
-    /// [`Self::wait`] for at most `bound`; whether every stop up to `required` had completed by then.
+    /// [`Self::wait`] for at most `bound`; whether all reports through `required` completed.
     fn wait_for(&self, required: u64, bound: std::time::Duration) -> bool {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let (state, _) = self
@@ -10585,23 +10584,18 @@ pub fn scrobble_settled() -> bool {
     SCROBBLE_JOIN.settled()
 }
 
-/// Whether the last announced `state=stopped` timeline report has been *attempted or abandoned*:
-/// the worker has finished its POST (answered, failed or timed out), or the work was dropped
-/// (panic, thread refusal). It does NOT mean the server accepted it.
+/// Whether every announced stop and park pause has been attempted or
+/// abandoned. A failed POST or dropped job also completes the fence. With no
+/// announcements it is already complete.
 ///
-/// Earlier than [`scrobble_settled`], which also waits for the server-side `transcode_stop` round
-/// trip that follows the POST (up to a full PMS timeout, ~17 s, on a slow server). A re-read of
-/// the item only needs the resume point, so the post-playback refreshes gate on this one.
-///
-/// **It reads true when no stop was announced at all** (nothing playing, a reporter-less preview,
-/// or a stop with nothing to post), so it is only meaningful behind an owed flag that
-/// `exit_player` sets *after* [`scrobble_stop`] announced the fence on the same (main) thread
-/// (`App::refresh_hubs`). Non-blocking.
+/// A refresh only needs the resume point. Unlike [`scrobble_settled`] this
+/// check does not wait for a later transcode stop round trip. The frame loop
+/// checks it when [`scrobble_stop`] or a prior park may have queued work.
 pub fn timeline_stop_landed() -> bool {
     TIMELINE_STOP_FENCE.landed()
 }
 
-/// Wait, for at most `bound`, until every `state=stopped` report announced up to generation
+/// Wait, for at most `bound`, until every stop or park pause announced up to generation
 /// `required` (a value of [`timeline_stops_announced`]) has been attempted or abandoned, and say
 /// whether it had. For a read that must see what that stop reported (the queue window's per-episode
 /// resume points, [`queue_navigation::QueueContinuation::refreshed`]); a bound, because it runs on
@@ -10610,9 +10604,9 @@ pub(super) fn wait_for_timeline_stop(required: u64, bound: std::time::Duration) 
     TIMELINE_STOP_FENCE.wait_for(required, bound)
 }
 
-/// How many `state=stopped` reports have ever been announced. A caller that remembers the value it
-/// last saw can tell whether an exit announced one of its own (the count moved) or ended a play
-/// that never started and reported nothing.
+/// Number of stops and park pauses announced to the timeline fence. A change
+/// since the last refetch can include an earlier park even when the exit
+/// itself had nothing to report.
 pub fn timeline_stops_announced() -> u64 {
     TIMELINE_STOP_FENCE.announced()
 }
@@ -12884,7 +12878,7 @@ fn leave_a_cached_default_the_set_cannot_decode(
 
 /// Common async request transaction. A retry waits for the real stop's PMS work on THIS worker
 /// before asking the server to start another encoder. Ordinary requests do not synchronously drain;
-/// a replacement timeline lease still waits for any stop announced before its publication.
+/// a replacement timeline lease still waits for earlier stops and park pauses.
 fn request_play_inner(
     ps: &mut PlaybackSession,
     meta: &mut plx_data::stores::metadata::MetadataStore,
@@ -17303,9 +17297,8 @@ pub(crate) fn report_timeline_detailed(
     t_ms: i64,
     d_ms: i64,
 ) -> TimelineReportOutcome {
-    // This lease belongs to a replacement Engine only after every stop synchronously announced
-    // before its publication has joined the old reporter and attempted old `stopped`. Old leases
-    // captured an earlier generation and never wait on the stop worker which is joining them.
+    // A new Engine waits for stops and park pauses announced before this
+    // lease was published. Older leases never wait on the worker joining them.
     TIMELINE_STOP_FENCE.wait(lease.required_stop);
     let _effect = TIMELINE_EFFECT.lock().unwrap_or_else(|e| e.into_inner());
     let report = match timeline_snapshot(lease, state, t_ms, d_ms) {

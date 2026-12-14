@@ -27,7 +27,7 @@ pub struct QueueContinuation {
     version: i64,
     rows: Arc<Vec<QueueRow>>,
     selected: usize,
-    /// How many `state=stopped` reports had been announced when the continuation was captured,
+    /// How many stops and park pauses had been announced when the continuation was captured,
     /// which is after the outgoing episode's own (the handoff stops it before it requests the
     /// next): the window re-read waits for these to land, so the rows it reads carry the position
     /// that stop reported. `0` for a continuation built from rows alone.
@@ -64,13 +64,13 @@ impl QueueContinuation {
         &self.id
     }
 
-    /// This continuation, its window re-read set to wait for the stops announced up to `stop`.
+    /// This continuation, its window re-read set to wait for the reports announced up to `stop`.
     #[cfg(test)]
     pub(super) fn awaiting(self, stop: u64) -> Self {
         Self { stop, ..self }
     }
 
-    /// The stop count the window re-read waits for.
+    /// The timeline fence generation the window re-read waits for.
     #[cfg(test)]
     pub(super) fn stop(&self) -> u64 {
         self.stop
