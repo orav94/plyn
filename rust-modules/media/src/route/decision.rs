@@ -14217,6 +14217,8 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             url: plan.url,
             tsession: plan.tsession,
             cur_live: plan.live,
+            // The channel guide follows the tune. Live TV has no resume
+            // flight that could return it to the held session.
             live_info: s.live_info.take(),
             // Installed on EVERY landing, not only a refusing one: a plan that resolved is itself
             // the statement that the last refusal is over, and assigning unconditionally is what
