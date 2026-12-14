@@ -208,6 +208,8 @@ mod relay_rig {
         }
 
         /// Drop the held response and refuse connects until the script changes.
+        /// Server-session tests also return an empty PMS /decision. That is
+        /// the failure seen by the app while the origin refuses connections.
         pub(super) fn disconnect(&self) -> mpsc::Receiver<()> {
             self.set_script(RelayScript::HeaderThenNothing);
             assert_eq!(self.read_stream(None, HEADER.len()), HEADER);

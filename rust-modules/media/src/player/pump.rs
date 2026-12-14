@@ -246,6 +246,7 @@ fn finish_preview_open_failure(
 /// What the pump's failure branches got from [`recover_failed_open`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OpenRecoveryRun {
+    /// Reload the same direct source at the intended playhead using the adapter.
     ReloadSource { offset_ns: i64 },
     /// Between source tries or while a flight owns the replacement route, keep connecting.
     /// [`land_recovery_flight`] handles a replacement or feeds its refusal back to the ladder.
@@ -539,9 +540,9 @@ fn recover_failed_open(
     run
 }
 
-/// What a failure branch does with the ladder's answer once it holds the adapter again: the
-/// app-decode reload, or a failed relayed play's handoff. The other answers
-/// were settled by [`recover_failed_open`].
+/// Run the answers that need the adapter. A direct source reloads on its
+/// existing route or with app decode, and a failed relay hands off the play.
+/// [`recover_failed_open`] has already settled the other answers.
 fn finish_open_recovery(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::PlayerAdapter,
     run: OpenRecoveryRun) {
     match run {

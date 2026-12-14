@@ -433,7 +433,7 @@ something.
     is claimed after the landing.
   - **FAILURE-path recoveries are `FlightOwner::Recovery` flights** owned by the failed start
     (`Preparing(serial)`): the rollback's rebase after a failed Original trial
-    (`route::dispatch_rollback_rebase`), a pictured transcode’s same-route rebuild
+    (`route::dispatch_rollback_rebase`), a pictured transcode's same-route rebuild
     (`route::dispatch_source_rebase`), the HLS fallback of an Auto Original that never opened
     (`route::dispatch_unopened_auto_hls`) and the facet conversion: the rebuild that has the server
     convert the facet of a pipeline refusal: the audio outside `aac`/`ac3`/`eac3` (not only native
@@ -725,7 +725,9 @@ something.
   picture on a library play (including Forced Direct Play) retries the same route at the intended
   playhead at 0, 2, 5, 10 and 20 seconds. Direct plays reload locally. Progressive and HLS server
   sessions use the recovery flight to rebuild the same contract. The replacement's first picture
-  clears the budget. At 30 seconds the read-out wins even over an outstanding flight. The
+  stops the timer. A repeat failure before the playhead advances more than one second past the
+  original failure keeps the original deadline and spent tries. A later failure gets a fresh budget.
+  At 30 seconds the read-out wins even over an outstanding flight. The
   relay, live channels and previews retain their own rules. Otherwise (2) under Forced Direct Play, the
   app-decode rung (6) for a track of at most two channels, else the read-out (a forced play is never converted, and the app never
   mixes a surround source down for it); (3) the **facet rung**, for a refusal that names the
