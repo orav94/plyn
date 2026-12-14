@@ -603,6 +603,34 @@ mod tests {
     }
 
     #[test]
+    fn seek_failed_routes_only_the_current_reopen_to_the_matching_recovery() {
+        let _serial = plx_base::testlock::serial();
+        let _reset = ResetSession;
+        for status in [410, 206] {
+            FEED_SHARED.reset_session();
+            let native = FEED_SHARED.begin_native_session().expect("native epoch");
+            let mut session = capture(AttemptId::new(4, 7), native);
+            FEED_SHARED.arm_demux_seek(native, 8_000_000_000);
+            let previous = FEED_SHARED.demux_seek_epoch.load(Ordering::Relaxed);
+            FEED_SHARED.arm_demux_seek(native, 8_000_000_000);
+            let current = FEED_SHARED.demux_seek_epoch.load(Ordering::Relaxed);
+            assert_ne!(previous, current);
+
+            let failures = || (
+                FEED_SHARED.demux_io_failed.load(Ordering::Acquire),
+                FEED_SHARED.failed_seek_epoch.load(Ordering::Acquire),
+            );
+            session.media().publish(DemuxEffect::HttpStatus(status));
+            session.media().publish(DemuxEffect::SeekFailed { epoch: previous });
+            assert_eq!(failures(), (false, 0), "stale reopen with HTTP {status}");
+
+            session.media().publish(DemuxEffect::SeekFailed { epoch: current });
+            let expected = if status == 410 { (true, 0) } else { (false, current) };
+            assert_eq!(failures(), expected, "current reopen with HTTP {status}");
+        }
+    }
+
+    #[test]
     fn retired_open_cannot_publish_into_next_sessions_diagnostics() {
         let _serial = plx_base::testlock::serial();
         let previous = FEED_SHARED.dg_http_status.load(Ordering::Relaxed);
