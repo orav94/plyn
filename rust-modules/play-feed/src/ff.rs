@@ -2297,6 +2297,8 @@ impl NalInput {
 /// Preserve small encoder delays and reorder offsets in configured streams.
 /// Start-code captures retain their existing rule of removing any positive
 /// origin. Unknown or negative start times never move a stream forward.
+/// The demuxer bypasses this rule for relayed sources so group timestamps,
+/// start_ms and seek targets stay on the same source clock.
 pub fn stream_origin_ns(start_time_us: i64, input: NalInput) -> i64 {
     if start_time_us >= 1_000_000 || (input == NalInput::StartCodes && start_time_us > 0) {
         start_time_us.saturating_mul(1_000)
