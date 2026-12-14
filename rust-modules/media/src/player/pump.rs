@@ -1837,8 +1837,8 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // the pending target stays exactly where it is and the retranscode/native-audio tail re-checks it
     // once the claim lands (`commit_or_carry_seek`).
     // Route owns the pending target and commits it before the native demux can read a retry.
-    if pa.stuck_seek_due(now, ps.readout().feed_allowed(), crate::route::flight_outstanding(),
-        seek_stuck_budget_ms(crate::route::is_relayed(ps))) {
+    let seek_budget = seek_stuck_budget_ms(crate::route::is_relayed(ps));
+    if pa.stuck_seek_due(now, ps.readout().feed_allowed(), crate::route::flight_outstanding(), seek_budget) {
         let taken = super::take_pending_seek(ps, pa);
         let pending = taken.map_or(-1, |t| t.target_ns);
         // The feed's own in-place target rides the sample (`FeedRaw::seek_target_ns`): the seek it
@@ -1875,7 +1875,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     let waiting = ps.attempt_view().attempt()
         .filter(|_| blocked && super::is_started(ps) == Some(true))
         .map(|attempt| (attempt.contract_id(), ps.readout().seek_epoch()));
-    if pa.blocked_seek_due(waiting, now, seek_stuck_budget_ms(crate::route::is_relayed(ps))) {
+    if pa.blocked_seek_due(waiting, now, seek_budget) {
         // Take both pending copies first. Abandonment settles the display
         // epoch but does not itself reopen the Feed gate.
         super::take_pending_seek(ps, pa);

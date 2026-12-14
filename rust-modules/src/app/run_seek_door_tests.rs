@@ -136,9 +136,12 @@ mod seek_door {
     fn missing_metadata_after_start_releases_both_seek_gates() {
         direct(0, 100_000, |rig, mut t| {
             before_start(rig);
-            for _ in 0..100 {
+            for _ in 0..75 {
                 relay_step(rig, &mut t);
             }
+            // The first blocked frame starts the 1200 ms budget.
+            assert_eq!(player::seek_pending(&rig.app.player.session), Some(TARGET));
+            relay_step(rig, &mut t);
             let ps = &rig.app.player.session;
             assert_eq!(player::seek_pending(ps), None);
             assert_eq!(FEED_TX.seek_to_ns.load(Ordering::Relaxed), -1);
@@ -161,7 +164,8 @@ mod seek_door {
             assert_eq!(player::seek_pending(ps), None);
             assert!(!ps.readout().rate_reload());
             assert_eq!(player::play_rate_permille(ps), 1000);
-            assert_ne!(ps.attempt_view().attempt(), Some(old));
+            let next = ps.attempt_view().attempt().expect("replacement Feed attempt");
+            assert_ne!(next, old);
         });
     }
 }
