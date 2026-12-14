@@ -246,6 +246,8 @@ pub struct OpenFacts {
     /// Pump tick and intended playhead sampled together at the failed read.
     pub now_ms: u32,
     pub offset_ns: i64,
+    /// A seek on this pictured Engine reset its post-seek frame counter.
+    pub pictured_seek: bool,
     /// An HLS->Original trial holds a live encoder for exactly this outcome
     /// (`route::original_recovery_pending`).
     pub pending_original: bool,
@@ -574,6 +576,10 @@ impl OpenRecovery {
             reported: false,
             state: State::Opening,
         }
+    }
+
+    pub(super) fn in_outage(&self) -> bool {
+        matches!(self.state, State::Outage(_))
     }
 
     /// The pump checks this before draining even a late successful rebuild.
@@ -920,10 +926,13 @@ impl OpenRecovery {
                 .filter(|f| self.start.without(f) != *self.start).cloned();
             return RecoveryDecision::Rollback { audio };
         }
-        if refusal == LoadRefusal::SourceFailed && (!facts.no_frames || matches!(self.state, State::Outage(_))) {
+        if refusal == LoadRefusal::SourceFailed && (!facts.no_frames || facts.pictured_seek || self.in_outage()) {
             let outage = match &self.state {
                 State::Outage(o) => *o,
-                State::Playing(Some(o)) if facts.offset_ns.saturating_sub(o.offset_ns) <= OUTAGE_PROGRESS_NS => *o,
+                // A new viewer seek can also move backwards. Its reload must
+                // never be redirected to a previous outage's position.
+                State::Playing(Some(o)) if !facts.pictured_seek
+                    && facts.offset_ns.saturating_sub(o.offset_ns) <= OUTAGE_PROGRESS_NS => *o,
                 State::Opening | State::Proving { .. } | State::Playing(_) => Outage {
                     since: facts.now_ms, offset_ns: facts.offset_ns, next: 0, stage: SourceStage::Waiting,
                 },

@@ -214,7 +214,8 @@ and seeks by time via `av_seek_frame` (libavformat's own Cues index).
 - **The pending seek is the session readout's, not a mailbox media writes.** A request is
   `ReadoutEvent::SeekRequested` plus `FeedCommand::Seek` (`player::enqueue_seek`). After the first
   picture of this Load, `request_seek` refuses missing duration or a direct play without size. An earlier request
-  can wait for those facts. Once only metadata blocks it for the stuck-seek budget, the pump
+  can wait for those facts. An outage retry waits under the source deadline and does not
+  count toward the metadata timeout. Once only metadata blocks it for the stuck-seek budget, the pump
   takes it and calls `abandon_seek`, or reloads for a mandatory speed change. In normal operation
   the pump reads `ps.readout().pending_seek()` and TAKES it through `player::take_pending_seek`
   (the `SeekTaken` event and command in one call, at every take site), or puts it back with
@@ -735,10 +736,12 @@ something.
   rollback, which narrows the attempt first by the facet the refusal named, because its rebase, the next
   retry and a quality change must plan from the narrowed value. Next, a source failure after a
   picture on a library play (including Forced Direct Play) retries the same route at the intended
-  playhead at 0, 2, 5, 10 and 20 seconds. Direct plays reload locally. Progressive and HLS server
+  playhead at 0, 2, 5, 10 and 20 seconds. Both this retry and relay release use an unresolved
+  seek's target, then the reported clock after landing, even during Buffering. Direct plays reload locally. Progressive and HLS server
   sessions use the recovery flight to rebuild the same contract. The replacement's first picture
   stops the timer. A repeat failure before the playhead advances more than one second past the
-  original failure keeps the original deadline and spent tries. A later failure gets a fresh budget.
+  original failure keeps the original deadline and spent tries. A later failure or a new
+  in-place seek on the recovered Engine gets a fresh budget.
   At 30 seconds the read-out wins even over an outstanding flight. The
   relay, live channels and previews retain their own rules. Otherwise (2) under Forced Direct Play, the
   app-decode rung (6) for a track of at most two channels, else the read-out (a forced play is never converted, and the app never
@@ -1094,6 +1097,9 @@ something.
   Unmarked producers retain the bounded 6 s ahead / 30 s behind check (240 drops).
   A missing landing gets two timed retries. A negative in-place `av_seek_frame` result
   skips those retries and the watchdog requests a fresh Load at the next eligible tick.
+  For a pictured direct library play, that watchdog reload uses the source retry ladder.
+  The in-place flush cleared the frame count, but the Engine's `seen_frame` still proves the
+  earlier picture. A failed replacement can retry even before its own first picture.
   HTTP 410 still goes through session recovery. Initial Load and resume use epoch zero.
   `Segment` (webOS 4.x) is Kodi-style: pump `flush()`, then `setTimeToDecode` + `sendSegmentEvent`
   through decompile-derived private offsets. `NativeSeek` (`VP_EXPORTED`, webOS 5+, issue #568; and a
