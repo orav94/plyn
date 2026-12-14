@@ -1264,3 +1264,29 @@ fn zero_origin_relay_preserves_the_source_clock_and_payloads() {
         assert!(a == b, "access unit {i} changed");
     }
 }
+
+/// A first group can start late. Its timestamps must still match the relay's
+/// group clock, including the start_ms the app supplies on open.
+#[test]
+#[ignore = "needs host FFmpeg and the ffmpeg CLI"]
+fn a_late_relay_origin_keeps_the_group_clock() {
+    let _g = plx_base::testlock::serial();
+    let Some(fx) = fixture("late-origin") else { return };
+    let dir = &fx._scratch.0;
+    let out = dir.join("late.mkv");
+    assert!(Command::new("ffmpeg").args(["-nostdin", "-v", "error", "-i"])
+        .arg(dir.join("source.mkv"))
+        .args(["-map", "0:v", "-map", "0:a", "-c", "copy", "-t", "0.6", "-output_ts_offset", "1.2"])
+        .arg(&out).status().unwrap().success());
+    let layout = fixed_layout(&std::fs::read(out).unwrap(), Padding::Small, 0);
+    assert_eq!(layout.groups, 1);
+    arm(2, -1);
+    let relay = Relay::start(layout.bytes, Misbehave::default());
+    let origin = plx_plex::plex::Origin::http("127.0.0.1", i32::from(relay.port));
+    let mut lanes = Lanes::start_as(origin, "/v1/s/fixture/stream.mkv", Caps::Wide, true);
+    let aus = lanes.drain_to_end();
+    assert!(aus.iter().any(|au| !au.video));
+    assert_eq!(keyframes(&aus), [1200]);
+    assert!(aus.iter().all(|au| au.pts_ms >= 1000));
+    assert!(!lanes.events.lock().unwrap().contains("the stream's clock starts at"));
+}
