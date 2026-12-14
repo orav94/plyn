@@ -6,10 +6,10 @@
 //!
 //! What a resolve made of the relay is one [`RelayOutcome`] on the plan: not offered (and why), a
 //! relayed play ([`RelayedPlay`]), or a refusal ([`RelayRefusal`]) whose reason says whether the
-//! viewer is owed a notice. Everything here is pure data and pure functions; the only IO is the
-//! production [`RelayOpener`], which the application installs.
+//! viewer is owed a notice. [`RelayPort`] tracks accepted sessions across resolves so the last
+//! retirement can pause encoding without racing a replay. Only the IO workers use this port.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use plx_plex::plex::session::{RelayCache, RelayPreset};
 
@@ -82,7 +82,7 @@ pub struct RelayAccepted {
     /// The stream's absolute URL: the relay's base URL and the answer's `stream` path. Ends in
     /// `.mkv`, has an explicit port and carries no token.
     pub url: String,
-    /// The relay's session identifier (for `GET /v1/close`).
+    /// The relay's session identifier. The port pairs it with this open's origin for retirement.
     pub session: String,
     /// The output picture, as the relay will encode it.
     pub width: u32,
@@ -216,7 +216,6 @@ pub trait RelayOpener: Send + Sync + std::panic::RefUnwindSafe {
     /// Pause an accepted session on its original relay. Real openers must implement
     /// this. Fixtures concerned only with planning may ignore retirement.
     fn close(&self, _base_url: &str, _session: &str) {}
-
 }
 
 /// **The production open**: one plain-HTTP `GET /v1/open` through the control plane's one door
@@ -229,7 +228,25 @@ pub struct RelayHttp;
 const RELAY_OPEN_CONNECT: std::time::Duration = std::time::Duration::from_millis(700);
 const RELAY_OPEN_TOTAL: std::time::Duration = std::time::Duration::from_millis(3000);
 
+const RELAY_CLOSE_TOTAL: std::time::Duration = std::time::Duration::from_millis(1000);
+
 impl RelayOpener for RelayHttp {
+    fn close(&self, base_url: &str, session: &str) {
+        let url = format!("{}/v1/close?session={}", base_url.trim_end_matches('/'),
+            plx_plex::plex::urlenc_str(session));
+        let (origin, path) = plx_net::net::origin::split(&url);
+        let result = plx_plex::http::request_until_outcome_connect(
+            &origin, path, plx_plex::http::Method::Get, &[plx_plex::http::ACCEPT_JSON],
+            RELAY_OPEN_CONNECT, std::time::Instant::now() + RELAY_CLOSE_TOTAL,
+        );
+        let outcome = match result {
+            plx_plex::http::RequestOutcome::Response(reply) => format!("HTTP {}", reply.status),
+            plx_plex::http::RequestOutcome::Deadline => "deadline".into(),
+            plx_plex::http::RequestOutcome::Transport(_) => "transport failure".into(),
+        };
+        crate::player::log(&format!("relay: close {outcome}"));
+    }
+
     fn open(&self, request: &RelayOpenRequest) -> RelayAnswer {
         let url = request.url();
         let (origin, path) = plx_net::net::origin::split(&url);
@@ -254,20 +271,79 @@ impl RelayOpener for RelayHttp {
     }
 }
 
-/// The port the route holds, installed on the session by the composition and copied into each
-/// resolve's environment.
+/// One cache on one relay. A replay, a re-plan and a still-running stream
+/// can all own the same session. Only the last owner sends a close.
+struct RelaySession {
+    base_url: String,
+    id: String,
+}
+
+/// An accepted open, moved from the resolve to the plan and finally to a
+/// retirement worker. Dropping a value never performs IO.
+pub(super) struct RelayClose {
+    port: RelayPort,
+    session: Arc<RelaySession>,
+}
+
+impl RelayClose {
+    pub(super) fn id(&self) -> &str { &self.session.id }
+
+    pub(super) fn run(self) {
+        self.port.close(self.session);
+    }
+}
+
+/// The composition installs one port. Each resolve gets a private list of its
+/// acceptances, sharing the IO gate with earlier resolves and retirements.
+/// The frame only clones or moves these values. It never takes the gate.
 #[derive(Clone)]
 pub struct RelayPort {
     opener: Arc<dyn RelayOpener>,
+    sessions: Arc<Mutex<Vec<Weak<RelaySession>>>>,
+    accepted: Arc<Mutex<Vec<Arc<RelaySession>>>>,
 }
 
 impl RelayPort {
     pub fn new(opener: Arc<dyn RelayOpener>) -> Self {
-        Self { opener }
+        Self { opener, sessions: Arc::default(), accepted: Arc::default() }
+    }
+
+    pub(super) fn for_resolve(&self) -> Self {
+        Self { accepted: Arc::default(), ..self.clone() }
     }
 
     pub fn open(&self, request: &RelayOpenRequest) -> RelayAnswer {
-        self.opener.open(request)
+        // Keep the check and the wire operations in one order. If a close
+        // already left, this open cannot return a stream until it finishes.
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let answer = self.opener.open(request);
+        if let RelayAnswer::Accepted(play) = &answer {
+            sessions.retain(|weak| weak.strong_count() != 0);
+            let session = sessions.iter().filter_map(Weak::upgrade)
+                .find(|s| s.base_url == request.base_url && s.id == play.session)
+                .unwrap_or_else(|| {
+                    let session = Arc::new(RelaySession {
+                        base_url: request.base_url.clone(), id: play.session.clone(),
+                    });
+                    sessions.push(Arc::downgrade(&session));
+                    session
+                });
+            self.accepted.lock().unwrap_or_else(|e| e.into_inner()).push(session);
+        }
+        answer
+    }
+
+    /// Collect all opens, including one the planner discarded or abandoned.
+    pub(super) fn take_accepted(&self) -> Vec<RelayClose> {
+        std::mem::take(&mut *self.accepted.lock().unwrap_or_else(|e| e.into_inner()))
+            .into_iter().map(|session| RelayClose { port: self.clone(), session }).collect()
+    }
+
+    fn close(&self, session: Arc<RelaySession>) {
+        let _gate = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(last) = Arc::into_inner(session) {
+            self.opener.close(&last.base_url, &last.id);
+        }
     }
 }
 
@@ -501,6 +577,15 @@ mod tests {
             String::from_utf8_lossy(&head).lines().next().unwrap_or("").to_owned()
         });
         (base, handle)
+    }
+
+    #[test]
+    fn relay_close_uses_the_original_origin_and_encodes_only_the_session() {
+        let (base, server) = one_shot("200 OK", r#"{"v":1,"ok":true}"#);
+        RelayHttp.close(&base, "key&x=1 /");
+        let line = server.join().unwrap();
+        assert_eq!(line.split_whitespace().take(2).collect::<Vec<_>>(),
+            ["GET", "/v1/close?session=key%26x%3D1%20%2F"]);
     }
 
     /// The production open sends the contract's request through the plaintext door, with no
