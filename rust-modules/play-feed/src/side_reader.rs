@@ -83,7 +83,7 @@ pub use plx_playback_contract::subtitle::{ReadCfg, RunEnd, SideReaderJobPort, Si
 
 // ---- the reader thread and its state ----------------------------------------------------------
 
-/// Reopens allowed in a row without a packet before the failure is raised.
+/// Reopens allowed in a row without advancing past the previous failure point.
 const MAX_REOPENS: u32 = 3;
 /// How long the reader waits between looks at the anchor.
 const POLL: Duration = Duration::from_millis(50);
@@ -403,6 +403,7 @@ fn run(spec: Spec, stop: Arc<SideStop>, job: &dyn SideReaderJobPort) {
     let from_playhead = spec.from_playhead;
     let save = |d: Option<i64>| *LAST_DELTA.lock().unwrap_or_else(|e| e.into_inner()) = d;
     let mut reopens = 0;
+    let mut furthest_ns = None;
     loop {
         // First pass reads from the start offset (unless this reader began mid-play); a reopen
         // from the playhead, mapped to Part time.
@@ -434,8 +435,13 @@ fn run(spec: Spec, stop: Arc<SideStop>, job: &dyn SideReaderJobPort) {
                 failed_reading(clock_only, "subside: failed");
                 return;
             }
-            RunEnd::Failed { progressed } => {
-                if progressed { reopens = 0; }
+            RunEnd::Failed { reached_ns } => {
+                // Reopens replay the lead-in. Only a new high timestamp breaks the row.
+                // None (no timestamp) never advances or erases the previous failure point.
+                if reached_ns > furthest_ns {
+                    furthest_ns = reached_ns;
+                    reopens = 0;
+                }
                 reopens += 1;
                 if reopens > MAX_REOPENS {
                     failed_reading(clock_only, "subside: failed");
@@ -603,7 +609,7 @@ mod tests {
             if let Some(&seconds) = self.reached_seconds.get(pass) {
                 let reached_ns = seconds.map(|t| t * 1_000_000_000);
                 if reached_ns.is_some() { *delta = Some(0); }
-                return RunEnd::Failed { progressed: reached_ns.is_some() };
+                return RunEnd::Failed { reached_ns };
             }
             JOB.read_once(cfg, stop, anchor, delta, resume_part_ns, playpos, clock, retention, on_exact_delta)
         }

@@ -223,7 +223,7 @@ fn open_side(cfg: &ReadCfg, stop: &Arc<SideStop>) -> Result<(Job, Option<SideTra
     let io = match SideIo::open(cfg.url, stop) {
         Ok(io) => io,
         Err(SideOpenErr::Stopped) => return Err(RunEnd::Stopped),
-        Err(SideOpenErr::Failed) => return Err(RunEnd::Failed { progressed: false }),
+        Err(SideOpenErr::Failed) => return Err(RunEnd::Failed { reached_ns: None }),
     };
     // The main demuxer publishes the anchor only after the same bundled-FFmpeg ABI gate. Keep
     // the backstop here in case the gate was refused before this reader was admitted.
@@ -231,7 +231,7 @@ fn open_side(cfg: &ReadCfg, stop: &Arc<SideStop>) -> Result<(Job, Option<SideTra
     let mut job = Job::open(io, !cfg.clock_only).map_err(|error| match error {
         JobOpenError::NoVideo => RunEnd::Unusable,
         JobOpenError::Failed if stop.is_set() => RunEnd::Stopped,
-        JobOpenError::Failed => RunEnd::Failed { progressed: false },
+        JobOpenError::Failed => RunEnd::Failed { reached_ns: None },
     })?;
     if cfg.clock_only { return Ok((job, None, 0)); }
     let tracks = SideTracks::new(job.tracks());
@@ -406,7 +406,7 @@ pub(crate) fn read_once(
             cfg.offset_ns, SCAN_NS, scan_budget(cfg.kbps), || stop.is_set(), |bytes| anchor.matches(bytes),
         ) {
             Some(scan) => scan,
-            None => return if stop.is_set() { RunEnd::Stopped } else { RunEnd::Failed { progressed: false } },
+            None => return if stop.is_set() { RunEnd::Stopped } else { RunEnd::Failed { reached_ns: None } },
         };
         let (pts_shift, disp_base) = clock();
         let (chosen, assumed) = measured_delta(scan.matched, scan.k_le, anchor.pts_ns, (pts_shift, disp_base));
@@ -424,11 +424,11 @@ pub(crate) fn read_once(
     if cfg.clock_only { return RunEnd::Measured; }
     let delta_ns = delta.unwrap_or(0);
     if !job.seek_video(resume_part_ns(delta_ns)) {
-        return if stop.is_set() { RunEnd::Stopped } else { RunEnd::Failed { progressed: false } };
+        return if stop.is_set() { RunEnd::Stopped } else { RunEnd::Failed { reached_ns: None } };
     }
     let tracks = tracks.expect("embedded extractor has tracks");
     let mut delivery = Delivery::new();
-    let mut progressed = false;
+    let mut reached_ns = None;
     let judged = || {
         let (pts_shift, disp_base) = clock();
         let anchor_playhead = playhead_of(anchor_fed_pts(anchor.pts_ns, pts_shift), pts_shift, disp_base);
@@ -446,9 +446,10 @@ pub(crate) fn read_once(
                 }
                 return RunEnd::Stopped;
             }
-            Err(()) => return if stop.is_set() { RunEnd::Stopped } else { RunEnd::Failed { progressed } },
+            Err(()) => return if stop.is_set() { RunEnd::Stopped } else { RunEnd::Failed { reached_ns } },
         };
-        progressed = true;
+        // Interleaved packets can arrive out of timestamp order.
+        reached_ns = reached_ns.max(packet.time_ns);
         if let Some(raw) = packet.cue {
             delivery.deliver(tracks.decode(raw), delta_ns, judged(), generation, retention());
         }
