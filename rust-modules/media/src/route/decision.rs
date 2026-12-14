@@ -13278,6 +13278,10 @@ fn request_play_with_queue(
     let contract_revision = accepted_revision;
     // captured HERE, on the main thread, and moved into the worker — see ResolveEnv
     let mut env = request_env(ps, meta.view(), &request, retry);
+    if !request.preview {
+        ps.observe_relay_endpoint(env.relay.on().and_then(|on| on.address));
+        env.relay_absent = ps.relay_absence.recent(ps.now_ms);
+    }
     let relay_revision = ps.relay_absence.revision;
     // Override the snapshot alone, including on a contract retry. The durable
     // choice still describes the previous successful flip.
@@ -13771,11 +13775,12 @@ struct RelayAbsence {
     // Expiry permits another open. Keep the stamp until success so expiry alone
     // never buys another notice. Only an actual failed open refreshes it.
     since: Option<u32>,
+    endpoint: Option<plx_plex::plex::relay_address::RelayAddress>,
     revision: u64,
 }
 
 impl RelayAbsence {
-    const CLEAR: Self = Self { since: None, revision: 0 };
+    const CLEAR: Self = Self { since: None, endpoint: None, revision: 0 };
 
     fn recent(self, now: u32) -> bool {
         self.since.is_some_and(|since| now.wrapping_sub(since) < RELAY_ABSENCE_MS)
@@ -13796,7 +13801,16 @@ impl RelayAbsence {
 }
 
 impl PlaybackSession {
-    /// The app observed a different relay configuration or a successful health check.
+    /// Off and On without an address both mean there is no endpoint. A delayed
+    /// settings publication of the same endpoint must preserve an intervening open.
+    pub fn observe_relay_endpoint(&mut self, endpoint: Option<plx_plex::plex::relay_address::RelayAddress>) {
+        if self.relay_absence.endpoint != endpoint {
+            self.relay_absence.endpoint = endpoint;
+            self.clear_relay_absence();
+        }
+    }
+
+    /// A successful Settings test also resets absence at an unchanged address.
     pub fn clear_relay_absence(&mut self) {
         self.relay_absence.since = None;
         self.relay_absence.revision = self.relay_absence.revision.wrapping_add(1);

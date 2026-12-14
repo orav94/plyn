@@ -18,6 +18,9 @@ every title as before. The stored keys and their scopes are in
 - **Address** (this television, every profile): the relay's address, for example
   `192.168.1.20:8787`. Only a private IPv4 address on the local network is accepted, over plain
   `http://`; the port is 8787 when none is typed. A refused address is never stored.
+- **Test connection** checks the saved address with a single `GET /v1/health` using the open's
+  timeouts. It shows the relay version on success, or says whether the relay is not ready,
+  refused this television or gave no usable answer. It is disabled while Off or without an address.
 - **Libraries** (per profile): which movie and show libraries play through the relay. None is the
   default, so turning the relay on without choosing a library relays nothing.
 - **Cache** (per profile): **Window** keeps a span of the title ahead of the playhead on the relay;

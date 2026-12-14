@@ -60,6 +60,22 @@ fn choose_setting(choice: Choice, reply: Sender<bool>) {
     }
 }
 
+/// Share the existing account preference worker and its wake with Settings probes.
+/// A refused spawn drops the receipt, which the page handles as no answer.
+fn preference_read(work: impl FnOnce() + Send + 'static) {
+    plx_base::task::spawn_small("acct-prefs", move || {
+        work();
+        plx_machine::present::wake_from_worker();
+    });
+}
+
+fn test_relay(base_url: String, reply: Sender<plx_media::route::RelayHealth>) {
+    use plx_media::route::{RelayHttp, RelayOpener};
+    preference_read(move || {
+        let _ = reply.send(RelayHttp.health(&base_url));
+    });
+}
+
 pub(super) fn execute(command: PreferenceCmd) {
     match command {
         // These commands need the Bridge's admitted, profile-scoped feature publication.
@@ -78,6 +94,7 @@ pub(super) fn execute(command: PreferenceCmd) {
         }
         PreferenceCmd::ChooseMarker { reply, .. } => { let _ = reply.send(false); }
         PreferenceCmd::Choose(Choice::IntroSkip(_) | Choice::CreditsSkip(_), reply) => { let _ = reply.send(false); }
+        PreferenceCmd::TestRelay { address, reply } => test_relay(address.url(), reply),
         PreferenceCmd::Load { reply } => {
             let Some(request) = PreferenceRequest::capture() else {
                 let _ = reply.send(AccountPreferenceReply {
@@ -88,17 +105,15 @@ pub(super) fn execute(command: PreferenceCmd) {
             };
             // A refused spawn drops the reply sender. The screen reports its disconnected
             // receipt as retryable without claiming that an account call ran.
-            plx_base::task::spawn_small("acct-prefs", move || {
+            preference_read(move || {
                 let outcome = request.load();
                 let _ = reply.send(AccountPreferenceReply { request: Some(request), outcome });
-                plx_machine::present::wake_from_worker();
             });
         }
         PreferenceCmd::Save { request, base, update, reply } => {
             plx_base::task::spawn_small("acct-prefs", move || {
                 let outcome = request.save(&base, update);
                 let _ = reply.send(AccountPreferenceReply { request: Some(request), outcome });
-                plx_machine::present::wake_from_worker();
             });
         }
         // Every live setting saves through the one write door, in `choose_setting`.
@@ -158,6 +173,40 @@ mod tests {
     use super::*;
     use plx_plex::plex::session::{self, Session};
     use std::sync::mpsc::{self, Sender, TryRecvError};
+
+    #[test]
+    fn relay_health_worker_gets_only_health_and_reports_the_answer() {
+        use plx_media::route::RelayHealth;
+        use std::io::{BufRead, BufReader, Write};
+        use std::time::Duration;
+        let _serial = plx_base::testlock::serial();
+        for (status, body, want) in [
+            (200, r#"{"v":1,"ok":true,"busy":false,"version":"0.1.0"}"#, RelayHealth::Reached("0.1.0".into())),
+            (200, r#"{"v":1,"ok":false,"busy":false,"version":"0.1.0"}"#, RelayHealth::NotReady),
+            (403, "", RelayHealth::Refused),
+            (503, "", RelayHealth::NoAnswer),
+            (200, r#"{"ok":true}"#, RelayHealth::NoAnswer),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let (reply, receipt) = mpsc::channel();
+            test_relay(base.clone(), reply);
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut head = BufReader::new(&socket).lines().map_while(Result::ok);
+            let line = head.next().unwrap();
+            assert_eq!(line.split_whitespace().take(2).collect::<Vec<_>>(), ["GET", "/v1/health"]);
+            for line in head.take_while(|l| !l.is_empty()) {
+                assert!(!line.to_lowercase().contains("token"));
+            }
+            write!(socket, "HTTP/1.1 {status} Reply\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            assert_eq!(receipt.recv_timeout(Duration::from_secs(4)).unwrap(), want);
+            drop(listener);
+            let (reply, receipt) = mpsc::channel();
+            test_relay(base, reply);
+            assert_eq!(receipt.recv_timeout(Duration::from_secs(4)).unwrap(), RelayHealth::NoAnswer);
+        }
+    }
 
     struct FullStorageQueue(Option<Sender<()>>);
     impl FullStorageQueue {

@@ -648,6 +648,8 @@ pub(crate) struct BridgeRetained {
     #[cfg(feature = "devtriggers")]
     api_profile_admission: Option<(u32, Option<u64>)>,
     marker_access: super::preferences::MarkerAccessRunner,
+    relay_changed: bool,
+    relay_test: Option<RelayTest>,
     marker_prefs: plx_appkit::skip_policy::MarkerPrefsView,
     marker_now: u32,
     /// Endpoint refreshes a store step had no room to emit (`EndpointRefreshSet::emit`).
@@ -860,7 +862,39 @@ impl Bridge<'_> {
     }
 }
 
+/// One addressed health receipt. The session still learns success if the page went away.
+struct RelayTest {
+    result: std::sync::mpsc::Receiver<plx_media::route::RelayHealth>,
+    page: std::sync::mpsc::Sender<plx_media::route::RelayHealth>,
+}
+
 impl BridgeRetained {
+    pub(super) fn relay_receipt(&mut self, page: std::sync::mpsc::Sender<plx_media::route::RelayHealth>)
+        -> std::sync::mpsc::Sender<plx_media::route::RelayHealth> {
+        let (reply, result) = std::sync::mpsc::channel();
+        self.relay_test = Some(RelayTest { result, page });
+        reply
+    }
+
+    pub(crate) fn land_relay_settings(&mut self, session: &mut plx_media::route::PlaybackSession) {
+        use plx_media::route::RelayHealth;
+        if std::mem::take(&mut self.relay_changed) {
+            let on = self.screen_inputs.preference::<plx_plex::plex::session::RelayEnginePref>()
+                == plx_plex::plex::session::RelayEngine::On;
+            session.observe_relay_endpoint(if on { self.screen_inputs.relay_address() } else { None });
+        }
+        let Some(test) = &self.relay_test else { return };
+        let answer = match test.result.try_recv() {
+            Ok(answer) => answer,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => RelayHealth::NoAnswer,
+        };
+        if matches!(answer, RelayHealth::Reached(_)) { session.clear_relay_absence(); }
+        let _ = test.page.send(answer);
+        self.relay_test = None;
+    }
+
+
     /// **The install's Animation speed, as the captured session holds it**: what the frame loop
     /// stamps into the motion report each frame (`run::clock_and_press`). Read from the screen inputs
     /// the Bridge already captured, never from the session registry, so the runner and the Settings
@@ -1115,6 +1149,7 @@ impl BridgeRetained {
             session_cache_generation: plx_plex::plex::session::visible_generation(),
             plex_visual_inputs: Default::default(),
             cache_refresh_begun: None,
+            relay_changed: false, relay_test: None,
             marker_access: Default::default(), marker_prefs: Default::default(), marker_now: 0,
             endpoint_carry: Default::default(),
             home_io: None,
@@ -1918,6 +1953,13 @@ impl Bridge<'_> {
         if revision() != before || grant::revision() != key.0 { return false; }
         let changed = !self.retained.screen_inputs.same_facts(&next);
         if changed {
+            let old = &self.retained.screen_inputs;
+            if old.session.prefs.relay_address != next.session.prefs.relay_address
+                || old.preference::<session::RelayEnginePref>() != next.preference::<session::RelayEnginePref>()
+            {
+                self.retained.relay_changed = true;
+                self.retained.relay_test = None;
+            }
             next.revision = self.retained.screen_inputs.revision.wrapping_add(1);
             self.retained.screen_inputs = next;
         }
@@ -4077,6 +4119,14 @@ impl Bridge<'_> {
         match command {
             plx_screens::registry::PreferenceCmd::EnsureMarkerAccess => self.retained.marker_access.ensure(&profile, self.retained.marker_now),
             command @ plx_screens::registry::PreferenceCmd::ChooseMarker { .. } => super::preferences::execute_marker(command, self.retained.marker_prefs),
+            plx_screens::registry::PreferenceCmd::TestRelay { address, reply: page } => {
+                let inputs = &self.retained.screen_inputs;
+                if inputs.relay_address() != Some(address)
+                    || inputs.preference::<plx_plex::plex::session::RelayEnginePref>() != plx_plex::plex::session::RelayEngine::On
+                { return; }
+                let reply = self.retained.relay_receipt(page);
+                super::preferences::execute(plx_screens::registry::PreferenceCmd::TestRelay { address, reply });
+            }
             other => super::preferences::execute(other),
         }
     }

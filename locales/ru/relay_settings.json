@@ -10,6 +10,13 @@
   "settings.relay.address.lan": "Укажите частный адрес домашней сети.",
   "settings.relay.address.form": "Введите адрес, например 192.168.1.20.",
   "settings.relay.not_saved": "Не сохранено. Повторите попытку.",
+  "settings.relay.test": "Проверить подключение",
+  "settings.relay.test.copy": "Проверьте, готов ли ретранслятор по сохранённому адресу.",
+  "settings.relay.testing": "Проверка…",
+  "settings.relay.reached": "Подключение установлено. Версия {version}.",
+  "settings.relay.not_ready": "Ретранслятор ответил, но ещё не готов.",
+  "settings.relay.refused": "Ретранслятор отказал этому телевизору в доступе.",
+  "settings.relay.no_answer": "Ретранслятор не отвечает.",
   "settings.relay.libraries": "Медиатеки",
   "settings.relay.libraries.none": "Нет",
   "settings.relay.libraries.count": {

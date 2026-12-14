@@ -10,6 +10,13 @@
   "settings.relay.address.lan": "Укажыце прыватны адрас хатняй сеткі.",
   "settings.relay.address.form": "Увядзіце адрас, напрыклад 192.168.1.20.",
   "settings.relay.not_saved": "Не захавана. Паспрабуйце яшчэ раз.",
+  "settings.relay.test": "Праверыць злучэнне",
+  "settings.relay.test.copy": "Праверце гатоўнасць рэтранслятара па захаваным адрасе.",
+  "settings.relay.testing": "Праверка…",
+  "settings.relay.reached": "Злучэнне ўсталявана. Версія {version}.",
+  "settings.relay.not_ready": "Рэтранслятар адказаў, але яшчэ не гатовы.",
+  "settings.relay.refused": "Рэтранслятар адмовіў гэтаму тэлевізару ў доступе.",
+  "settings.relay.no_answer": "Рэтранслятар не адказвае.",
   "settings.relay.libraries": "Медыятэкі",
   "settings.relay.libraries.none": "Няма",
   "settings.relay.libraries.count": {

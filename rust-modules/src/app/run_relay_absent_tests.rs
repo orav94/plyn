@@ -53,6 +53,7 @@ mod relay_absent {
     impl SelectedLibrary {
         fn install() -> Self {
             route::seed_profile_prefs_for_test(&plx_plex::plex::session::peek());
+            assert!(route::confirm::<plx_plex::plex::session::RelayEnginePref>(plx_plex::plex::session::RelayEngine::On));
             assert!(route::confirm_relay_libraries(vec![RelayLibrary { machine_id: "lifecycle-fixture".into(), key: 7 }]));
             Self
         }
@@ -111,11 +112,70 @@ mod relay_absent {
                 rig.app.player.set_now(t);
                 relay.set_script(script);
                 play(&mut rig, &mut t, 2);
-                assert_eq!(route::is_relayed(&rig.app.player.session), relayed);
+                assert_eq!(route::is_relayed(&rig.app.player.session), relayed, "opens {}", relay.opens().len());
                 assert_eq!((relay.opens().len(), notices()), (opens, owed));
                 back(&mut rig, &mut t);
             }
         });
+    }
+
+    #[test]
+    fn only_a_successful_settings_test_reopens_the_relay() {
+        let _serial = plx_base::testlock::serial();
+        let relay;
+        let mut rig = selected();
+        relay = RelayRig::install(&mut rig, RelayScript::Forbidden);
+        let _library = SelectedLibrary::install();
+        let mut t = 0;
+        play(&mut rig, &mut t, 1);
+        back(&mut rig, &mut t);
+        relay.set_script(RelayScript::Accepting);
+        let app = &mut rig.app;
+        app.bridge.land_relay_settings(&mut app.player.session);
+        for (answer, relayed) in [
+            (route::RelayHealth::Refused, false),
+            (route::RelayHealth::NotReady, false),
+            (route::RelayHealth::NoAnswer, false),
+            (route::RelayHealth::Reached("1.0".into()), true),
+        ] {
+            let app = &mut rig.app;
+            let (page, receipt) = mpsc::channel();
+            app.bridge.relay_receipt(page).send(answer.clone()).unwrap();
+            app.bridge.land_relay_settings(&mut app.player.session);
+            assert_eq!(receipt.try_recv().unwrap(), answer);
+            play(&mut rig, &mut t, 2);
+            assert_eq!(route::is_relayed(&rig.app.player.session), relayed, "opens {}", relay.opens().len());
+            back(&mut rig, &mut t);
+        }
+        assert!(t < 60_000);
+        assert_eq!(relay.opens().len(), 2);
+    }
+
+    #[test]
+    fn changing_address_or_cycling_the_switch_reopens_immediately() {
+        use plx_plex::plex::session::{self, RelayEngine, RelayEnginePref};
+        let _serial = plx_base::testlock::serial();
+        let relay;
+        let mut rig = selected();
+        relay = RelayRig::install(&mut rig, RelayScript::Forbidden);
+        let _library = SelectedLibrary::install();
+        let mut t = 0;
+        play(&mut rig, &mut t, 1);
+        back(&mut rig, &mut t);
+        assert!(session::set_relay_address("192.168.1.20:8790"));
+        play(&mut rig, &mut t, 2);
+        assert_eq!(relay.opens().len(), 2);
+        assert!(relay.opens()[1].base_url.ends_with(":8790"));
+        back(&mut rig, &mut t);
+        for engine in [RelayEngine::Off, RelayEngine::On] {
+            assert!(route::confirm::<RelayEnginePref>(engine));
+            relay_step(&mut rig, &mut t);
+            let app = &mut rig.app;
+            app.bridge.land_relay_settings(&mut app.player.session);
+        }
+        play(&mut rig, &mut t, 2);
+        assert!(t < 60_000);
+        assert_eq!(relay.opens().len(), 3);
     }
 
     #[test]

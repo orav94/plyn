@@ -10,6 +10,13 @@
   "settings.relay.address.lan": "Përdor një adresë private të rrjetit të shtëpisë.",
   "settings.relay.address.form": "Shkruaj një adresë si 192.168.1.20.",
   "settings.relay.not_saved": "Nuk u ruajt. Provo sërish.",
+  "settings.relay.test": "Provo lidhjen",
+  "settings.relay.test.copy": "Kontrollo nëse releja në adresën e ruajtur është gati.",
+  "settings.relay.testing": "Po provohet…",
+  "settings.relay.reached": "Lidhja u vendos. Versioni {version}.",
+  "settings.relay.not_ready": "Releja u përgjigj, por nuk është gati.",
+  "settings.relay.refused": "Releja ia refuzoi qasjen këtij televizori.",
+  "settings.relay.no_answer": "Releja nuk përgjigjet.",
   "settings.relay.libraries": "Bibliotekat",
   "settings.relay.libraries.none": "Asnjë",
   "settings.relay.libraries.count": {
