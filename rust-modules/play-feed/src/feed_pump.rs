@@ -1396,8 +1396,8 @@ fn watch_throttle(
             eng.feed_pace.burst = true;
             restart_native_clock_watch();
             eng.feed_pace.awaiting_callback_ms = None;
+            eng.progressive_hold.reset();
         }
-        eng.progressive_hold.reset();
         return true;
     }
     eng.feed_pace.awaiting_callback_ms = None;
@@ -1430,11 +1430,11 @@ fn maybe_begin_progressive_rebuffer(mt: &MainThread, eng: &mut Engine, hooks: &N
     let callback_ms = FEED_SHARED.dg_vpres_at.load(Relaxed);
     let reserve_ms = progressive_reserve_ns(position_ns, video, Some(audio)).map(|ns| ns / 1_000_000);
     let facts = progressive_stall_facts(eng, vq, aq);
-    if watch_throttle(eng, facts, position_ns, vq, aq) {
-        return;
-    }
+    let throttled = watch_throttle(eng, facts, position_ns, vq, aq);
     if facts.clock_stopped_on_purpose() {
-        restart_native_clock_watch();
+        if !throttled {
+            restart_native_clock_watch();
+        }
         eng.progressive_hold.reset();
         return;
     }
@@ -1455,6 +1455,12 @@ fn maybe_begin_progressive_rebuffer(mt: &MainThread, eng: &mut Engine, hooks: &N
             eligible: true,
         };
         watch.debt = watch.debt.step(&DebtParams::PROGRESSIVE, sample);
+    }
+    // A healthy high-water head is often throttled for several seconds.
+    // Keep the debt detector settled so it can see starvation as soon as
+    // the queue runs dry, without pausing on a pending over-budget unit.
+    if throttled {
+        return;
     }
     let debt_fired = watch.debt.fired();
     // (b) the dead link, over the reserve of the further lane.
