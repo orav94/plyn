@@ -3976,6 +3976,7 @@ fn finish_landed_play(app: &mut App, resume_prepared: bool) {
         if let Some(transaction) = plx_media::route::pending_route_start() {
             let _ = plx_media::route::reject_route_start_preparation(transaction);
         }
+        plx_media::route::restore_unstarted_replacement(&mut app.player.session, app.runtime.metadata_mut());
     }
     // A live engine with the route anywhere but Player is unrecoverable BY THE USER —
     // every transport key and the EOS teardown are route-gated — so repair the
@@ -9470,6 +9471,8 @@ pub(in crate::app) mod lifecycle_regression_tests {
     include!("run_relay_bounded_tests.rs");
     include!("run_relay_carried_tests.rs");
     include!("run_relay_cross_tests.rs");
+    include!("run_reload_door_tests.rs");
+    include!("run_reload_door2_tests.rs");
     mod watch_party_player_rig {
         include!("watch_party_player_rig_tests.rs");
     }

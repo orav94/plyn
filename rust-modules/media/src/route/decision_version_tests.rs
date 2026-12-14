@@ -247,6 +247,33 @@ fn retry_holding(part_id: i64, audio_sid: i64, sub_sid: i64) -> RetryContext {
 }
 
 #[test]
+fn reload_door_keeps_the_live_menu_out_of_the_new_parts_track_defaults() {
+    let mut ps = crate::route::PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let meta = plx_data::stores::metadata::MetadataStore::default();
+    seed_request_for_test(&mut ps, "rk-4k");
+    ps.cur_part_id = 3130;
+    ps.cur_audio = Some(CarriedAudio::named(31302, 1));
+    ps.cur_sub_sid = 31303;
+    ps.selection_known = true;
+    ps.cur_sub_client_drawable = true;
+    ps.cur_sub_sidecar = true;
+    ps.cur_sub_ordinal = -1;
+    let retry = current_retry_context(&ps, 0);
+    let edit = BeforeEdit::capture(&mut ps, (ViewerReconfigure::Relay(false), false));
+    ps.replaced_play.resolving = Some(Box::new(edit));
+
+    let env = request_env(&ps, meta.view(), ps.request.as_ref().unwrap(), Some(retry));
+    assert!(env.with_selection_for_part(3130).is_none());
+    assert_eq!((env.audio_sid, env.sub_sid, env.subtitle_override), (31302, 31303, Some(31303)));
+    let moved = env.with_selection_for_part(3134).expect("another part chooses its own tracks");
+    assert_eq!((moved.audio_sid, moved.sub_sid, moved.subtitle_override, env.sub_drawn, moved.sub_drawn),
+        (0, 0, None, None, None), "neither plan inherits the live renderer");
+    assert_eq!((cur_audio_sid(&ps), cur_sub_sid(&ps)), (31302, 31303));
+    assert!(ps.cur_sub_client_drawable);
+}
+
+#[test]
 fn a_retry_keeps_its_tracks_on_their_own_part_and_lets_another_part_choose_again() {
     let mut ps = crate::route::PlaybackSession::IDLE;
     let _g = fresh_registry(&mut ps);

@@ -50,6 +50,12 @@ relay's notice says why. The remembered choice outranks the library selection in
 show marked "never" is not relayed from a selected library, and a show marked "relay" is relayed
 from a library that is not selected. Every other qualification rule still applies.
 
+If the new request produces no playable source, the running Feed keeps its picture, tracks
+and queue. The switch still describes the stream on screen. A failed On request that leaves
+Standard playing can show the relay's unavailable or busy notice. A server conversion refusal
+alone raises no relay notice. Cancelling a paused flip with Back leaves the next title free
+to start playing. A recovery of the same play keeps the viewer's pause.
+
 A subtitle drawn by the app keeps the switch through a reload. The preset row remains available
 whenever the replacement is relayed.
 
@@ -72,13 +78,13 @@ reload door (`ViewerReconfigure::RelayPreset`), unless the pick names the preset
 the relay's to say. A re-plan refused because another one is in flight leaves the play as it is,
 with the value stored for the next play. Nothing is remembered per show or per play.
 
-**Replacing a relayed play is not a failure of it.** Cutting the old relay session can make the
-playing source fail or starve while the re-plan is in flight. The player reads such a failure as
-belonging to the play being replaced (`route::relayed_play_replaced`: the play is relayed and a
-play request is pending) and holds the connecting state, so the viewer sees no relay notice, no
-fallback to the next player and no error; the re-plan's own outcome decides what plays.
+**A preset pick can close the old relay connection immediately.** While the replacement
+resolves and prepares its resume, the player treats a cut or stalled stream as belonging to
+the outgoing relayed play (`route::relayed_play_replaced`). The viewer sees the connecting
+state without a relay notice, fallback to the next player or error. The replacement's own
+outcome decides what plays.
 
-**The re-plan replaces the player when it lands.** A relayed play, and the Standard play an On
+**The re-plan replaces the player once its resume is ready.** A relayed play, and the Standard play an On
 flip starts from, is a Feed (Standard) play, so the reload door lands its re-plan over a live
 Engine. The start (`player::start_bufferfeed_tracked`) recognises the door's own request (its
 landing still holds the play it replaced, `route::ReplacedPlay`; a retry after a declined landing
@@ -89,9 +95,11 @@ gets its `stopped` report at the position it reached and its PMS encoder or Stre
 closed (nothing is marked watched); and the old object's `Unload` runs off the frame, so the new
 Load is deferred behind that release and starts at the viewer's position. The position is held for the
 new Engine until the old one's session is reset (`PlayerAdapter::hold_next_open`), so the outgoing
-demuxer never seeks there. Any other start over a live Engine is still refused. If the app is
-switched away before the new player has started, the suspend that takes the old Engine (or the
-old Experimental attempt) retires the outgoing play the same way. A second flip that lands before
+demuxer never seeks there. Any other start over a live Engine is still refused. Switching away
+while the request is resolving cancels the edit and preserves the playing item, its tracks and
+Up Next for the return. If the plan has already landed and its resume is still being prepared,
+the outgoing Feed keeps running until teardown. A refused resume restores the old play.
+A suspend during that preparation retires the outgoing play the same way as replacement. A second flip that lands before
 the first one's player has started closes what the first landing reserved off the frame; it never
 played, so it gets no `stopped`.
 

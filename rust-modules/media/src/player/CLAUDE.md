@@ -67,6 +67,13 @@ recovery's and still replaces it) with `Teardown::Replace` (the landed session k
 resources closed through `route::retire_replaced_play`, its object's `Unload` off the frame) and the start
 queued behind that release, and `begin_resume`'s open target waits in
 `PlayerAdapter::hold_next_open` until that teardown has reset the session.
+The queue, Up Next and the playing item stay available while a viewer edit resolves.
+Cancellation restores the running request's offers. An unplayable edit over a running Feed takes
+the same path before its verdict or identities can displace that play. The discarded plan's
+server resources are retired. A withdrawn edit leaves no pause goal for the next title.
+If a transcode resume is still being prepared,
+the outgoing Feed keeps its attempt address through the landing so the frame loop keeps pumping it.
+A refused resume before teardown restores that play and retires the unused landing.
 The one exception is a viewer who turned on Settings > Video & playback > Playback engine > Experimental
 (`UriEngine::On`, per profile, off by default): the route snapshots it into `ResolveEnv::uri_engine`,
 `OriginalRequest::uri_opt_in` carries it to the worker, `ProductQualifier` then answers the original
@@ -687,13 +694,14 @@ something.
   returned does not tear the Engine down (that teardown would join the Load on the frame
   thread): the pump raises the feed's Load-timeout flags (`FeedCommand::NoteFailure`) and the
   next frame's `load_failed` branch hands the play on, parking the Load. The app's loop pumps
-  only a started play, so the watch does not run between a landing and its start.
-  **A relayed play being replaced is not failing** (`route::relayed_play_replaced`: relayed, and a
-  play request pending, e.g. the player menu's Relay preset pick): the new request's
-  `begin_attempt` gave it a fresh `OpenRecovery`, so a refusal or a starvation of the OLD source
-  while the re-plan flies would otherwise run the new ladder to `fail_engine_for_good`. The pump's
-  `recover_failed_open` answers `OpenRecoveryRun::Flying` and holds the connecting state instead:
-  no relay notice, no fallback, no Error; the re-plan's landing decides what plays
+  only a started play. A re-plan that lands over a live Feed keeps that Feed addressed, so
+  the loop continues to pump it while the replacement prepares its resume.
+  **A relay disconnect during replacement belongs to the outgoing play.**
+  `route::relayed_play_replaced` checks the current play while the resolve is pending and the
+  held outgoing play after landing, until teardown. A preset pick can close the old source
+  immediately. Running the new request's fresh recovery ladder on that failure would call
+  `fail_engine_for_good`. Instead, `recover_failed_open` answers `OpenRecoveryRun::Flying`
+  and holds the connecting state without a relay notice, fallback or Error
   (`relay_handoff_pump_tests.rs`).
   **The ladder** (the order of `OpenRecovery::decide`): (1) a pending Original trial's
   rollback, which narrows the attempt first by the facet the refusal named, because its rebase, the next

@@ -294,3 +294,14 @@ mod relay_rig {
         );
     }
 }
+
+/// A two-episode queue with a subtitle row. The relay can convert VC-1, while
+/// Standard needs the server to do it, including a second decision at resume.
+fn reload_queue(request: &str, convert: bool) -> String {
+    if convert && request.contains("/decision?") {
+        return r#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"decision":"transcode","Stream":[{"streamType":1,"decision":"transcode"},{"streamType":2,"decision":"transcode"}]}]}]}]}}"#.into();
+    }
+    queue_body(request, true)
+        .replace("h264", if convert { "vc1" } else { "h264" })
+        .replace(r#""selected":true}"#, r#""selected":true},{"id":3,"streamType":3,"codec":"srt"}"#)
+}
