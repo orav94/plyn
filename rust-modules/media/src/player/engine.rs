@@ -5264,8 +5264,8 @@ mod audio_lead_in_tests {
 /// for good. Starfish's clock waits for audio, so `pres_fed` stays 0 and the video lane stops
 /// [`MAX_FEED_AHEAD_NS`] in; the audio lane dropped every AU as stale because each was more than
 /// [`AUDIO_STALE_AHEAD_NS`] past that video. These tests drive the real lanes through
-/// [`feed_both_lanes`] against the host feed seam, in the state a progressive start leaves:
-/// Play already issued, nothing presented (`pres_fed` 0, not [`PRES_NONE`]).
+/// [`feed_both_lanes`] against the host feed seam, with Play already issued and the clock reporting
+/// zero. The raw-start cases also cover the interval before the first report.
 #[cfg(test)]
 mod late_audio_start_tests {
     use super::*;

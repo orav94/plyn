@@ -1042,9 +1042,9 @@ pub use crate::feed_state::AUDIO_LEAD_IN_NS;
 // "ahead of the clock" would not be enough audio to start it).
 const _: () = assert!(AUDIO_LEAD_IN_NS < MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS);
 const _: () = assert!(AUDIO_LEAD_IN_NS > PRIME_AUDIO_NS);
-// Sentinel for FEED_SHARED.pres_fed meaning "no post-seek frame has presented yet" — the feed-ahead
+// Sentinel for FEED_SHARED.pres_fed meaning "no frame has presented since start or seek" — the feed-ahead
 // throttle treats it as feed-freely (don't compare the new fed pts against a stale pre-seek
-// presented position). Set on a seek; the first presented frame overwrites it with a real pts.
+// presented position). Set at reset and on a seek; the first presented frame overwrites it with a real pts.
 pub use crate::feed_state::PRES_NONE;
 
 
