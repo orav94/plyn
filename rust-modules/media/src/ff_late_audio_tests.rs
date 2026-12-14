@@ -1461,7 +1461,7 @@ fn audio_survives_a_growing_stream_array() {
         credential_gate: crate::curlio::CREDENTIAL_GATE,
         observer: super::test_support::demux_observer(), carry: None,
     };
-    let acquisition = SegmentAcquisition::for_cursor(None, super::test_support::demux_observer());
+    let acquisition = SegmentAcquisition::for_test(None, false, false, super::test_support::demux_observer());
     let result = unsafe {
         hls_demux_segment(&segment, &auth, &mut clock, p.run.video_lane(), &mut net, "aac", acquisition)
     };
