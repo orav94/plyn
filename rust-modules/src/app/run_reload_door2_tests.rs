@@ -1,0 +1,213 @@
+mod reload_door2 {
+    use super::*;
+    use player::PlaybackState;
+    use plx_media::{player, route};
+
+    const AT: i64 = 17_000_000_000;
+
+    fn picture(rig: &mut Rig, paused: bool) -> u32 {
+        play_relayed(rig, &mut 0);
+        let mut t = show_picture_at(rig, AT);
+        poll_until("relayed start did not settle", || {
+            relay_step(rig, &mut t);
+            route::control_phase_label() == "Stable"
+        });
+        if paused {
+            assert!(player::transport::set_transport_paused(
+                &mut rig.app.player.session,
+                &mut rig.app.adapters.player,
+                true,
+            ));
+            relay_step(rig, &mut t);
+            assert!(feed_paused() && rig.app.player.session.readout().paused());
+        }
+        t
+    }
+
+    fn flip_off(rig: &mut Rig) {
+        let paused = rig.app.player.session.readout().paused();
+        assert!(route::request_viewer_reconfigure(
+            &mut rig.app.player.session,
+            rig.app.runtime.metadata_mut(),
+            route::ViewerReconfigure::Relay(false),
+            Some(AT),
+            Some(paused),
+        ));
+        assert_eq!(
+            rig.app.player.session.reconfigure_pause_goal(),
+            Some(paused)
+        );
+    }
+
+    // The relay can play VC-1. Standard needs the server to convert it.
+    fn no_conversion(request: &str) -> String {
+        if request.contains("/decision?") {
+            return "!503".into();
+        }
+        reload_queue(request, true)
+    }
+
+    #[test]
+    fn an_unplayable_flip_keeps_the_running_play() {
+        let _serial = plx_base::testlock::serial();
+        let relay;
+        let Some(mut rig) = Rig::serving_with(no_conversion) else {
+            return;
+        };
+        relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        let mut t = picture(&mut rig, false);
+        let before = route::sess(&rig.app.player.session);
+        let old = rig.app.player.session.attempt_view().attempt();
+        relay.set_script(RelayScript::Declining(route::RelayReason::Busy));
+        flip_off(&mut rig);
+        poll_until("the refused conversion did not land", || {
+            relay_step(&mut rig, &mut t);
+            !route::play_pending()
+        });
+        let ps = &rig.app.player.session;
+        assert_eq!(
+            (
+                player::state(ps) == PlaybackState::Error,
+                route::has_url(ps),
+                route::is_relayed(ps),
+                route::relay_toggle(ps),
+                is_started(ps)
+            ),
+            (false, true, true, Some(true), Some(true)),
+            "after the failed flip: {:?}",
+            player::state(ps)
+        );
+        assert_eq!(route::sess(ps), before);
+        assert_eq!(ps.attempt_view().attempt(), old);
+        assert_eq!(ps.reconfigure_pause_goal(), None);
+        assert_eq!(route::control_phase_label(), "Stable");
+    }
+
+    #[test]
+    fn a_fresh_unplayable_request_still_shows_the_failure() {
+        let _serial = plx_base::testlock::serial();
+        let _relay;
+        let Some(mut rig) = Rig::serving_with(no_conversion) else {
+            return;
+        };
+        _relay = RelayRig::install(&mut rig, RelayScript::Declining(route::RelayReason::Busy));
+        rig.request();
+        rig.accept_start();
+        rig.release.send(()).unwrap();
+        let mut t = 0;
+        poll_until("fresh refusal did not land", || {
+            relay_step(&mut rig, &mut t);
+            !route::play_pending()
+        });
+        let ps = &rig.app.player.session;
+        assert_eq!(player::state(ps), PlaybackState::Error);
+        assert!(!route::has_url(ps));
+        assert!(route::play_refused(ps) || route::play_resolution_failed(ps));
+    }
+
+    #[test]
+    fn back_during_a_paused_flip_leaves_the_next_episode_playing() {
+        let _serial = plx_base::testlock::serial();
+        let _transport = TransportPaused::keep();
+        let _relay;
+        let Some(mut rig) = Rig::new() else { return };
+        _relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        let mut t = picture(&mut rig, true);
+        rig.hold_answers();
+        flip_off(&mut rig);
+        assert!(route::play_pending());
+        let back = back_from_dismissed_transport(&mut rig.app, t + 16);
+        step(&mut rig.app, &mut t, vec![back]);
+        rig.answer_held();
+        assert!(!route::play_pending());
+        assert!(!rig.app.adapters.player.is_live());
+        let after_back = rig.app.player.session.reconfigure_pause_goal();
+        assert!(route::request_play(
+            &mut rig.app.player.session,
+            rig.app.runtime.metadata_mut(),
+            plx_os::devcaps::caps(),
+            rig.sid,
+            "2",
+            "/library/parts/2/file.mkv",
+            "h264",
+            "aac",
+            "Next",
+            "",
+            None,
+            "",
+            0,
+        ));
+        let at_press = rig.app.player.session.reconfigure_pause_goal();
+        rig.accept_start();
+        poll_until("the next episode never started", || {
+            relay_step(&mut rig, &mut t);
+            is_started(&rig.app.player.session) == Some(true)
+        });
+        show_picture_at(&mut rig, AT);
+        let ps = &rig.app.player.session;
+        assert_eq!(route::cur_rk(ps), "2");
+        assert_eq!(
+            (after_back, at_press, feed_paused(), ps.readout().paused()),
+            (None, None, false, false),
+            "the new episode must start playing"
+        );
+    }
+
+    #[test]
+    fn a_released_relay_recovery_keeps_the_viewers_pause() {
+        let _serial = plx_base::testlock::serial();
+        let _transport = TransportPaused::keep();
+        let relay;
+        let Some(mut rig) = Rig::new() else { return };
+        relay = RelayRig::install(&mut rig, RelayScript::CutAfter(128));
+        let mut t = picture(&mut rig, true);
+        let old = rig.app.player.session.attempt_view().attempt();
+        let body = relay.read_stream(None, 256);
+        assert_eq!(body.len(), 128);
+        relay.set_script(RelayScript::Gone);
+        assert!(relay.read_stream(Some(128), 1).is_empty());
+        poll_until("paused recovery did not start", || {
+            relay_step(&mut rig, &mut t);
+            let ps = &rig.app.player.session;
+            !route::is_relayed(ps)
+                && is_started(ps) == Some(true)
+                && ps.attempt_view().attempt() != old
+        });
+        let ps = &rig.app.player.session;
+        assert_eq!(route::unpresented_resume_ns(ps), AT);
+        assert!(feed_paused() && ps.readout().paused());
+        assert_eq!(ps.reconfigure_pause_goal(), None);
+    }
+
+    #[test]
+    fn a_rejected_resume_restores_the_pause_without_a_pending_goal() {
+        let _serial = plx_base::testlock::serial();
+        let _transport = TransportPaused::keep();
+        let _relay;
+        let refuse = Arc::new(AtomicBool::new(false));
+        let gate = refuse.clone();
+        let Some(mut rig) = Rig::serving_with(move |r| {
+            if gate.load(Ordering::Acquire) {
+                no_conversion(r)
+            } else {
+                reload_queue(r, true)
+            }
+        }) else {
+            return;
+        };
+        _relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        let mut t = picture(&mut rig, true);
+        flip_off(&mut rig);
+        assert!(route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+        refuse.store(true, Ordering::Release);
+        relay_step(&mut rig, &mut t);
+        assert!(route::resume_flight_outstanding());
+        poll_until("refused resume did not settle", || {
+            relay_step(&mut rig, &mut t);
+            !route::resume_flight_outstanding()
+        });
+        let ps = &rig.app.player.session;
+        assert!(route::is_relayed(ps) && feed_paused() && ps.readout().paused());
+        assert_eq!(ps.reconfigure_pause_goal(), None);
+    }
+}
