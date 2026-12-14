@@ -687,7 +687,10 @@ impl OpenRecovery {
             RecoveryDecision::RetrySource => {
                 let mut o = match self.state {
                     State::Outage(o) => o,
-                    _ => Outage { since: facts.now_ms, offset_ns: facts.offset_ns, next: 0, stage: SourceStage::Waiting },
+                    State::Opening | State::Proving { .. } | State::Playing => Outage {
+                        since: facts.now_ms, offset_ns: facts.offset_ns, next: 0, stage: SourceStage::Waiting,
+                    },
+                    State::Flight { .. } | State::Failed => unreachable!("refusals are gated before decide"),
                 };
                 let elapsed = facts.now_ms.wrapping_sub(o.since);
                 o.stage = SourceStage::Waiting;
