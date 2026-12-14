@@ -83,11 +83,12 @@ def graded(lines):
     return result, printed.getvalue()
 
 
-def exact_flat_run(count=9):
+def exact_flat_run(count=9, buf_ms=18_000):
     lines = []
-    for n in range(1, count + 1):
+    for i in range(1, count + 1):
+        n = min(i, 64)
         lines.extend([
-            sample(500), window(n, n * 1000, n * 2000, 0, 1000),
+            sample(500, buf_ms=buf_ms), window(n, n * 1000, n * 2000, 0, 1000),
         ])
     return lines
 
@@ -190,8 +191,27 @@ class ExactFiniteEpisode(unittest.TestCase):
         ])
         self.assertEqual(result["disagree"], 0, printed)
 
-    def test_live_episode_keeps_all_entries_after_the_diagnostic_ring_would_wrap(self):
-        result, printed = graded(exact_flat_run(65))
+    def test_trim_uses_both_reserves_and_never_revives_discarded_samples(self):
+        lines = [
+            sample(750, buf_ms=5400), window(1, 1500, 2000, 0, 1500),
+            sample(500, buf_ms=5400), window(2, 2500, 4000, 0, 1500),
+            sample(500, buf_ms=5400), window(3, 3500, 6000, 0, 1500),
+            sample(1750, buf_ms=3900), window(4, 7000, 8000, 1500, 3500),
+            sample(500, buf_ms=4900), window(4, 6500, 8000, 1500, 3500),
+            sample(500, buf_ms="none"), window(5, 7500, 10000, 1500, 3500),
+            sample(500, buf_ms=2000), window(6, 8500, 12000, 1500, 3500, sur=0),
+            sample(500, buf_ms=2000), window(2, 2000, 4000, 0, 1000),
+            sample(500, buf_ms=8000), window(3, 3000, 6000, 0, 1000),
+        ]
+        result, printed = graded(lines)
+        self.assertEqual(result["disagree"], 0, printed)
+        self.assertEqual(result["checked"], 9)
+        lines[-1] = window(4, 4000, 8000, 0, 1000)
+        result, printed = graded(lines)
+        self.assertIn("certified event stream", printed)
+
+    def test_live_window_is_bounded_even_when_the_reserve_exceeds_the_ring(self):
+        result, printed = graded(exact_flat_run(65, buf_ms=150_000))
         self.assertEqual(result["disagree"], 0, printed)
         self.assertEqual(result["checked"], 65)
 
