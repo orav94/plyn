@@ -1222,3 +1222,45 @@ fn a_relayed_cut_after_a_seek_is_reopened_when_video_was_queued_since_the_last_c
     assert_eq!((landed.pts_ms, landed.key), (second as i64 * GROUP_MS, true), "on its group's keyframe");
     assert!(!FEED_SHARED.demux_io_failed.load(Ordering::Acquire), "no transport failure");
 }
+
+/// The same zero-origin access units must reach both lanes byte for byte with
+/// the relay's fixed slots, including its first keyframe at zero.
+#[test]
+#[ignore = "needs host FFmpeg and the ffmpeg CLI"]
+fn zero_origin_relay_preserves_the_source_clock_and_payloads() {
+    let _g = plx_base::testlock::serial();
+    let Some(fx) = fixture("zero-origin") else { return };
+    let layout = fixed_layout(&fx.source, Padding::Small, 0);
+    let read = |bytes, relayed| {
+        arm(2, -1);
+        let relay = Relay::start(bytes, Misbehave::default());
+        let origin = plx_plex::plex::Origin::http("127.0.0.1", i32::from(relay.port));
+        let mut lanes = Lanes::start_as(origin, "/v1/s/fixture/stream.mkv", Caps::Wide, relayed);
+        let until = Instant::now() + DEADLINE;
+        while !lanes.finished() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!lanes.events.lock().unwrap().contains("the stream's clock starts at"));
+        let mut packets = Vec::new();
+        for lane in [&mut lanes.video, &mut lanes.audio] {
+            loop {
+                let node = plx_play_feed::aq::aq_pop(&mut **lane, std::ptr::null_mut());
+                if node.is_null() { break; }
+                let (es, key, pts, len, data) = unsafe { plx_play_feed::aq::au_fields(node) };
+                let bytes = unsafe { std::slice::from_raw_parts(data, len as usize) }.to_vec();
+                unsafe { libc::free(node as *mut c_void) };
+                packets.push((es, key, pts, bytes));
+            }
+        }
+        assert!(matches!(packets.first(), Some((1, 1, 0, _))));
+        assert!(packets.iter().any(|p| p.0 == 2));
+        packets
+    };
+    let source = read(fx.source, false);
+    let fixed = read(layout.bytes, true);
+    assert_eq!(source.len(), fixed.len());
+    for (i, (a, b)) in source.iter().zip(&fixed).enumerate() {
+        assert!(a == b, "access unit {i} changed");
+    }
+}
