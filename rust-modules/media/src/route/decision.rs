@@ -13889,10 +13889,33 @@ pub fn pump_play(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata
         // session must not also install the encoder as an active stop owner.
         plan.tsession.clear();
     }
-    let resume_ns = {
+    let mut resume_ns = {
         let mut resume = PLAY_RESUME.lock().unwrap_or_else(|e| e.into_inner());
         take_resume_for(&mut resume, gen)
     };
+    if ps.replaced_play.resolving.is_some() && crate::player::is_started(ps) == Some(true) {
+        // The request's unpresented resume is the press, not evidence about the
+        // outgoing Engine. Its last sample and any newer seek belong to this frame.
+        use crate::player::{attempt_view::Backend, PlaybackState};
+        let (position, paused) = match ps.attempt_view().backend() {
+            Some(Backend::Feed) => (
+                ps.readout().unconfirmed_seek_target().or_else(|| crate::player::playpos_ns(ps)),
+                Some(ps.readout().paused()),
+            ),
+            Some(Backend::Uri) => (
+                crate::player::intended_pos_known_ns(ps),
+                match ps.attempt_view().facts().status {
+                    Some(PlaybackState::Paused) => Some(true),
+                    Some(PlaybackState::Playing) => Some(false),
+                    _ => None,
+                },
+            ),
+            None => (None, None),
+        };
+        if let Some(paused) = paused { ps.set_reconfigure_pause_goal(paused); }
+        resume_ns = position.filter(|ns| *ns >= 0).unwrap_or(resume_ns);
+        ps.requested_resume_ns = resume_ns;
+    }
     // A preview's trace_generation is the placeholder 0 (request_play_inner never asked
     // report::requested() for a real one), so it must not overwrite the funnel's active
     // generation here — doing so would misattribute whatever telemetry a genuinely active,
