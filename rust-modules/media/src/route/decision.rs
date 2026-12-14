@@ -207,8 +207,9 @@ pub struct PlaybackSession {
     /// then [`spend_confirmed_picks`]): one typed effect per confirmed start, the session's hand-off to
     /// the metadata owner it has no handle on.
     confirmed_pick_spends: Vec<PickSpend>,
-    /// Viewer pause goal captured for an explicit same-item reconfiguration. The physical Feed
-    /// hold is executor state and cannot describe a URI attempt's viewer intent.
+    /// The next start's transport goal for a viewer edit, recovery or claim.
+    /// It survives a continuation of that request, never cancellation or a fresh play.
+    /// A physical Feed hold alone cannot describe the viewer's intent.
     reconfigure_pause_goal: Option<bool>,
     /// What the reload door must put back if the viewer cancels or preparation fails.
     /// Owned by the main thread and never copied into a screen publication.
@@ -9957,6 +9958,9 @@ impl BeforeEdit {
     }
 
     fn restore(self, ps: &mut PlaybackSession) {
+        // The running play already has its own transport state. This also
+        // clears the saved session's goal if a landed resume is later refused.
+        ps.clear_reconfigure_pause_goal();
         ps.backend_policy = self.policy;
         ps.planned_feed_offer = self.planned;
         ps.planned_feed_purpose = self.purpose;
@@ -10039,8 +10043,8 @@ pub fn restore_unstarted_replacement(ps: &mut PlaybackSession,
 /// The retirement record in [`Replacement`]. An unplayable viewer edit over a running
 /// Feed is cancelled before the landing takes these identities. If a previous
 /// landing was still waiting for its start, that landing is retired too.
-/// If resume preparation fails while the
-/// Engine still runs, [`restore_unstarted_replacement`] instead returns ownership to
+/// If resume preparation fails while the Engine still runs,
+/// [`restore_unstarted_replacement`] instead returns ownership to
 /// that Engine and closes only the unused landing.
 ///
 /// **The play a re-plan replaced while its Engine still runs**: the reload door's landing over a live
@@ -12945,6 +12949,8 @@ fn request_play_with_queue(
     } else {
         // A different request superseded the edit. It owns its ordinary reset.
         ps.replaced_play.resolving = None;
+        // A retry carries this play's goal, including a recovery after release.
+        if retry.is_none() { ps.clear_reconfigure_pause_goal(); }
     }
     let repeated_edit = reconfiguring && trace_generation.is_some();
     let continuing = repeated_edit || same_episode_feed_retry
@@ -13736,6 +13742,7 @@ pub fn item_sid(sid: ServerId) -> ServerId {
 
 /// Supersede an in-flight resolve (BACK during a load). The landing is dropped by generation.
 pub fn cancel_play(ps: &mut PlaybackSession) {
+    ps.clear_reconfigure_pause_goal();
     PLAY_GEN.fetch_add(1, Ordering::SeqCst);
     PLAY_BUSY.store(false, Ordering::SeqCst);
     let abandoned = PLAY_SLOT.lock().unwrap_or_else(|e| e.into_inner()).take();
