@@ -191,6 +191,21 @@ The outcome is recorded on the plan (`Plan::relay`), with whether the contract s
 
 ### A relayed play
 
+When the answer offers `"sparse": 1` and a valid fixed layout, the reader requests
+`stream.mkv?pad=skip` with `Range: bytes=0-`, then asks for each successive slot on the
+same connection. It checks each 206 against the requested byte, response length and
+advertised file size. The reader rebuilds the trailing Matroska Voids locally, so only
+the content counts towards network progress. Seeking into padding downloads the rest
+of that region. With ten-million-byte slots every two seconds the dense stream costs
+40 Mbit/s at normal speed, while short ranges follow the encoded content. An older
+relay receives ordinary requests. A relay that advertises short ranges but returns
+the full remaining file before the last region switches that reader to dense playback.
+
+A cold group can take seven seconds to produce its response head. This wait counts
+towards the reader's eight seconds of silence, including the first body byte. A stale
+kept connection can redial inside that deadline without spending the reader's reopen.
+A close after the full seven seconds uses the ordinary relayed reopen allowance.
+
 - **When a play ends or is replaced**, the ordered stop worker sends
   `GET /v1/close?session=<id>` to the relay that accepted the open after the play's Plex
   reports and resource cleanup. The abandonment worker retires unused opens. The close

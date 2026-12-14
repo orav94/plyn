@@ -1529,6 +1529,7 @@ fn http_stream_plain_impl(
         &mut gate,
         None,
         still_valid,
+        None,
     );
     let end = match opened {
         Err(HttpOpenError::Status(status)) => StreamEnd::Status(u16::try_from(status).unwrap_or(0)),
@@ -1635,6 +1636,33 @@ fn http_open_with_timeouts_and_body(
         checkpoint,
         body,
         None,
+        None,
+    )
+}
+
+/// A credential-free plaintext range with no redirects. A stale kept socket
+/// can redial immediately. Once the peer has had its entire production window
+/// a close belongs to the reader's retry policy, even on a kept socket.
+pub fn http_open_fixed_range(
+    hs: *mut HttpStream,
+    origin: &crate::net::origin::Origin,
+    path: &str,
+    start: i64,
+    deadline: Instant,
+    redial_until: Instant,
+    gate: redirect::CredentialGate,
+) -> Result<(), HttpOpenError> {
+    use std::ffi::CString;
+    if origin.is_tls() || !gate(origin, path, &[]) {
+        return Err(HttpOpenError::Stopped);
+    }
+    let host = CString::new(origin.host()).map_err(|_| HttpOpenError::Transport)?;
+    let path = CString::new(path).map_err(|_| HttpOpenError::Transport)?;
+    let extra = CString::new(format!("Range: bytes={start}-\r\n")).map_err(|_| HttpOpenError::Transport)?;
+    http_open_with_timeouts_and_body_guarded(
+        hs, host.as_ptr(), origin.port() as c_int, path.as_ptr(), extra.as_ptr(), "GET",
+        CONNECT_TIMEOUT_MS, MEDIA_RECV_TIMEOUT_MS, MEDIA_SEND_TIMEOUT_MS, Some(deadline),
+        true, &mut NoCheckpoint, None, None, Some(redial_until),
     )
 }
 
@@ -1654,6 +1682,7 @@ fn http_open_with_timeouts_and_body_guarded(
     checkpoint: &mut dyn Checkpoint,
     body: Option<&[u8]>,
     pre_send_valid: Option<&(dyn Fn() -> bool + Sync)>,
+    redial_until: Option<Instant>,
 ) -> Result<(), HttpOpenError> {
     if pre_send_valid.is_some_and(|f| !f()) {
         if !hs.is_null() {
@@ -1739,6 +1768,9 @@ fn http_open_with_timeouts_and_body_guarded(
                     // Never consume the latch here: a teardown that lands after the reuse send
                     // would otherwise look like a later session and dial a socket it cannot reach.
                     close_owned(hs);
+                    if redial_until.is_some_and(|until| Instant::now() >= until) {
+                        return Err(HttpOpenError::Transport);
+                    }
                     hs.reset_request_fields();
                     if hs.interrupted() {
                         return Err(HttpOpenError::Aborted);

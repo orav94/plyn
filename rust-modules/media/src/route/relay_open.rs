@@ -440,6 +440,18 @@ pub struct RelayedPlay {
     pub height: u32,
 }
 
+impl From<&RelayAccepted> for RelayedPlay {
+    fn from(accepted: &RelayAccepted) -> Self {
+        Self {
+            sparse: accepted.sparse,
+            session: accepted.session.clone(),
+            preset: accepted.preset.clone(),
+            width: accepted.width,
+            height: accepted.height,
+        }
+    }
+}
+
 /// An open that was sent and did not end in a relayed play.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayRefusal {
