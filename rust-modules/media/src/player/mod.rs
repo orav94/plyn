@@ -2381,7 +2381,9 @@ pub fn speeds_within(fps: f64, max_fps: f64) -> Vec<i32> {
 /// picture is not playing at.
 pub(crate) fn session_rate_for(ps: &mut crate::route::PlaybackSession) -> i32 {
     let want = play_rate_permille(ps);
-    if want == RATE_NORMAL { return RATE_NORMAL; }
+    // A hero preview always plays at Normal. It inherited the film's pick,
+    // so it has no viewer speed change to remember or announce.
+    if want == RATE_NORMAL || crate::route::is_preview(ps) { return RATE_NORMAL; }
     let offer = feed_speed_offer(ps);
     let rate = session_rate(want, &offer);
     if rate != want {

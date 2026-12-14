@@ -20,8 +20,9 @@
 //!
 //! The speed members follow their writers. `play_rate_permille` is the OFFERED rate: what the next
 //! Load plays at, which `session_rate_for` lowers to 1x when this playback does not offer the
-//! viewer's pick. It is not the viewer's intent, which is the session's `requested_rate_permille`
-//! and survives that downgrade. `rate_reload` is the one-shot the pump takes with the seek that
+//! viewer's pick. That downgrade resets the session's `requested_rate_permille` and queues one
+//! Normal notice. A hero preview plays at 1x without changing or announcing the film's pick.
+//! `rate_reload` is the one-shot the pump takes with the seek that
 //! carries a speed change (read it, then step `RateReloadTaken`). `start_queued` is the release
 //! machine's answer, stepped by `PlayerAdapter::release_step` after every step of the machine.
 

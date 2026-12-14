@@ -12990,8 +12990,8 @@ fn request_play_with_queue(
         Some((ViewerReconfigure::RelayPreset(_), _)) => Some(true),
         _ => None,
     }.and_then(|on| ps.relay_toggle.as_ref().map(|toggle| (toggle.rating_key.clone(), on)));
-    // Re-snapshot the flip on a contract retry, without repeating the press's
-    // preference write or overwriting the pause goal a second time.
+    // A contract retry carries the override without reapplying the edit
+    // or overwriting the pause goal.
     if let Some((change, paused)) = viewer_reconfigure.filter(|_| !repeated_edit) {
         ps.set_reconfigure_pause_goal(paused);
         match change {
