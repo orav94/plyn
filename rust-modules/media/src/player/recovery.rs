@@ -1078,6 +1078,17 @@ mod tests {
         RecoveryEffect::ConfirmRefusal { facet, evidence: Evidence::Proof }
     }
 
+    // The baseline has no Stall variant yet. Check the emitted evidence by name
+    // so this regression compiles before the machine gains the new variant.
+    fn assert_stall(effects: &[RecoveryEffect], next: RecoveryEffect) {
+        let [RecoveryEffect::ConfirmRefusal { facet, evidence }, action] = effects else {
+            panic!("expected a stall and its recovery action: {effects:?}");
+        };
+        assert_eq!(facet, &opus6());
+        assert_eq!(action, &next);
+        assert_eq!(format!("{evidence:?}"), "Stall");
+    }
+
     fn named(facet: Facet) -> RecoveryEffect {
         RecoveryEffect::ConfirmRefusal { facet, evidence: Evidence::Named }
     }
@@ -2144,8 +2155,8 @@ mod tests {
             run(&mut m, refused(LoadRefusal::Stalled, names_opus(facts(false, auto, true)))).1
         };
         let read_out = RecoveryEffect::ShowError { refusal: LoadRefusal::Stalled };
-        assert_eq!(stalled(false), [named(opus6()), read_out], "the write is asked for, the rung is the read-out");
-        assert_eq!(stalled(true), [named(opus6()), RecoveryEffect::StartAutoHls]);
+        assert_stall(&stalled(false), read_out);
+        assert_stall(&stalled(true), RecoveryEffect::StartAutoHls);
     }
 
     #[test]
@@ -2268,9 +2279,9 @@ mod tests {
             let mut m = OpenRecovery::new(Arc::new(opus_start().without(&opus6())));
             run(&mut m, refused(LoadRefusal::Stalled, names_opus(facts(pending, auto, true)))).1
         };
-        assert_eq!(stalled(false, false), [named(opus6()), RecoveryEffect::ShowError { refusal: LoadRefusal::Stalled }]);
-        assert_eq!(stalled(true, false), [named(opus6()), RecoveryEffect::Rollback]);
-        assert_eq!(stalled(false, true), [named(opus6()), RecoveryEffect::StartAutoHls]);
+        assert_stall(&stalled(false, false), RecoveryEffect::ShowError { refusal: LoadRefusal::Stalled });
+        assert_stall(&stalled(true, false), RecoveryEffect::Rollback);
+        assert_stall(&stalled(false, true), RecoveryEffect::StartAutoHls);
     }
 
     /// A machine in each state, built through its own events: `Opening`, `Proving` (the facet flight
@@ -2599,7 +2610,7 @@ mod tests {
     fn a_named_native_audio_refusal_reports_that_audio() {
         let mut m = OpenRecovery::new(opus_start());
         let (_, fx) = run(&mut m, refused(LoadRefusal::Stalled, names_opus(facts(false, false, true))));
-        assert_eq!(fx, [named(opus6()), RecoveryEffect::ConvertFacet { facet: opus6(), flight: 1 }]);
+        assert_stall(&fx, RecoveryEffect::ConvertFacet { facet: opus6(), flight: 1 });
         run(&mut m, landed());
         let (_, fx) = run(&mut m, RecoveryEvent::FirstPicture);
         assert_eq!(fx, [recovered(Rung::Facet, LoadRefusal::Stalled, Some(opus6()))]);

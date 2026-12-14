@@ -4163,12 +4163,29 @@ mod flight_tests {
         })
     }
 
-    /// **Issue #1567 (Auto 5.1 DTS stall)**: when a TV's table announces DTS without a working
-    /// decoder (Realtek `k8lpn2` webOS 10), Starfish accepts initial AUs up to feed-ahead and
-    /// stalls silently at 0 fps. `native_stall` fires after 4 s, converts the audio while keeping
-    /// video copied, and persists `(build, "dts", 6)` so future surround DTS plays convert from frame 0.
+    /// Drive the real watchdog through the audio-only conversion, stopping before
+    /// the replacement Engine has shown a picture.
+    fn convert_stalled_dts(rig: &mut Rig) {
+        rig.flight.begin_attempt(&rig.ps);
+        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
+        assert!(start.audio_supports("dca", 6));
+        FlightRig::plan_on(&mut rig.ps, start);
+        FlightRig::declare_audio(&mut rig.ps, "dca", 6);
+        let epoch = engine_epoch(rig);
+
+        arm_stalled_native_dts(rig, 6);
+        let log = drive_native_stall(rig);
+        assert!(log.contains("native audio: STALL, no picture"), "{log}");
+        assert!(crate::route::flight_outstanding(), "must dispatch a conversion flight");
+
+        rig.frames_until("the conversion's landing", |_| !crate::route::flight_outstanding());
+        assert_dts_converted_in_one_flight(rig, epoch);
+    }
+
+    /// Issue #1567: a silent stall still converts this play. One clean rescue
+    /// alone cannot change the next play's native DTS capabilities.
     #[test]
-    fn a_native_dts_stall_converts_the_audio_and_remembers_the_refusal() {
+    fn a_native_dts_stall_rescued_once_leaves_the_next_start_native() {
         let mut rig = Rig::new(40);
         let _watch = StallWatchGuard::enter();
         let _set = plx_os::devcaps::firmware_on_this_thread_for_test(
@@ -4177,30 +4194,65 @@ mod flight_tests {
             (*measured_dts_start()).clone(),
         );
         let _session = plx_plex::plex::session::TempSession::new("dts-stall-auto-6ch");
-        rig.flight.begin_attempt(&rig.ps);
-        FlightRig::plan_on(&mut rig.ps, plx_os::devcaps::caps());
-        FlightRig::declare_audio(&mut rig.ps, "dca", 6);
-        let epoch = engine_epoch(&mut rig);
+        convert_stalled_dts(&mut rig);
+        first_picture(&mut rig);
 
-        arm_stalled_native_dts(&mut rig, 6);
-        let log = drive_native_stall(&mut rig);
-        assert!(log.contains("native audio: STALL, no picture"), "{log}");
-        assert!(crate::route::flight_outstanding(), "must dispatch a conversion flight");
-
-        rig.frames_until("the conversion's landing", |_| !crate::route::flight_outstanding());
-        assert_dts_converted_in_one_flight(&mut rig, epoch);
-
-        plx_base::storage_worker::drain_for_test();
+        let rows = recorded_refusals();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(!rows[0].applies(), "one stall taught the install: {rows:?}");
+        assert_eq!(rows[0].proofs, Some(1));
         let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
-        assert!(!start.audio_supports("dca", 6), "next play must convert 5.1 DTS");
-        assert!(start.audio_supports("dca", 2), "5.1 refusal leaves stereo bound intact");
-        assert!(!start.forced_feeds_audio_track("dca", 6));
+        assert!(start.audio_supports("dca", 6), "the next play still tries native DTS");
+        assert!(start.audio_supports("dca", 2));
+        assert!(start.forced_feeds_audio_track("dca", 6));
     }
 
-    /// **Issue #1567 (Stereo DTS stall)**: once a surround stall narrows `dts<=2`, a subsequent
-    /// stereo DTS stall must still be watched (`channels > 0`): under Auto it removes `dts`
-    /// completely from `start_caps`; under Force Direct Play it falls through to in-app PCM decode
-    /// without contacting PMS.
+    #[test]
+    fn a_native_dts_stall_without_a_rescue_records_nothing() {
+        let mut rig = Rig::new(40);
+        let _watch = StallWatchGuard::enter();
+        let _set = plx_os::devcaps::firmware_on_this_thread_for_test(
+            "ponytail-paparoa",
+            "10.2.1-5205",
+            (*measured_dts_start()).clone(),
+        );
+        let _session = plx_plex::plex::session::TempSession::new("dts-stall-no-picture");
+        convert_stalled_dts(&mut rig);
+        let rows = recorded_refusals();
+        assert!(rows.is_empty(), "a conversion without a picture taught the install: {rows:?}");
+    }
+
+    #[test]
+    fn two_native_dts_stall_rescues_change_the_third_start() {
+        use plx_plex::plex::session;
+        let mut remembered: Option<std::sync::Arc<session::Session>> = None;
+        for proofs in 1..=2 {
+            // Each Play has a new Engine and ladder. Only the install record survives.
+            let mut rig = Rig::new(40);
+            let _watch = StallWatchGuard::enter();
+            let _set = plx_os::devcaps::firmware_on_this_thread_for_test(
+                "fw", "B", (*measured_dts_start()).clone(),
+            );
+            let _session = session::TempSession::new("dts-stall-two-plays");
+            if let Some(previous) = remembered.take() {
+                session::save(&previous);
+            }
+            convert_stalled_dts(&mut rig);
+            assert_eq!(rig.ps.open_recovery().phase(), super::super::recovery::Phase::Proving);
+            first_picture(&mut rig);
+            let rows = recorded_refusals();
+            assert_eq!(rows, [dts_row(proofs)]);
+            assert_eq!(rows[0].applies(), proofs == 2);
+            let record = session::peek();
+            let start = plx_os::devcaps::start_caps(&record.applied_refusals());
+            assert_eq!(start.audio_supports("dca", 6), proofs == 1);
+            assert!(start.audio_supports("dca", 2));
+            remembered = Some(record);
+        }
+    }
+
+    /// **Issue #1567 (Stereo DTS stall)**: under Auto the current attempt loses DTS.
+    /// Force decodes in the app without contacting PMS. Neither stall alone changes the next start.
     #[test]
     fn a_stereo_native_dts_stall_removes_dts_under_auto_and_decodes_in_app_under_force() {
         {
@@ -4228,8 +4280,8 @@ mod flight_tests {
 
             plx_base::storage_worker::drain_for_test();
             let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
-            assert!(!start.audio_has("dts"), "stereo DTS refusal removes dts completely");
-            assert!(!start.forced_admits_dts());
+            assert!(start.audio_has("dts"), "no picture proved the stereo DTS stall");
+            assert!(start.forced_admits_dts());
         }
 
         {
@@ -4262,15 +4314,13 @@ mod flight_tests {
 
             plx_base::storage_worker::drain_for_test();
             let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
-            assert!(!start.audio_has("dts"), "stereo DTS refusal also persists under Force");
+            assert!(start.audio_has("dts"), "Force has no conversion proof");
         }
     }
 
-    /// **Issue #1567 (Force Direct Play 5.1 DTS stall)**: must not silently spin or show a generic
-    /// error; names `DTS` in `ForcedFailure::Audio`, persists `(build, "dts", 6)`, and refuses
-    /// subsequent Forced 5.1 DTS plays up-front before `Load`.
+    /// Issue #1567: Force still names DTS, but has no conversion to prove a refusal.
     #[test]
-    fn a_forced_surround_dts_stall_names_dts_and_persists_the_refusal() {
+    fn a_forced_surround_dts_stall_names_dts_without_teaching_the_install() {
         let mut rig = forced_dts_rig(6);
         let _watch = StallWatchGuard::enter();
         let _set = plx_os::devcaps::firmware_on_this_thread_for_test(
@@ -4298,12 +4348,11 @@ mod flight_tests {
             rig.flight.requests()
         );
 
-        plx_base::storage_worker::drain_for_test();
+        assert!(!rig.ps.readout().native_audio_refused(), "the watchdog edge was taken");
+        let rows = recorded_refusals();
+        assert!(rows.is_empty(), "Force has no rescue: {rows:?}");
         let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
-        assert!(
-            !start.forced_feeds_audio_track("dca", 6),
-            "next Forced 5.1 DTS play must refuse up-front before Load"
-        );
+        assert!(start.forced_feeds_audio_track("dca", 6));
     }
 
     /// **Slow `loadCompleted` guard**: while `eng.stage == Stage::Loading`, `tick_presentation` does
