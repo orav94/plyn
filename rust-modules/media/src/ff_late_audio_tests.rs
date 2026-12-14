@@ -1484,7 +1484,27 @@ fn audio_survives_a_growing_stream_array() {
 #[ignore = "needs host FFmpeg and the ffmpeg CLI"]
 fn matroska_clock_starts_at_zero_and_seeks_back_to_the_first_keyframe() {
     let _g = plx_base::testlock::serial();
-    for offset in [3600, 10] {
+    check_matroska_clock(&[3600, 10], false);
+}
+
+#[test]
+#[ignore = "needs host FFmpeg and the ffmpeg CLI"]
+fn matroska_cover_preserves_offset_rebase_and_seek() {
+    let _g = plx_base::testlock::serial();
+    check_matroska_clock(&[3600], true);
+}
+
+fn attach_cover(cmd: &mut Command, dir: &Path) {
+    let cover = dir.join("cover.jpg");
+    assert!(Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=32x32",
+            "-frames:v", "1", "-threads", "1"])
+        .arg(&cover).status().unwrap().success());
+    cmd.arg("-attach").arg(cover).args(["-metadata:s:t", "mimetype=image/jpeg"]);
+}
+
+fn check_matroska_clock(offsets: &[i32], cover: bool) {
+    for &offset in offsets {
         let mut first = None;
         let mut fixture = None;
         for seek in [-1, 0] {
@@ -1493,9 +1513,13 @@ fn matroska_clock_starts_at_zero_and_seeks_back_to_the_first_keyframe() {
                 if let Some(bytes) = &fixture {
                     std::fs::write(&out, bytes).unwrap();
                 } else {
-                    assert!(Command::new("ffmpeg").args(["-nostdin", "-v", "error", "-i"])
-                        .arg(generate_ordinary(dir)).args(["-c", "copy", "-output_ts_offset", &offset.to_string()])
-                        .arg(&out).status().unwrap().success());
+                    let mut cmd = Command::new("ffmpeg");
+                    cmd.args(["-nostdin", "-v", "error", "-i"]).arg(generate_ordinary(dir))
+                        .args(["-c", "copy", "-output_ts_offset", &offset.to_string()]);
+                    if cover {
+                        attach_cover(&mut cmd, dir);
+                    }
+                    assert!(cmd.arg(&out).status().unwrap().success());
                     fixture = Some(std::fs::read(&out).unwrap());
                 }
                 out
@@ -1524,14 +1548,29 @@ fn matroska_clock_starts_at_zero_and_seeks_back_to_the_first_keyframe() {
 #[ignore = "needs host FFmpeg and the ffmpeg CLI"]
 fn matroska_audio_delay_does_not_move_video_below_zero() {
     let _g = plx_base::testlock::serial();
+    check_audio_delay(false);
+}
+
+#[test]
+#[ignore = "needs host FFmpeg and the ffmpeg CLI"]
+fn matroska_cover_preserves_zero_video_with_delayed_audio() {
+    let _g = plx_base::testlock::serial();
+    check_audio_delay(true);
+}
+
+fn check_audio_delay(cover: bool) {
     let Some(mut p) = prepare_with("delayed-clock", |dir| {
         let out = dir.join("delay.mkv");
-        assert!(Command::new("ffmpeg")
+        let mut cmd = Command::new("ffmpeg");
+        cmd
             .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i",
                 "color=s=320x180:r=25:d=8,noise=alls=20:allf=t+u"])
             .args(["-itsoffset", "1.5", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=6"])
-            .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-b:v", "500k", "-c:a", "eac3"])
-            .arg(&out).status().unwrap().success());
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-b:v", "500k", "-c:a", "eac3"]);
+        if cover {
+            attach_cover(&mut cmd, dir);
+        }
+        assert!(cmd.arg(&out).status().unwrap().success());
         out
     }) else { return };
     assert!((1.49..=1.51).contains(&p.first_audio_s));
