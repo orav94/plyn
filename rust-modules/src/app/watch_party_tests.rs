@@ -539,7 +539,7 @@ mod room_player {
             _ => ("404 Not Found", String::new()),
         });
         plx_plex::plex::reset_servers_for_test();
-        let sid = plx_plex::plex::register_for_test("film", "127.0.0.1", pms.port, "t", "m1");
+        let sid = plx_plex::plex::register_for_test("m1", "127.0.0.1", pms.port, "t", "c-film");
         assert!(plx_plex::plex::set_current(sid));
         let mut app = run::lifecycle_regression_tests::app();
         let mut party = rig(Some(BASE));
