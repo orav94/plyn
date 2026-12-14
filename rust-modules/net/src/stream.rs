@@ -1191,6 +1191,22 @@ pub fn http_open_with_body_checkpoint(
     checkpoint: &mut dyn Checkpoint,
     body: &[u8],
 ) -> c_int {
+    http_open_control(hs, host, port, path, extra, method, checkpoint, Some(body), None)
+}
+
+/// A one-shot control request, including optional POST data, sharing the caller's body deadline.
+#[allow(clippy::too_many_arguments)]
+pub fn http_open_control(
+    hs: *mut HttpStream,
+    host: *const c_char,
+    port: c_int,
+    path: *const c_char,
+    extra: *const c_char,
+    method: &str,
+    checkpoint: &mut dyn Checkpoint,
+    body: Option<&[u8]>,
+    deadline: Option<Instant>,
+) -> c_int {
     if matches!(checkpoint.check(), Flow::Stop) {
         if !hs.is_null() {
             unsafe { close_owned(&*hs) };
@@ -1207,10 +1223,10 @@ pub fn http_open_with_body_checkpoint(
         CONNECT_TIMEOUT_MS,
         MEDIA_RECV_TIMEOUT_MS,
         MEDIA_SEND_TIMEOUT_MS,
-        None,
+        deadline,
         false,
         checkpoint,
-        Some(body),
+        body,
     ))
 }
 
@@ -1233,6 +1249,7 @@ pub fn http_open_with_body_cancellable(
 /// [`http_open`] with the whole-chain connect and stalled-I/O ceiling selected by the caller.
 /// Candidate discovery is the one caller that knows whether a connection is local or remote; the
 /// ordinary request path keeps [`CONNECT_TIMEOUT_MS`] and never infers a tier from an address.
+#[allow(clippy::too_many_arguments)]
 pub fn http_open_probe(
     hs: *mut HttpStream,
     host: *const c_char,
@@ -1241,6 +1258,7 @@ pub fn http_open_probe(
     extra: *const c_char,
     method: &str,
     timeout_ms: c_int,
+    deadline: Instant,
 ) -> c_int {
     legacy_open_result(http_open_with_timeouts(
         hs,
@@ -1252,7 +1270,7 @@ pub fn http_open_probe(
         timeout_ms,
         timeout_ms,
         timeout_ms,
-        None,
+        Some(deadline),
         false,
         &mut NoCheckpoint,
     ))
