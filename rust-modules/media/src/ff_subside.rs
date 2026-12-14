@@ -791,6 +791,122 @@ mod tests {
     /// side-read over a local HTTP listener with the clock `offset 2 s`, `disp_base 1 s`, so the
     /// assumed mapping gives `delta = +1 s` and the cue must land at 0.0 s in the store.
     ///
+    fn side_movie(seconds: usize, gop: &str) -> Vec<u8> {
+        let dir = std::env::temp_dir().join(format!("plx-side-pauses-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut text = String::new();
+        for t in 1..seconds {
+            let stamp = format!("00:{:02}:{:02}", t / 60, t % 60);
+            text.push_str(&format!("{t}\n{stamp},050 --> {stamp},950\ncue-{t:03}\n\n"));
+        }
+        std::fs::write(dir.join("t.srt"), text).unwrap();
+        let status = std::process::Command::new("ffmpeg")
+            .current_dir(&dir)
+            .args(["-y", "-v", "error", "-f", "lavfi", "-i", &format!("testsrc2=s=320x180:r=10:d={seconds}")])
+            .args(["-i", "t.srt", "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-crf", "17"])
+            .args(["-g", gop, "-sc_threshold", "0", "-c:s", "srt", "out.mkv"])
+            .status().unwrap();
+        assert!(status.success());
+        let body = std::fs::read(dir.join("out.mkv")).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        body
+    }
+
+    #[test]
+    #[ignore = "needs the bundled host FFmpeg and system ffmpeg"]
+    fn four_paused_socket_closes_still_deliver_the_next_cue() {
+        use plx_play_feed::side_reader;
+        use plx_playback_contract::subtitle::Spec;
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+
+        let _g = plx_base::testlock::serial();
+        let _ffmpeg = plx_media_codecs::host_test_support::bind_host_ffmpeg();
+        let body = side_movie(100, "10");
+        // Leave a few seconds buffered beyond each park, but never the next pause's cue.
+        let ends = [16, 36, 56, 76].map(|t| {
+            let tag = format!("cue-{t:03}");
+            body.windows(tag.len()).position(|w| w == tag.as_bytes()).unwrap()
+        });
+        static STOP: AtomicBool = AtomicBool::new(false);
+        STOP.store(false, Ordering::Release);
+        let sockets = Arc::new(Mutex::new(Vec::new()));
+        let clients = sockets.clone();
+        let old = FEED_SHARED.playpos_ns.swap(0, Ordering::Relaxed);
+        let (port, server) = crate::http_test_support::serve_file_until(body, &STOP, move |socket, len| {
+            let mut clients = clients.lock().unwrap();
+            clients.push(socket.try_clone().unwrap());
+            let pause = FEED_SHARED.playpos_ns.load(Ordering::Relaxed) / 20_000_000_000;
+            ends.get(pause as usize).copied().unwrap_or(len)
+        });
+
+        crate::player::ass_source::reset();
+        *FEED_SHARED.side_anchor.lock().unwrap() = Some(Anchor::of(0, &[0]));
+        let spec = Spec {
+            url: format!("http://127.0.0.1:{port}/movie.mkv"), offset_ns: 0,
+            ordinal: 0, part_kbps: 1000, from_playhead: false, delta: Some(0),
+        };
+        assert!(side_reader::start(spec, crate::player::subside::JOB));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut closes = 0;
+        let delivered = loop {
+            // The cue at 12.050 s is the first packet past the pacing window.
+            let wanted = 12_050 + closes * 20_000;
+            let parked = crate::player::ass_source::selected(0).is_some_and(|source| match &source.content {
+                crate::player::ass::Content::Embedded { events, .. } => events.iter().any(|e| e.start_ms == wanted),
+                _ => false,
+            });
+            if parked {
+                if closes == 4 { break true; }
+                let mut clients = sockets.lock().unwrap();
+                for socket in clients.drain(..) {
+                    let _ = socket.shutdown(std::net::Shutdown::Both);
+                }
+                closes += 1;
+                FEED_SHARED.playpos_ns.store(closes * 20_000_000_000, Ordering::Relaxed);
+            } else if side_reader::failures() != 0 || Instant::now() >= deadline {
+                break false;
+            } else {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let raised = side_reader::failures();
+        side_reader::stop("test-pauses");
+        STOP.store(true, Ordering::Release);
+        server.join().unwrap();
+        FEED_SHARED.playpos_ns.store(old, Ordering::Relaxed);
+        crate::player::ass_source::reset();
+        assert_eq!(closes, 4);
+        assert_eq!(raised, 0, "reader gave up after four paused socket closes");
+        assert!(delivered, "the cue after the fourth close never arrived");
+    }
+
+    #[test]
+    #[ignore = "needs the bundled host FFmpeg and system ffmpeg"]
+    fn one_keyframe_scan_stops_well_before_the_end_of_the_movie() {
+        let _g = plx_base::testlock::serial();
+        let _ffmpeg = plx_media_codecs::host_test_support::bind_host_ffmpeg();
+        let body = side_movie(60, "100000");
+        let len = body.len();
+        static STOP: AtomicBool = AtomicBool::new(false);
+        STOP.store(false, Ordering::Release);
+        let (port, server) = serve_file(body, &STOP);
+        let url = format!("http://127.0.0.1:{port}/movie.mkv");
+        let (end, log) = plx_base::eventlog::with_private_log(|| {
+            let cfg = ReadCfg { url: &url, offset_ns: 10_000_000_000, ordinal: 0, kbps: 1, clock_only: true };
+            let end = read_once(
+                &cfg, &SideStop::new(), &Anchor::of(0, &[0]), &mut None, &|_| 0, &|| 0,
+                &|| (0, 0), &|| retention(0), &|_| panic!("no keyframe matches"),
+            );
+            (end, std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap())
+        });
+        STOP.store(true, Ordering::Release);
+        server.join().unwrap();
+        assert_eq!(end, RunEnd::Measured);
+        let bytes: usize = log.split_whitespace().find_map(|s| s.strip_prefix("scan_bytes=")).unwrap().parse().unwrap();
+        assert!(bytes > 0 && bytes <= 1024 * 1024 && bytes < len / 2, "scan_bytes={bytes} file={len}");
+    }
+
     /// Needs the host build of the bundled FFmpeg and a system `ffmpeg` to generate the fixture.
     /// `make check-ffmpeg` stages its libraries and runs this test.
     #[test]

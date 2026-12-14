@@ -578,6 +578,58 @@ mod tests {
             stop("test-handed");
         });
     }
+    struct ScriptedJob {
+        passes: AtomicU32,
+    }
+    static SCRIPTED: ScriptedJob = ScriptedJob { passes: AtomicU32::new(0) };
+
+    impl SideReaderJobPort for ScriptedJob {
+        fn read_once(
+            &self, cfg: &ReadCfg, stop: &Arc<SideStop>, anchor: &Anchor, delta: &mut Option<i64>,
+            resume_part_ns: &dyn Fn(i64) -> i64, playpos: &dyn Fn() -> i64,
+            clock: &dyn Fn() -> (i64, i64), retention: &dyn Fn() -> CaptionRetention,
+            on_exact_delta: &dyn Fn(i64),
+        ) -> RunEnd {
+            if self.passes.fetch_add(1, Ordering::AcqRel) < 4 {
+                // Each pass got past the scan and delivered packets before its socket died.
+                *delta = Some(0);
+                return RunEnd::Failed;
+            }
+            JOB.read_once(cfg, stop, anchor, delta, resume_part_ns, playpos, clock, retention, on_exact_delta)
+        }
+        fn desired_sub_idx(&self) -> i32 { JOB.desired_sub_idx() }
+        fn request_subtitle(&self, ordinal: i32) { JOB.request_subtitle(ordinal); }
+        fn clear_bitmaps(&self) {}
+    }
+
+    #[test]
+    fn four_recovered_failures_do_not_raise_the_burn() {
+        let _g = plx_base::testlock::serial();
+        // with_private_log is thread-local. Capture the worker's lines via the process tap.
+        static LINES: Mutex<Option<Vec<String>>> = Mutex::new(None);
+        plx_base::eventlog::set_tap(|line| {
+            if line.starts_with("subside:") {
+                if let Some(lines) = LINES.lock().unwrap().as_mut() {
+                    lines.push(line.to_owned());
+                }
+            }
+        }).unwrap();
+        *LINES.lock().unwrap() = Some(Vec::new());
+        *FEED_SHARED.side_anchor.lock().unwrap() = Some(Anchor::of(0, &[1, 2, 3]));
+        assert!(start(spec(1), &SCRIPTED));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while SCRIPTED.passes.load(Ordering::Acquire) < 5 && failures() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let raised = take_failure();
+        stop("test-recovered");
+        let lines = LINES.lock().unwrap().take().unwrap();
+        assert!(!raised, "failure raised after progress: {lines:?}");
+        assert_eq!(SCRIPTED.passes.load(Ordering::Acquire), 5);
+        assert_eq!(lines.iter().filter(|l| l.starts_with("subside: reopen")).count(), 4);
+        assert!(!lines.iter().any(|l| l == "subside: failed"));
+    }
+
     struct MeasuredJob;
     static MEASURED_JOB: MeasuredJob = MeasuredJob;
     impl SideReaderJobPort for MeasuredJob {
