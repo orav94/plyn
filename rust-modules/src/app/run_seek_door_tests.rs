@@ -224,7 +224,14 @@ mod seek_door {
                 assert!(player::speed_unsupported(ps));
                 assert_eq!(player::seek_pending(ps), Some(AT));
                 assert!(ps.readout().rate_reload());
-                for _ in 0..100 {
+                // The first blocked frame starts the 1200 ms budget.
+                for _ in 0..75 {
+                    relay_step(rig, &mut t);
+                }
+                assert_eq!(player::seek_pending(&rig.app.player.session), Some(AT));
+                relay_step(rig, &mut t);
+                assert_eq!(player::seek_pending(&rig.app.player.session), None);
+                for _ in 0..24 {
                     relay_step(rig, &mut t);
                 }
                 let ps = &rig.app.player.session;

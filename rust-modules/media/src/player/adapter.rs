@@ -876,6 +876,7 @@ impl PlayerAdapter {
 
     /// The app's one seek door. URI uses the addressed runner; Feed retains its existing
     /// coalescing/reload planner. Propagate a refusal before the caller waits for a landing.
+    /// An unavailable physical backend refuses without global writes.
     pub fn request_seek(&mut self, ps: &mut crate::route::PlaybackSession, target_ns: i64) -> bool {
         if let Some(accepted) = self.seek_uri(ps, target_ns) { return accepted; }
         if !ps.backends().feed { return false; }

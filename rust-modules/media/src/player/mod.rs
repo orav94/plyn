@@ -739,8 +739,8 @@ fn seek_blocker(ps: &crate::route::PlaybackSession) -> Option<&'static str> {
     }
 }
 
-/// Accept a Feed seek only when the started play can service it. Before
-/// startup the demux facts may still arrive, so preserve the pending intent.
+/// Once a picture has appeared the demuxer has published its metadata.
+/// Until then preserve the intent even when the Load has already started.
 pub fn request_seek(
     ps: &mut crate::route::PlaybackSession,
     pa: &mut adapter::PlayerAdapter,
@@ -752,7 +752,9 @@ pub fn request_seek(
         log("seek: refused on a live channel");
         return false;
     }
-    if is_started(ps) == Some(true) {
+    // A reload retains the duration, but the size is unknown until the
+    // next response. seen_frame resets on every Load, unlike the duration.
+    if seen_frame(ps) == Some(true) {
         if let Some(reason) = seek_blocker(ps) {
             log(&format!("seek: refused, {reason}"));
             return false;
@@ -2320,7 +2322,8 @@ pub fn effective_playback_rate(ps: &crate::route::PlaybackSession) -> Option<i32
 /// as a native audio-track switch, and while the speed is not 1x every direct-play seek reloads
 /// too (`pump::seek_must_reload`), so each session starts on a fresh timeline.
 ///
-/// Returns whether anything was requested: picking the speed already set does nothing.
+/// Returns false for an unchanged or unavailable rate, or when the
+/// running play cannot accept the seek needed to reload at that speed.
 pub fn set_play_rate(
     ps: &mut crate::route::PlaybackSession,
     pa: &mut adapter::PlayerAdapter,
@@ -2458,8 +2461,8 @@ pub(crate) fn fall_back_from_speed(
     why: &str,
 ) {
     log(&format!("speed: FALLING BACK to 1x — {why}; speed is off until the app restarts"));
-    // One decision, one event: the latch, the viewer back at 1x and the reload that lands there.
-    ps.accept_requested_rate(RATE_NORMAL);
+    // Keep the requested rate until feed_start_rate compares it with
+    // the latched offer and raises the one return-to-Normal notice.
     ps.step_readout(readout::ReadoutEvent::SpeedRefused);
     // This reload is mandatory even without seek metadata. The pump
     // bounds the wait and can restart at 1x without an in-place seek.

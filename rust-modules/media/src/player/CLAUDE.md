@@ -206,8 +206,8 @@ and seeks by time via `av_seek_frame` (libavformat's own Cues index).
   `FeedStop::reset` runs `SHARED.reset_session` inside the feed's reset barrier. Route ownership
   and route-changing intents are the separate process-wide authority in `route::PLAYER_CONTROL`.
 - **The pending seek is the session readout's, not a mailbox media writes.** A request is
-  `ReadoutEvent::SeekRequested` plus `FeedCommand::Seek` (`player::enqueue_seek`). After start,
-  `request_seek` refuses missing duration or a direct play without size. An earlier request
+  `ReadoutEvent::SeekRequested` plus `FeedCommand::Seek` (`player::enqueue_seek`). After the first
+  picture of this Load, `request_seek` refuses missing duration or a direct play without size. An earlier request
   can wait for those facts. Once only metadata blocks it for the stuck-seek budget, the pump
   takes it and calls `abandon_seek`, or reloads for a mandatory speed change. In normal operation
   the pump reads `ps.readout().pending_seek()` and TAKES it through `player::take_pending_seek`
