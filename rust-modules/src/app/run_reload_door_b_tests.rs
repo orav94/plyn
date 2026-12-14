@@ -33,7 +33,9 @@ mod reload_door_b {
             relay_step(rig, t);
             let ps = &rig.app.player.session;
             route::control_phase_label().starts_with("Failed")
-                || (is_started(ps) == Some(true) && ps.attempt_view().attempt() != old)
+                || (route::control_phase_label() == "Stable"
+                    && is_started(ps) == Some(true)
+                    && ps.attempt_view().attempt() != old)
         });
         assert_eq!(
             is_started(&rig.app.player.session),
