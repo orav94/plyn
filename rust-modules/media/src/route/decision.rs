@@ -13474,7 +13474,7 @@ pub fn retry_failed_uri_after_release(ps: &mut PlaybackSession,
     scrobble_stop(ps, None, None);
     ps.qualify_backend_offer(plx_playback_contract::BackendKind::Uri, offer_id,
         super::backend_policy::Qualification::Refused);
-    request_after_release(ps, meta, resume_ns, viewer_paused)
+    request_after_release(ps, meta, resume_ns, viewer_paused, CandidatePurpose::NewCandidate)
 }
 
 /// **A relayed play failed** and its Engine was released (`player::stop_for_replacement`, which
@@ -13496,20 +13496,24 @@ fn retry_failed_relay_after_release(ps: &mut PlaybackSession,
     };
     // The ladder survives this same-episode retry. Only its first lost-session
     // handoff leaves the relay eligible and the failure notice unclaimed.
-    if !ps.recovery.as_ref().is_some_and(|recovery| recovery.reopening_relay()) {
+    let purpose = if ps.recovery.as_ref().is_some_and(|recovery| recovery.reopening_relay()) {
+        CandidatePurpose::ReopenCurrent
+    } else {
         ps.note_relay_failure();
-    }
-    request_after_release(ps, meta, resume_ns, viewer_paused)
+        CandidatePurpose::NewCandidate
+    };
+    request_after_release(ps, meta, resume_ns, viewer_paused, purpose)
 }
 
 /// The released-attempt retry's common tail: the same request again, as its recovery, at
 /// `resume_ns`, the viewer's pause goal, track picks and speed kept.
 fn request_after_release(ps: &mut PlaybackSession,
-    meta: &mut plx_data::stores::metadata::MetadataStore, resume_ns: i64, viewer_paused: bool) -> bool {
+    meta: &mut plx_data::stores::metadata::MetadataStore, resume_ns: i64, viewer_paused: bool,
+    purpose: CandidatePurpose) -> bool {
     let Some(request) = ps.request.clone() else { return false; };
     ps.set_reconfigure_pause_goal(viewer_paused);
     let mut retry = current_retry_context(ps, resume_ns);
-    retry.candidate_purpose = CandidatePurpose::NewCandidate;
+    retry.candidate_purpose = purpose;
     let caps = ps.attempt_caps();
     request_play_with_queue(ps, meta, caps, request, Some(retry),
         Some(playback_trace_generation()), true,
