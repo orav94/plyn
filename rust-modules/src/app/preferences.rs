@@ -175,6 +175,28 @@ mod tests {
     use std::sync::mpsc::{self, Sender, TryRecvError};
 
     #[test]
+    fn account_save_receipt_wakes_a_settled_frame() {
+        let _serial = plx_base::testlock::serial();
+        // Mismatched generations reject the save before any network IO.
+        let (request, _) = PreferenceRequest::fixture_for_test(Default::default(), 1, Default::default());
+        let (_, base) = PreferenceRequest::fixture_for_test(Default::default(), 2, Default::default());
+        let mut present = plx_machine::present::Present::global();
+        assert!(present.take(0));
+        present.acknowledge(0);
+        assert!(!present.peek(1));
+        let (reply, receipt) = mpsc::channel();
+        execute(PreferenceCmd::Save { request, base, update: Default::default(), reply });
+        let answer = receipt.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        assert!(matches!(answer.outcome, Err(PreferenceError::Stale)));
+        // The worker sends the receipt immediately before it wakes the frame.
+        let start = std::time::Instant::now();
+        while !present.peek(2) && start.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(present.peek(2), "save receipt did not wake the frame");
+    }
+
+    #[test]
     fn relay_health_worker_gets_only_health_and_reports_the_answer() {
         use plx_media::route::RelayHealth;
         use std::io::{BufRead, BufReader, Write};

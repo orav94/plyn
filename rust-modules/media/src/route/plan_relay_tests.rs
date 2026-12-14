@@ -442,6 +442,29 @@ mod gates {
         }
     }
 
+    #[test]
+    fn relay_revision_only_invalidates_absence_evidence() {
+        use crate::route::{RelayNotice, RelayRefusal};
+        for (reason, expected) in [
+            (RelayReason::Busy, Some(RelayNotice::Busy)),
+            (RelayReason::Unhealthy, Some(RelayNotice::Unavailable)),
+            (RelayReason::SourceUnreachable, Some(RelayNotice::Unavailable)),
+            (RelayReason::Unreachable, None),
+        ] {
+            let mut ps = PlaybackSession::IDLE;
+            let _g = fresh_registry(&mut ps);
+            let plan = Plan {
+                url: "http://fixture.invalid/ep.mkv".into(),
+                relay: Some(RelayOutcome::Refused(RelayRefusal { reason })),
+                ..Default::default()
+            };
+            ps.clear_relay_absence();
+            super::super::test_support::apply_plan(&mut ps, plan, "rk-relay");
+            assert_eq!(take_relay_notice(&mut ps), expected);
+            assert!(!ps.relay_absence.recent(ps.now_ms));
+        }
+    }
+
     /// Each qualification gate declines with its own reason.
     #[test]
     fn each_gate_declines_with_its_reason() {
