@@ -154,7 +154,7 @@ pub enum ForegroundState<Attempt = crate::route::RouteStartAttempt> {
 }
 
 /// What the machine is told. Every way into [`ForegroundLifecycle`] is one of these, handed to
-/// [`ForegroundLifecycle::step`]: the inputs from outside the loop (`Park`, `ParkRequest`, `ParkFlight`,
+/// [`ForegroundLifecycle::step`]: the inputs from outside the loop (`Park`, `ParkStarted`, `ParkRequest`, `ParkFlight`,
 /// `Input`) and the answers an effect's execution feeds back (`PrepareAnswered`, `LoadAnswered`,
 /// `FlightStale`, `LoadStatus`, `ClockAnswered`). An answer is addressed by the id (or exact
 /// attempt) of the claim it settles, and one that no longer owns the state is not handled.
@@ -162,6 +162,7 @@ pub enum ForegroundState<Attempt = crate::route::RouteStartAttempt> {
 /// | Event | Accepted in | Next state |
 /// |---|---|---|
 /// | `Park` | any | `Suspended` (a fresh id) |
+/// | `ParkStarted` | any | `Suspended` and effect `ReportPaused` at the saved position |
 /// | `ParkRequest` | any | `Request`, claimed once by `Resolve` on return |
 /// | `ParkFlight` | `PreparePending`, `RecoveryPending` | `Suspended` (same id), effect `DropFlight` |
 /// | `Input` | see [`ForegroundLifecycle::step`] | |
@@ -176,6 +177,8 @@ pub enum ForegroundEvent<Attempt = crate::route::RouteStartAttempt> {
     /// intended position; `viewer_paused` is the transport the VIEWER sees ([`super::transport::viewer_paused`]),
     /// read by the caller because the machine reads no global.
     Park { saved_ns: i64, viewer_paused: bool },
+    /// A started play has a timeline sample to send once the old reporter is fenced.
+    ParkStarted { saved_ns: i64, viewer_paused: bool, duration_ns: i64 },
     /// The worker lost its generation before installing a route.
     ParkRequest { resume_ns: i64 },
     /// An app-switch suspend arrived while a flight was pending: drop it and park the session back
@@ -351,10 +354,11 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
                 self.state = ForegroundState::Request { resume_ns, clock: ForegroundClock::Playing };
                 Handled::Yes
             }
-            ForegroundEvent::Park {
-                saved_ns,
-                viewer_paused,
-            } => {
+            ForegroundEvent::Park { saved_ns, viewer_paused }
+            | ForegroundEvent::ParkStarted { saved_ns, viewer_paused, .. } => {
+                if let ForegroundEvent::ParkStarted { duration_ns, .. } = *ev {
+                    fx.push(ForegroundEffect::ReportPaused { saved_ns, duration_ns });
+                }
                 let clock = self.clock_for_suspend(viewer_paused);
                 self.next_id = self.next_id.wrapping_add(1);
                 if self.next_id == 0 {
@@ -946,6 +950,8 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
 /// settled by the call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ForegroundEffect<Attempt = crate::route::RouteStartAttempt> {
+    /// Queue the final sample of the suspended Engine after teardown retires its lease.
+    ReportPaused { saved_ns: i64, duration_ns: i64 },
     /// Hand ownership to the ordinary resolve door in the app, which has the metadata store.
     Resolve { resume_ns: i64, clock: ForegroundClock },
     Prepare {
@@ -2272,6 +2278,7 @@ mod foreground_resume_tests {
 
         let events: Vec<Ev> = vec![
             Ev::ParkRequest { resume_ns: NS },
+            Ev::ParkStarted { saved_ns: NS, viewer_paused: false, duration_ns: NS * 2 },
             Ev::Park { saved_ns: 777, viewer_paused: true },
             Ev::Park { saved_ns: 777, viewer_paused: false },
             Ev::ParkFlight,
@@ -2677,6 +2684,7 @@ mod foreground_resume_tests {
             ForegroundEvent::LoadStatus { .. } => 6,
             ForegroundEvent::ClockAnswered { .. } => 7,
             ForegroundEvent::ParkRequest { .. } => 9,
+            ForegroundEvent::ParkStarted { .. } => 10,
         };
         let mut states: Vec<_> = rows.iter().map(|row| state_kind(&row.state)).collect();
         states.sort_unstable();
@@ -2685,7 +2693,7 @@ mod foreground_resume_tests {
         let mut kinds: Vec<_> = events.iter().map(event_kind).collect();
         kinds.sort_unstable();
         kinds.dedup();
-        assert_eq!(kinds.len(), 10, "an event for every ForegroundEvent");
+        assert_eq!(kinds.len(), 11, "an event for every ForegroundEvent");
 
         for row in &rows {
             for (i, cell) in row.cells.iter().enumerate() {
@@ -2698,8 +2706,13 @@ mod foreground_resume_tests {
                 );
             }
             for ev in &events {
-                let parks = matches!(ev, ForegroundEvent::Park { .. });
+                let parks = matches!(ev, ForegroundEvent::Park { .. } | ForegroundEvent::ParkStarted { .. });
                 let (next, fx, handled) = match *ev {
+                    ForegroundEvent::ParkStarted { saved_ns, duration_ns, .. } => (
+                        ForegroundState::Suspended { id: 2, saved_ns, clock: row.park.1 },
+                        vec![Fx::ReportPaused { saved_ns, duration_ns }],
+                        Handled::Yes,
+                    ),
                     ForegroundEvent::ParkRequest { resume_ns } => (
                         ForegroundState::Request { resume_ns, clock: playing }, vec![], Handled::Yes,
                     ),

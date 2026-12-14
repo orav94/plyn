@@ -2176,9 +2176,14 @@ fn park_playback(app: &mut App) {
         && !app.adapters.player.playback_needs_teardown(ps) {
         ForegroundEvent::ParkRequest { resume_ns: plx_media::route::unpresented_resume_ns(ps) }
     } else {
-        ForegroundEvent::Park { saved_ns, viewer_paused: viewer_paused_for(ps, &app.adapters.player) }
+        let viewer_paused = viewer_paused_for(ps, &app.adapters.player);
+        match plx_media::route::park_report_duration_ns(ps) {
+            Some(duration_ns) => ForegroundEvent::ParkStarted { saved_ns, viewer_paused, duration_ns },
+            None => ForegroundEvent::Park { saved_ns, viewer_paused },
+        }
     };
-    let _ = app.player.lifecycle.step(&park, &mut Vec::new());
+    let mut fx = Vec::new();
+    let _ = app.player.lifecycle.step(&park, &mut fx);
     // The session is preserved for the foreground reload, so
     // this is the RELOAD half of the reset — the in-flight gesture goes, the transport's
     // timer and the countdown stay. It is spelled as a delivery to the owner because
@@ -2191,6 +2196,11 @@ fn park_playback(app: &mut App) {
     // Also retire the resolve generation: its worker may finish after backgrounding,
     // including before the accepted start's Player page has ever mounted.
     plx_media::route::cancel_play(&mut app.player.session);
+    for effect in fx {
+        if let plx_media::player::lifecycle::ForegroundEffect::ReportPaused { saved_ns, duration_ns } = effect {
+            plx_media::route::report_parked(&app.player.session, saved_ns, duration_ns);
+        }
+    }
 }
 
 /// **The pipeline took the video decoder back** (`player::take_decoder_revoked`): park the session

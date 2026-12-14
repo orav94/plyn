@@ -172,9 +172,8 @@ fn run_foreground<A: ForegroundActuator>(
                     run.activation = ForegroundActivation::Resolve { resume_ns, clock };
                 }
                 ForegroundEffect::Launched { .. } => run.activation = ForegroundActivation::Launched,
-                // `park_pending_foreground_flight`'s: it holds the adapter this loop does not.
-                ForegroundEffect::DropFlight => {
-                    debug_assert!(false, "only the park driver executes DropFlight")
+                ForegroundEffect::DropFlight | ForegroundEffect::ReportPaused { .. } => {
+                    debug_assert!(false, "only the park drivers execute park effects")
                 }
             }
         }

@@ -10132,7 +10132,72 @@ pub(crate) fn replaced_play_report(ps: &PlaybackSession, position_ns: i64) -> Op
     (!ids.rk.is_empty()).then(|| (ids.rk.clone(), position_ns / 1_000_000, dur / 1_000_000))
 }
 
+/// A re-plan waiting on its resume still presents the outgoing Engine. Suspend
+/// stops that Engine and the replacement has yet to earn a timeline of its own.
+pub fn park_report_duration_ns(ps: &PlaybackSession) -> Option<i64> {
+    if replaced_play_held(ps) || preview_request(ps) || is_live(ps)
+        || crate::player::is_started(ps) != Some(true) {
+        return None;
+    }
+    crate::player::duration_ns(ps).filter(|d| *d > 0)
+}
+
+/// The park has invalidated the old reporter's lease. Queue its final sample
+/// before another Engine can acquire a lease, retaining all playback resources.
+pub fn report_parked(ps: &PlaybackSession, saved_ns: i64, duration_ns: i64) {
+    let Some(client) = cur_client(ps) else { return };
+    let rating_key = cur_rk(ps);
+    let playback = sess(ps);
+    if rating_key.is_empty() || playback.is_empty() { return; }
+    let active = worker_ticket();
+    let session = if active.encoder().is_empty() { playback.clone() } else { active.encoder().to_owned() };
+    let report = TimelineSnapshot {
+        sid: cur_sid(ps), live: None, rating_key, playback, session,
+        state: plx_plex::plex::TimelineState::Paused,
+        time_ms: saved_ns / 1_000_000,
+        duration_ms: duration_ns / 1_000_000,
+        play_queue_id: pq_id(ps),
+        play_queue_item_id: pq_item_id(ps),
+        audio_stream_id: cur_audio_sid(ps),
+        subtitle_stream_id: cur_sub_sid(ps),
+        reported_session: None,
+    };
+    spawn_retirement(vec![StopWork::Pause(Box::new(PauseWork {
+        client, report, _token_hold: client.hold_token_for_teardown(),
+        fence: TIMELINE_STOP_FENCE.announce(),
+    }))]);
+}
+
+struct PauseWork {
+    client: &'static plx_plex::plex::Client,
+    _token_hold: plx_plex::plex::TeardownTokenHold,
+    report: TimelineSnapshot,
+    fence: TimelineStopCompletion,
+}
+
+impl PauseWork {
+    fn run(self) {
+        let r = self.report;
+        {
+            // A detached reporter already posting finishes first. Pause the row
+            // it actually reported, even if an encoder changed just before Home.
+            // The next report or stop still owns any change of reporting id.
+            let _effect = TIMELINE_EFFECT.lock().unwrap_or_else(|e| e.into_inner());
+            if !crate::player::server_stop_for(&r.playback) {
+                let previous = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner())
+                    .reported_session_of(r.sid, &r.rating_key);
+                let id = previous.as_deref().unwrap_or(&r.session);
+                let ok = self.client.timeline(&r.wire(id, r.state, false));
+                note_reported_session(r.sid, &r.rating_key, id);
+                if !ok { plx_base::eventlog::log("timeline paused at park failed"); }
+            }
+        }
+        self.fence.finish();
+    }
+}
+
 enum StopWork {
+    Pause(Box<PauseWork>),
     Plex(Box<ScrobbleWork>),
     Relay(RelayClose),
 }
@@ -10140,6 +10205,7 @@ enum StopWork {
 impl StopWork {
     fn run(self) {
         match self {
+            Self::Pause(work) => work.run(),
             Self::Plex(work) => work.run(),
             Self::Relay(close) => close.run(),
         }
