@@ -9514,12 +9514,8 @@ struct ScrobbleWork {
 }
 
 /// The stops whose `stopped` POST has been attempted or abandoned, waiting for the app to take
-/// them. **A queue, not the plan's one slot.** `scrobble_stop` joins the previous worker
-/// (`drain_scrobble`) on the main thread before it announces the next stop; if that worker was
-/// stalled on a slow server the app has had no frame in between, so the next worker's record would
-/// land on top of the previous one in a single slot and an Up Next chain would lose an episode.
-/// The app drains it every frame ([`take_landed_stops`]); it holds at most the stops that happened
-/// since the last frame.
+/// them. Several queued stops can finish between two frames after a slow server recovers.
+/// Keep every episode's record until the app drains them ([`take_landed_stops`]).
 static STOP_MAIL: Mutex<Vec<plx_data::viewstate::StopRecord>> = Mutex::new(Vec::new());
 /// Stops with a record built and not yet posted: what a replay's landing gate waits for. A stop
 /// retired by [`retire_pending_stops`] stays owed until its worker posts (and is dropped), so the
@@ -9755,15 +9751,15 @@ pub fn scrobble_stop(
         // while the effect lane is free: a reporter cut loose by a reload may be mid-POST on it.
         // The lane is tried, never waited on, here on the main thread; a busy one falls through to
         // a worker, which waits for it off the frame.
-        if let Some(_effect) = try_timeline_effect() {
+        // A worker still joining a reporter or running an earlier close may not hold
+        // the lane yet. Leave its record alone and queue this take behind it too.
+        if let Some(_effect) = scrobble_settled().then(try_timeline_effect).flatten() {
             drop(take_reported_session(own.sid, &own.rk));
             return;
         }
     }
-    // Serialise against a previous stop still in flight: these carry a position for a specific
-    // item, and letting two race would let an older one land last. Normally free — the measured
-    // baseline for a finished worker is 0 ms.
-    drain_scrobble();
+    // Publish the fence and enqueue the owned position on this frame. The worker
+    // serialises it behind any outstanding stop, even for a replay of the same item.
     let works = match replaced {
         Some(ReplacedPlay(replaced, duration_ns, position_ns)) => vec![{
             // A URI play's own position was taken at the landing (its attempt view went with it), so a stop that found
@@ -10161,46 +10157,30 @@ fn scrobble_work(
     }
 }
 
-/// The works of a stop worker the OS refused to start, still owed: [`RefusedScrobble::run`] runs
-/// them where the caller's fallback puts it and completes the join generation they reserved.
-#[must_use = "the refused works still have to run, or the next stop drains forever"]
+/// The OS refused the first thread for this queue. Its caller still owns the
+/// drain, including any stops appended while a retirement tries its fallback.
+#[must_use = "the refused queue still has to run, or the next drain waits forever"]
 struct RefusedScrobble {
-    works: Vec<ScrobbleWork>,
     join_generation: u64,
 }
 
 impl RefusedScrobble {
     fn run(self) {
-        for work in self.works {
-            work.run();
-        }
-        SCROBBLE_JOIN.complete_spawn_refusal(self.join_generation);
+        SCROBBLE_JOIN.run_queue(Some(self.join_generation));
     }
 }
 
-/// Hand a stop's works, in order, to ONE ordered stop worker (the caller drained the previous one).
-/// `Some` when the OS refused the thread: the works are the caller's to run, by its own fallback
-/// ([`scrobble_stop`] inline under its exception, a retirement through [`spawn_retirement`]).
+/// A busy worker owns every later submission until it retires under the queue
+/// lock. Only the first submission can need the caller's refused-spawn fallback.
 fn spawn_scrobble_work(works: Vec<ScrobbleWork>) -> Option<RefusedScrobble> {
-    let work = std::sync::Arc::new(std::sync::Mutex::new(Some(works)));
-    let worker = work.clone();
-    let join_generation = SCROBBLE_JOIN.reserve();
-    let h = plx_base::task::spawn_small_keeping("scrobble", move || {
-        let works = { worker.lock().unwrap_or_else(|e| e.into_inner()).take() };
-        for work in works.into_iter().flatten() {
-            work.run();
-        }
-    });
-    match h {
-        Some(handle) => {
-            SCROBBLE_JOIN.install(join_generation, handle);
-            None
-        }
-        None => {
-            let works = { work.lock().unwrap_or_else(|e| e.into_inner()).take() };
-            Some(RefusedScrobble { works: works.unwrap_or_default(), join_generation })
-        }
-    }
+    let join_generation = SCROBBLE_JOIN.enqueue(works)?;
+    let Some(handle) = plx_base::task::spawn_small_keeping("scrobble", || {
+        SCROBBLE_JOIN.run_queue(None);
+    }) else {
+        return Some(RefusedScrobble { join_generation });
+    };
+    SCROBBLE_JOIN.install(join_generation, handle);
+    None
 }
 
 struct ScrobbleJoinState {
@@ -10212,6 +10192,9 @@ struct ScrobbleJoinState {
 }
 
 struct ScrobbleJoin {
+    /// Some, even when empty, while the worker owns the drain. The only nested
+    /// lock order is queue then state. Neither is held over a join or a POST.
+    queue: Mutex<Option<std::collections::VecDeque<ScrobbleWork>>>,
     state: std::sync::Mutex<ScrobbleJoinState>,
     changed: std::sync::Condvar,
 }
@@ -10219,6 +10202,7 @@ struct ScrobbleJoin {
 impl ScrobbleJoin {
     const fn new() -> Self {
         Self {
+            queue: Mutex::new(None),
             state: std::sync::Mutex::new(ScrobbleJoinState {
                 generation: 0,
                 completed: 0,
@@ -10230,12 +10214,49 @@ impl ScrobbleJoin {
         }
     }
 
+    /// One generation covers the entire run, including work handed over
+    /// after a concurrent drainer took its handle. Only the frame submits.
+    fn enqueue(&self, works: Vec<ScrobbleWork>) -> Option<u64> {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pending) = queue.as_mut() {
+            pending.extend(works);
+            return None;
+        }
+        let generation = self.reserve();
+        *queue = Some(works.into());
+        Some(generation)
+    }
+
+    fn run_queue(&self, refused: Option<u64>) {
+        loop {
+            let work = {
+                let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(work) = queue.as_mut().and_then(|pending| pending.pop_front()) else {
+                    if let Some(generation) = refused {
+                        self.complete_spawn_refusal(generation);
+                    }
+                    *queue = None;
+                    return;
+                };
+                work
+            };
+            // Unwinding drops this work's mail and fence. Keep draining so a
+            // failed request cannot strand the next play or its reporter.
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.run())).is_err() {
+                crate::player::log("scrobble: stop worker panicked, continuing with the next stop");
+            }
+        }
+    }
+
     /// Publish unfinished work before spawning it. A concurrent drain then waits for handle
     /// installation (or synchronous refusal completion) instead of seeing a false idle window.
     fn reserve(&self) -> u64 {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        debug_assert_eq!(state.completed, state.generation);
-        debug_assert!(!state.spawn_pending && !state.joining && state.handle.is_none());
+        // The previous worker relinquished the queue only after all its works
+        // returned. Its thread can be returning, or a drainer can be joining
+        // it. That drainer credits only its own generation and loops below.
+        debug_assert!(!state.spawn_pending);
+        state.handle = None;
         state.generation = state
             .generation
             .checked_add(1)
@@ -10417,10 +10438,9 @@ impl Drop for TimelineStopCompletion {
 
 /// Wait for pending [`scrobble_stop`] work to finish its ordered timeline/transcode attempts.
 ///
-/// Production uses this before another stop, before Retry starts a replacement encoder, and at
-/// `plex_run` exit. The exit wait matters because the process is about to die and a detached worker
-/// dies with it; the other waits preserve ordering without putting routine BACK teardown on the
-/// SDL thread.
+/// The resolve worker waits before requesting a replacement resource for Retry or
+/// a retired URI play. Exit waits because the process is about to die. A new stop
+/// queues behind the outstanding work without waiting on the frame.
 pub fn drain_scrobble() {
     SCROBBLE_JOIN.drain();
 }
