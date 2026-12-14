@@ -727,17 +727,43 @@ pub fn ended(ps: &crate::route::PlaybackSession) -> Option<bool> {
         _ => ps.attempt_view().facts().ended,
     }
 }
+/// The same facts gate admission and the pump's take. A transcode restarts
+/// at an offset and needs no byte address.
+fn seek_blocker(ps: &crate::route::PlaybackSession) -> Option<&'static str> {
+    if duration_ns(ps).unwrap_or(0) <= 0 {
+        Some("unknown duration")
+    } else if !crate::route::is_transcoding(ps) && ps.readout().raw().file_size <= 0 {
+        Some("unknown file size")
+    } else {
+        None
+    }
+}
+
+/// Accept a Feed seek only when the started play can service it. Before
+/// startup the demux facts may still arrive, so preserve the pending intent.
 pub fn request_seek(
     ps: &mut crate::route::PlaybackSession,
     pa: &mut adapter::PlayerAdapter,
     ns: i64,
-) {
+) -> bool {
     // A live channel has no seekable timeline: the HLS reader follows the edge and reads no target,
     // so an armed seek would hold the spinner up for the rest of the playback.
     if crate::route::is_live(ps) {
         log("seek: refused on a live channel");
-        return;
+        return false;
     }
+    if is_started(ps) == Some(true) {
+        if let Some(reason) = seek_blocker(ps) {
+            log(&format!("seek: refused, {reason}"));
+            return false;
+        }
+    }
+    enqueue_seek(ps, pa, ns);
+    true
+}
+
+fn enqueue_seek(ps: &mut crate::route::PlaybackSession, pa: &mut adapter::PlayerAdapter, ns: i64) {
+    let ns = duration_ns(ps).filter(|&d| d > 0).map_or(ns, |d| ns.min(d));
     report::note_seek_for(crate::route::playback_trace_generation());
     crate::route::note_user_seek_intent(ns);
     // One intent, one event, one command. The event un-ends a stream that had drained, numbers the
