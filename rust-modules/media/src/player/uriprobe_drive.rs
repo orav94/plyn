@@ -330,7 +330,8 @@ mod port_tests {
         let _serial = plx_base::testlock::serial();
         let mut rig = Rig::new();
         assert!(!rig.pa.uri_plane_open() && !rig.pa.uri_closing() && !rig.pa.uri_acb_exit_quarantine(), "no session, no answers");
-        rig.pa.install_uri(Box::new(FakeSession { attempt: claimed_attempt(), script: rig.script.clone() }));
+        let attempt = claimed_attempt();
+        rig.pa.install_uri(Box::new(FakeSession { attempt, script: rig.script.clone() }));
         assert!(!rig.pa.uri_plane_open() && !rig.pa.uri_closing());
         {
             let mut script = rig.script.lock().unwrap();
@@ -341,6 +342,9 @@ mod port_tests {
         assert!(rig.pa.uri_plane_open() && rig.pa.uri_closing() && rig.pa.uri_acb_exit_quarantine());
         assert!(rig.pa.take_uri().is_some());
         assert!(!rig.pa.uri_live());
+        // Taking the fake session does not settle the start. Leaving it in
+        // Starting would reject the next test's playback request.
+        assert!(crate::route::settle_route_start(&mut rig.ps, attempt, RouteStartResult::StartFailed));
     }
 
     fn claimed_attempt() -> RouteStartAttempt {
