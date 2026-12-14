@@ -1717,6 +1717,15 @@ fn an_offset_source_with_a_splice_plays_from_zero_and_answers_the_jump_once() {
     assert_eq!(jumps.len(), 1, "one backward jump in the demuxed video: {jumps:?}");
     let landed = video[jumps[0]].0;
     assert!((landed - first).abs() < S / 2, "the splice returns to the start: {first} then {landed}");
+    // The audio lane is on the same rebased clock: it starts at 0:00 too (left on its own clock it
+    // would start past 11 s), jumps back once, at the video's splice, to its own start.
+    let audio_first = audio[0].0;
+    assert!((0..S).contains(&audio_first), "first audio AU at {audio_first} ns");
+    let audio_jumps: Vec<usize> = (1..audio.len()).filter(|&i| audio[i].0 < audio[i - 1].0 - S).collect();
+    assert_eq!(audio_jumps.len(), 1, "one backward jump in the demuxed audio: {audio_jumps:?}");
+    let audio_landed = audio[audio_jumps[0]].0;
+    assert!((audio_landed - audio_first).abs() < S / 2, "audio returns to its start: {audio_first} then {audio_landed}");
+    assert!((audio[audio_jumps[0] - 1].0 - video[jumps[0] - 1].0).abs() < S / 2, "audio and video splice together");
 
     let play = crate::player::engine::discontinuity_tests::play_demuxed(&video, &audio, 11 * S + S / 2);
     let summary = format!(
@@ -1732,5 +1741,10 @@ fn an_offset_source_with_a_splice_plays_from_zero_and_answers_the_jump_once() {
     assert!(!play.log.contains("feed: backward jump exceeds"), "{}", play.log);
     assert!(!play.log.contains("feed: throttle watchdog"), "{}", play.log);
     assert!(play.max_fed_video_ns > 11 * S, "video plays on across the jump: {summary}");
-    assert!(play.max_fed_audio_ns > 11 * S, "audio plays on across the jump: {summary}");
+    // Two 6 s copies end near 12 s: the audio's last mark is the second copy's end, not a clock
+    // that kept the source's 11.4 s offset (that would feed past 17 s, or not reach the end).
+    assert!(
+        (11 * S + S / 2..=12 * S + S / 10).contains(&play.max_fed_audio_ns),
+        "audio plays on across the jump to the second copy's end near 12 s: {summary}"
+    );
 }
