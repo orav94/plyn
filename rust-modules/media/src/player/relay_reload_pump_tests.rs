@@ -68,6 +68,7 @@ impl RelayOn {
         crate::route::restore_relay_preset(RelayPreset::Auto);
         let relay = Arc::new(FixedRelay {
             answer: RelayAnswer::Accepted(RelayAccepted {
+                sparse: None,
                 url: format!("http://127.0.0.1:{}/v1/stream/rig-relay-2.mkv", rig.flight.port()),
                 session: "rig-relay-2".into(), width: 3840, height: 2160, preset: "A+A".into(),
             }),

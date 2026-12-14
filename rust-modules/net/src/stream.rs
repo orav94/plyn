@@ -281,6 +281,41 @@ pub fn hs_range_start(hs: *const HttpStream) -> i64 {
     unsafe { (*hs).range_start }
 }
 
+/// Validate a single sized 206 immediately after open, while the response head is
+/// still in the receive buffer. Return the exclusive end. Ordinary range callers
+/// accept a looser start-only check and do not use this stricter framing rule.
+pub fn hs_sized_range_end(hs: *const HttpStream, start: i64, total: i64) -> Option<i64> {
+    let hs = unsafe { &*hs };
+    if hs.status != 206 || hs.range_start != start || hs.chunked != 0 || hs.consumed != 0 {
+        return None;
+    }
+    let head = hs.buf.get(..hs.bpos as usize)?;
+    let mut range = None;
+    let mut length = None;
+    for line in head.split(|&b| b == b'\n') {
+        let Some(colon) = line.iter().position(|&b| b == b':') else { continue };
+        let key = &line[..colon];
+        let value = line[colon + 1..].trim_ascii();
+        if key.eq_ignore_ascii_case(b"content-range") {
+            if range.replace(value).is_some() { return None; }
+        } else if key.eq_ignore_ascii_case(b"content-length") {
+            if length.replace(value).is_some() { return None; }
+        } else if key.eq_ignore_ascii_case(b"transfer-encoding") || key.eq_ignore_ascii_case(b"content-encoding") {
+            return None;
+        }
+    }
+    let decimal = |s: &str| s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse::<i64>().ok()).flatten();
+    let length = decimal(std::str::from_utf8(length?).ok()?)?;
+    let range = std::str::from_utf8(range?).ok()?;
+    let (unit, span) = range.split_once(' ')?;
+    let (bounds, size) = span.split_once('/')?;
+    let (first, last) = bounds.split_once('-')?;
+    let end = decimal(last)?.checked_add(1)?;
+    (unit.eq_ignore_ascii_case("bytes") && decimal(first)? == start && decimal(size)? == total
+        && length > 0 && length == hs.content_length && start.checked_add(length)? == end
+        && end <= total).then_some(end)
+}
+
 /// Internal read result reserved for a caller-owned wall-clock deadline. Ordinary callers never
 /// see it: [`http_read`] has no deadline and retains its historical `-1` error result.
 pub const HTTP_READ_DEADLINE: c_int = -2;

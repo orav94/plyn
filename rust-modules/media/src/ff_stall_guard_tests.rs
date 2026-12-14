@@ -2090,6 +2090,7 @@ fn avio_state_for(
         acquisition: Some(runtime),
         bounce: Vec::new(),
         bounce_pos: 0,
+        sparse: None,
         parked_at_end: false,
         body_silence: super::test_support::fixture_body_silence(),
         heal: HealBudget::default(),

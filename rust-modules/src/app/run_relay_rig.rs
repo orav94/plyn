@@ -72,6 +72,7 @@ mod relay_rig {
                 return RelayAnswer::Refused(reason.clone());
             }
             RelayAnswer::Accepted(RelayAccepted {
+                sparse: None,
                 url: format!("http://127.0.0.1:{}{PATH}", self.port),
                 session: "fixture".into(),
                 width: 3840,

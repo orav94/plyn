@@ -318,6 +318,7 @@ fn install_plan(ps: &mut PlaybackSession, shape: Shape, port: i32, sid: plx_plex
             },
             transport_kbps: 28_000,
             relay: matches!(shape, Shape::Relayed).then(|| super::super::RelayOutcome::Relayed(super::super::RelayedPlay {
+                sparse: None,
                 session: "rig-relay".into(), preset: "a".into(), width: 3840, height: 2160,
             })),
             ..Default::default()

@@ -6230,6 +6230,7 @@ mod native_seek_pump_tests {
         for relayed in [false, true] {
             let mut rig = Rig::new(None);
             crate::route::set_relayed_for_test(&mut rig.ps, relayed.then(|| crate::route::RelayedPlay {
+                sparse: None,
                 session: "5f2c".into(), preset: "A+A".into(), width: 3840, height: 2160,
             }));
             rig.arm(TARGET_NS);

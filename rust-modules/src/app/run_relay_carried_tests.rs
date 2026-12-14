@@ -8,6 +8,7 @@ fn relay_carried_on_lands_in_the_app_loop() {
         fn open(&self, request: &RelayOpenRequest) -> RelayAnswer {
             self.0.lock().unwrap().push(request.start_ms);
             RelayAnswer::Accepted(RelayAccepted {
+                sparse: None,
                 url: "http://127.0.0.1:9/stream.mkv".into(),
                 session: "carried".into(), width: 3840, height: 2160, preset: "A+A".into(),
             })

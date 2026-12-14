@@ -1594,6 +1594,7 @@ mod tests {
         assert!(rows.iter().enumerate().all(|(i, a)| !matches!(a, Action::SetQuality(_)) || i < at(Action::ToggleRelay)), "{rows:?}");
 
         plx_media::route::set_relayed_for_test(&mut ps, Some(plx_media::route::RelayedPlay {
+            sparse: None,
             session: "s1".into(), preset: "a".into(), width: 3840, height: 2160,
         }));
         assert!(st.refresh_with_quality(&ps, st.core.current, Default::default()), "the route changed under the open menu");

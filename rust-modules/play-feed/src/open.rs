@@ -16,6 +16,7 @@ pub struct PhysicalOpen {
     pub auto_original: Option<Box<dyn plx_playback_contract::adaptive::OriginalSession>>,
     /// The source is relayed ([`plx_playback_contract::feed::OpenStream::relayed`]).
     pub relayed: bool,
+    pub sparse: Option<plx_playback_contract::feed::SparseLayout>,
 }
 
 pub use plx_playback_contract::feed::OriginalDvFacts;
@@ -40,6 +41,7 @@ impl From<plx_playback_contract::feed::OpenStream> for PhysicalOpen {
             hls_abr: stream.hls_abr,
             auto_original: stream.auto_original,
             relayed: stream.relayed,
+            sparse: stream.sparse,
         }
     }
 }

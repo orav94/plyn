@@ -327,7 +327,9 @@ fn fixed_layout(src: &[u8], padding: Padding, video_shift_ms: i64) -> Layout {
     let cues_len = 4 + 8 + groups as usize * cue_len;
     let seg_data_at = ebml_head.len() + 4 + 8;
     let raw = seg_data_at + info.len() + attachments.len() + tracks.len() + cues_len;
-    let header_bytes = (raw + 9).div_ceil(4096) * 4096;
+    // Leave substantial header padding in the short-range fixture, as on a real relay.
+    let gap = if matches!(padding, Padding::Canonical) { 4 * 1024 * 1024 } else { 9 };
+    let header_bytes = (raw + gap).div_ceil(4096) * 4096;
     let first_slot_rel = (header_bytes - seg_data_at) as u64;
     let cues = elem(
         ID_CUES,
@@ -1486,7 +1488,7 @@ fn negotiated(port: u16, answer: crate::route::RelayAccepted, caps: Caps) -> Lan
     let origin = plx_plex::plex::Origin::http("127.0.0.1", i32::from(port));
     let path = answer.url.strip_prefix(&format!("http://127.0.0.1:{port}")).unwrap();
     let transport = DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE)
-        .for_source(true);
+        .for_source(true).with_sparse(answer.sparse);
     Lanes::with_transport(origin, path, caps, transport)
 }
 

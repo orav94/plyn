@@ -167,6 +167,7 @@ fn a_relayed_play_prices_the_range_at_the_relays_rate() {
     embedded_direct_play(&mut ps, 2_000);
     let direct = crate::player::subtitle_offset_range_ms(&ps);
     set_relayed_for_test(&mut ps, Some(crate::route::RelayedPlay {
+        sparse: None,
         session: "s".into(), preset: "A+A".into(), width: 3840, height: 2160,
     }));
     assert_eq!(subtitle_source(&ps), SubtitleSource::Demuxer { video_kbps: crate::route::RELAYED_VIDEO_KBPS });
@@ -303,6 +304,7 @@ mod show_scope {
     #[test]
     fn a_relayed_episode_leaves_and_inherits_the_shows_correction() {
         let relayed = || crate::route::RelayOutcome::Relayed(crate::route::RelayedPlay {
+            sparse: None,
             session: "s".into(), preset: "A+A".into(), width: 3840, height: 2160,
         });
         let mut ps = PlaybackSession::IDLE;

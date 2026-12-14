@@ -57,6 +57,7 @@ fn relay(answer: RelayAnswer) -> (RelayPort, Arc<FixedRelay>) {
 
 fn accepted() -> RelayAnswer {
     RelayAnswer::Accepted(RelayAccepted {
+        sparse: None,
         url: STREAM.into(),
         session: "5f2c9a7e41d03b68".into(),
         width: 3840,
@@ -356,7 +357,7 @@ fn a_relayed_play_declares_the_relays_output_raster() {
     let _g = fresh_registry(&mut ps);
     ps.cur_src = (8_000, 1920, 1080);
     assert_eq!(sink_max_raster(&ps), (1920, 1080), "a direct play declares its source");
-    ps.cur_relay = Some(RelayedPlay { session: "5f2c".into(), preset: "A+A".into(), width: 3840, height: 2160 });
+    ps.cur_relay = Some(RelayedPlay { sparse: None, session: "5f2c".into(), preset: "A+A".into(), width: 3840, height: 2160 });
     assert_eq!(sink_max_raster(&ps), (3840, 2160));
     // A play that has since gained a server transcode is not relayed any more.
     ps.tsession = "tsess".into();
@@ -364,7 +365,7 @@ fn a_relayed_play_declares_the_relays_output_raster() {
     assert_eq!(sink_max_raster(&ps), (1920, 1080));
     ps.tsession = String::new();
     // An answer that named no size declares nothing rather than the source's smaller picture.
-    ps.cur_relay = Some(RelayedPlay { session: "5f2c".into(), preset: "A+A".into(), width: 0, height: 0 });
+    ps.cur_relay = Some(RelayedPlay { sparse: None, session: "5f2c".into(), preset: "A+A".into(), width: 0, height: 0 });
     assert_eq!(sink_max_raster(&ps), (0, 0));
 }
 

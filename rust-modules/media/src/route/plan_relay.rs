@@ -197,6 +197,7 @@ pub(in crate::route) fn decide_relay(
             ));
             RelayDecision {
                 outcome: Some(RelayOutcome::Relayed(RelayedPlay {
+                    sparse: accepted.sparse,
                     session: accepted.session.clone(),
                     preset: accepted.preset.clone(),
                     width: accepted.width,
