@@ -524,6 +524,56 @@ mod room_player {
         assert_ne!(party.tracker.running(), Some(902), "a refusal is not tracked");
     }
 
+    #[cfg(all(feature = "sim", feature = "devtriggers", feature = "play-feed"))]
+    #[test]
+    fn watch_waits_for_an_abandoning_preview() {
+        use crate::app::{bridge::test_support::{Pms, PreviewReset}, content, run};
+        use plx_media::{player::preview, route};
+        let _guard = plx_base::testlock::serial();
+        let _reset = PreviewReset;
+        assert!(plx_net::net::global_init() && plx_net::net::available() && plx_net::net::threaded_tls_ready());
+        let pms = Pms::serve(|path| match path {
+            "/library/metadata/11" => ("200 OK", r#"{"MediaContainer":{"size":1,"Metadata":[
+                {"ratingKey":"11","type":"movie","title":"Film","duration":888000,
+                 "Media":[{"id":101,"Part":[{"id":1011,"key":"/library/parts/1011/file.mp4"}]}]}]}}"#.into()),
+            _ => ("404 Not Found", String::new()),
+        });
+        plx_plex::plex::reset_servers_for_test();
+        let sid = plx_plex::plex::register_for_test("film", "127.0.0.1", pms.port, "t", "m1");
+        assert!(plx_plex::plex::set_current(sid));
+        let mut app = run::lifecycle_regression_tests::app();
+        let mut party = rig(Some(BASE));
+        guest_with_choice(&mut party, 1000);
+        party.want_watch();
+        app.runtime.watch_party.driver = party;
+        route::mark_preview_for_test(&mut app.player.session);
+        preview::hold_load_for_test(true);
+        content::halt_preview_now(&mut app.player.session, &mut app.adapters.player);
+        assert!(preview::abandoning());
+        let mut fr = run::Frame::begin(&app.player.session, app.runtime.metadata_view());
+        fr.now = 1100;
+        assert!(unsafe { crate::dev::scenarios::each_frame(&mut app, &mut fr) });
+        assert!(app.scenarios.play_await.is_some());
+        {
+            let mut bridge = app.runtime.bridge(&mut app.bridge);
+            bridge.run_held_store_jobs_for_test();
+            bridge.metadata_pump_detail();
+        }
+        assert!(!app.runtime.metadata_view().current().unwrap().part.is_empty());
+        fr.now += 16;
+        assert!(unsafe { crate::dev::scenarios::each_frame(&mut app, &mut fr) });
+        assert!(!route::play_pending(), "Watch started a resolve while the preview still owns the engine");
+        preview::hold_load_for_test(false);
+        fr.now += 16;
+        unsafe { run::playback_tick(&mut app, &mut fr) };
+        content::content_requests(&mut app, &mut fr);
+        assert!(!preview::occupies() && route::play_pending(), "Watch never started after release");
+        assert_eq!(route::retry_rk(&app.player.session).as_deref(), Some("11"));
+        route::cancel_play(&mut app.player.session);
+        assert!(route::wait_resolve_workers_for_test(std::time::Duration::from_secs(5)));
+        plx_plex::plex::reset_servers_for_test();
+    }
+
     #[test]
     fn watch_asks_once_for_the_chosen_copy() {
         let mut party = rig(Some(BASE));
