@@ -907,7 +907,16 @@ mod tests {
         said.disp_base = 480_000_000_000;
         said.playpos_ns = 540_000_000_000;
         let p = pushed(Presentation { duration_ns: 1_320_000_000_000, ..pres(Stage::Streaming) });
-        let mut early = stepped(&[ReadoutEvent::FactsIngested(said), ReadoutEvent::Presented(p)]);
+        // An unknown tail falls back to the playhead. With a known tail,
+        // apply the same margin in content time, including the display base.
+        let drain = |raw| stepped(&[ReadoutEvent::FactsIngested(raw), ReadoutEvent::Presented(p)]);
+        assert!(drain(said).early_end_pending());
+        said.source_tail_ns = 773_000_000_000;
+        assert!(drain(said).early_end_pending(), "1253 s of 1320 s is outside the margin");
+        said.source_tail_ns = 774_000_000_000;
+        assert!(drain(said).ended(), "1254 s of 1320 s is exactly on the margin");
+        said.source_tail_ns = 60_000_000_000;
+        let mut early = drain(said);
         assert!(early.early_end_pending() && !early.ended());
         early.step(ReadoutEvent::Taken { edge: Edge::EarlyEnd });
         early.step(ReadoutEvent::Presented(p));

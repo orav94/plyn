@@ -7103,15 +7103,19 @@ mod end_of_film_tests {
         }
     }
 
+    /// Mirror the demuxer's publication of the last AU in each queue before EOF.
+    /// Rig::with_media fills each lane with timestamps starting at zero.
+    fn finish_lanes(rig: &mut Rig, video_ns: i64, audio_ns: i64) {
+        FEED_SHARED.hls_video_tail_ns.store((video_ns / V_STEP_NS - 1) * V_STEP_NS, Relaxed);
+        FEED_SHARED.hls_audio_tail_ns.store((audio_ns / A_STEP_NS - 1) * A_STEP_NS, Relaxed);
+        rig.producer_done();
+    }
+
     #[test]
     fn early_end_complete_audio_tail_keeps_the_normal_end() {
         let _serial = plx_base::testlock::serial();
         let mut rig = Rig::with_media(40 * S, 120 * S).hushed();
-        // This producer fills the queues itself. Publish their final timestamps
-        // as the real demuxer does before it sets EOF on both lanes.
-        FEED_SHARED.hls_video_tail_ns.store((40 * S / V_STEP_NS - 1) * V_STEP_NS, Relaxed);
-        FEED_SHARED.hls_audio_tail_ns.store((120 * S / A_STEP_NS - 1) * A_STEP_NS, Relaxed);
-        rig.producer_done();
+        finish_lanes(&mut rig, 40 * S, 120 * S);
         assert!(rig.run_until(|r| crate::player::ended(&r.ps) == Some(true)
             || crate::player::state(&r.ps) == crate::player::PlaybackState::Error));
         assert_eq!(crate::player::ended(&rig.ps), Some(true));
@@ -7124,7 +7128,7 @@ mod end_of_film_tests {
         let mut rig = Rig::with_media(40 * S, 40 * S).hushed();
         FEED_SHARED.disp_base.store(80 * S, Relaxed);
         FEED_SHARED.duration_ns.store(120 * S, Relaxed);
-        rig.producer_done();
+        finish_lanes(&mut rig, 40 * S, 40 * S);
         assert!(rig.run_until(|r| crate::player::ended(&r.ps) == Some(true)
             || crate::player::state(&r.ps) == crate::player::PlaybackState::Error));
         assert_eq!(crate::player::ended(&rig.ps), Some(true));
@@ -7136,7 +7140,7 @@ mod end_of_film_tests {
         let _serial = plx_base::testlock::serial();
         let mut rig = Rig::with_media(40 * S, 40 * S).hushed();
         FEED_SHARED.duration_ns.store(120 * S, Relaxed);
-        rig.producer_done();
+        finish_lanes(&mut rig, 40 * S, 40 * S);
         assert!(rig.run_until(|r| crate::player::ended(&r.ps) == Some(true)
             || crate::player::state(&r.ps) == crate::player::PlaybackState::Error));
         assert_ne!(crate::player::ended(&rig.ps), Some(true));

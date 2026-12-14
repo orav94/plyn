@@ -13571,6 +13571,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
         attempt.duration_ns = Some(1_320_000_000_000);
         let mut raw = FeedRaw::IDLE;
         raw.playpos_ns = 540_000_000_000;
+        raw.source_tail_ns = 540_000_000_000;
         raw.frames = 30;
         raw.pipeline_eos = true;
         assert!(ps.present(ps.attempt_view().attempt().unwrap(),
