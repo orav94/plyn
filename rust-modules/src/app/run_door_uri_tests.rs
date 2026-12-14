@@ -6,9 +6,12 @@ mod door_uri {
 
     const AT: i64 = 12_000_000_000;
 
-    #[test]
-    fn speed_landing_keeps_the_live_uri_clock_until_resume_is_decided() {
-        let _serial = plx_base::testlock::serial();
+    // Land a speed re-plan at 12 s, then let the outgoing URI play reach
+    // 13 s while the server holds the replacement's resume decision.
+    fn with_held_speed_landing(
+        refuse_resume: bool,
+        check: impl FnOnce(&mut Rig, &Bus, &str, &mut u32),
+    ) {
         struct RestoreDecoder;
         impl Drop for RestoreDecoder {
             fn drop(&mut self) {
@@ -31,6 +34,7 @@ mod door_uri {
         .unwrap();
         let bus = compose_self_certified(&mut rig);
         rig.request_at(AT);
+        rig.accept_start();
         launch_uri(&mut rig);
         play_uri_to_twelve_seconds(&mut rig, bus);
         let before = route::sess(&rig.app.player.session);
@@ -45,7 +49,7 @@ mod door_uri {
         );
         assert!(route::play_pending());
         assert!(route::wait_resolve_workers_for_test(Duration::from_secs(5)));
-        refuse.store(true, Ordering::Release);
+        refuse.store(refuse_resume, Ordering::Release);
         rig.hold_answers();
         let mut t = rig.app.player.now_ms;
         relay_step(&mut rig, &mut t);
@@ -62,19 +66,119 @@ mod door_uri {
             player::playpos_ns(&rig.app.player.session),
             Some(13_000_000_000)
         );
-        rig.answer_held();
-        poll_until("refused resume did not settle", || {
-            relay_step(&mut rig, &mut t);
-            !route::resume_flight_outstanding()
+        assert_eq!(
+            rig.app.player.session.attempt_view().attempt(),
+            Some(attempt)
+        );
+        check(&mut rig, bus, &before, &mut t);
+    }
+
+    #[test]
+    fn speed_landing_keeps_the_live_uri_clock_until_resume_is_decided() {
+        let _serial = plx_base::testlock::serial();
+        with_held_speed_landing(true, |rig, bus, before, t| {
+            let attempt = rig.app.player.session.attempt_view().attempt().unwrap();
+            rig.answer_held();
+            poll_until("refused resume did not settle", || {
+                relay_step(rig, t);
+                !route::resume_flight_outstanding()
+            });
+            let ps = &rig.app.player.session;
+            assert_eq!(route::sess(ps), before);
+            assert_eq!(ps.attempt_view().attempt(), Some(attempt));
+            assert_eq!(player::playpos_ns(ps), Some(13_000_000_000));
+            assert_eq!(ps.requested_rate_permille(), 1000);
+            assert_eq!(ps.reconfigure_pause_goal(), None);
+            assert!(player::speed_offer(ps).contains(&1500));
+            bus.release();
         });
-        let ps = &rig.app.player.session;
-        assert_eq!(route::sess(ps), before);
-        assert_eq!(ps.attempt_view().attempt(), Some(attempt));
-        assert_eq!(player::playpos_ns(ps), Some(13_000_000_000));
-        assert_eq!(ps.requested_rate_permille(), 1000);
-        assert_eq!(ps.reconfigure_pause_goal(), None);
-        assert!(player::speed_offer(ps).contains(&1500));
-        bus.release();
+    }
+
+    fn check_stop(rig: &Rig, session: &str, position_ms: u32) {
+        route::drain_scrobble();
+        let requests = rig.requests.lock().unwrap();
+        let stops: Vec<_> = requests
+            .iter()
+            .filter(|r| r.contains("/:/timeline") && r.contains("state=stopped"))
+            .collect();
+        assert_eq!(
+            stops.len(),
+            1,
+            "only the outgoing URI play stopped: {stops:?}"
+        );
+        for field in [
+            format!("X-Plex-Session-Identifier={session}"),
+            format!("time={position_ms}"),
+        ] {
+            assert!(
+                stops[0].split(['?', '&', ' ']).any(|s| s == field),
+                "{stops:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn back_during_uri_speed_resume_reports_the_live_clock_and_closes_the_landing_once() {
+        let _serial = plx_base::testlock::serial();
+        with_held_speed_landing(false, |rig, bus, before, t| {
+            let landed = route::sess(&rig.app.player.session);
+            let encoder = route::transcode_session(&rig.app.player.session);
+            assert!(!encoder.is_empty());
+            let back = back_from_dismissed_transport(&mut rig.app, *t + 16);
+            step(&mut rig.app, t, vec![back]);
+            rig.answer_held();
+            assert!(!matches!(rig.app.route(), AppArg::Player));
+            assert!(!route::resume_flight_outstanding());
+            assert!(rig.app.adapters.player.release_busy());
+            check_stop(rig, before, 13_000);
+            bus.release();
+            poll_until("the URI driver did not finish closing", || {
+                relay_step(rig, t);
+                !rig.app.adapters.player.release_busy()
+            });
+            check_stop(rig, before, 13_000);
+            let requests = rig.requests.lock().unwrap();
+            for id in [landed, encoder] {
+                let closes = requests
+                    .iter()
+                    .filter(|r| {
+                        r.contains("closeResourceSession=1")
+                            && r.split(['?', '&', ' '])
+                                .any(|s| s.strip_prefix("session=") == Some(id.as_str()))
+                    })
+                    .count();
+                assert_eq!(closes, 1, "close the unstarted landing's {id} once");
+            }
+        });
+    }
+
+    #[test]
+    fn home_during_uri_speed_resume_retires_the_uri_play_once_and_leaves_preparing() {
+        let _serial = plx_base::testlock::serial();
+        let _sink = ExportedSeam::arm();
+        with_held_speed_landing(false, |rig, bus, before, t| {
+            let mut fr = Frame::begin(&rig.app.player.session, rig.app.runtime.metadata_view());
+            fr.now = *t;
+            event(&mut rig.app, &mut fr, 0x104);
+            rig.answer_held();
+            bus.release();
+            backgrounded_iteration(&mut rig.app, t);
+            check_stop(rig, before, 12_000);
+            fr.now = *t;
+            event(&mut rig.app, &mut fr, 0x105);
+            event(&mut rig.app, &mut fr, 0x106);
+            poll_until("the foreground resume never left Preparing", || {
+                relay_step(rig, t);
+                route::control_phase_label() == "Stable"
+                    && is_started(&rig.app.player.session) == Some(true)
+            });
+            assert!(!route::resume_flight_outstanding());
+            assert_eq!(
+                rig.app.player.session.attempt_view().backend(),
+                Some(player::attempt_view::Backend::Feed)
+            );
+            check_stop(rig, before, 12_000);
+        });
     }
 
     #[test]
