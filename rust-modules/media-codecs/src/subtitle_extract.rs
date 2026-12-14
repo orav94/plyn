@@ -438,9 +438,11 @@ impl Job {
     }
 
     /// Scan keyframes near the requested start and compare packet bytes through the caller's
-    /// fingerprint policy. `None` means cancelled or a demux error; EOF returns the partial scan.
+    /// fingerprint policy. Cancellation or a demux error returns `None`. EOF, any video timestamp
+    /// beyond the window or exhaustion of the packet payload budget returns the partial scan.
+    /// The demuxer must read a packet to learn its size. Only whole packets that fit are examined.
     pub fn scan_keyframes(
-        &mut self, offset_ns: i64, window_ns: i64,
+        &mut self, offset_ns: i64, window_ns: i64, byte_limit: i64,
         cancelled: impl Fn() -> bool,
         matches_anchor: impl Fn(&[u8]) -> bool,
     ) -> Option<Scan> {
@@ -450,15 +452,24 @@ impl Job {
             let vst = *(*self.fmt).streams.add(self.video_index as usize);
             loop {
                 if cancelled() { return None; }
+                if scan.bytes >= byte_limit { return Some(scan); }
                 let r = ffi::av_read_frame(self.fmt, self.pkt);
                 if r < 0 { return (r == AVERROR_EOF && !cancelled()).then_some(scan); }
                 let size = (*self.pkt).size.max(0);
+                if i64::from(size) > byte_limit - scan.bytes {
+                    ffi::av_packet_unref(self.pkt);
+                    return Some(scan);
+                }
                 scan.bytes += i64::from(size);
-                if (*self.pkt).stream_index == self.video_index && (*self.pkt).flags & ffi::AV_PKT_FLAG_KEY != 0 {
+                if (*self.pkt).stream_index == self.video_index {
                     if let Some(t) = pts_ns_opt(self.pkt, vst) {
                         if t > offset_ns.saturating_add(window_ns) {
                             ffi::av_packet_unref(self.pkt);
                             return Some(scan);
+                        }
+                        if (*self.pkt).flags & ffi::AV_PKT_FLAG_KEY == 0 {
+                            ffi::av_packet_unref(self.pkt);
+                            continue;
                         }
                         if t <= offset_ns { scan.k_le = Some(scan.k_le.map_or(t, |k| k.max(t))); }
                         if !(*self.pkt).data.is_null() && matches_anchor(std::slice::from_raw_parts((*self.pkt).data, size as usize)) {
@@ -529,6 +540,7 @@ impl Drop for Job {
 pub struct Scan {
     pub matched: Option<i64>,
     pub k_le: Option<i64>,
+    /// Packet payload examined, excluding a packet too large for the remaining budget.
     pub bytes: i64,
 }
 

@@ -368,6 +368,13 @@ fn measured_delta(matched: Option<i64>, k_le: Option<i64>, anchor_pts_ns: i64, c
     (chosen, assumed)
 }
 
+/// Twice the expected payload of the 30-second window allows for variable bitrate.
+/// Bound bad metadata in either direction and allow 16 MiB when the rate is unknown.
+fn scan_budget(kbps: u32) -> i64 {
+    if kbps == 0 { return 16 * 1024 * 1024; }
+    (i64::from(kbps) * 125 * 30 * 2).clamp(1024 * 1024, 256 * 1024 * 1024)
+}
+
 /// One pass of the side reader: open the Part, map its clock onto the remux's (the first pass only:
 /// `delta` is kept across a reopen), then decode the drawn track's cues from `resume_part_ns()` on,
 /// staying [`plx_playback_contract::subtitle::WINDOW_NS`] ahead of the playhead. Returns when stopped or on failure; a Part that
@@ -395,7 +402,9 @@ pub(crate) fn read_once(
     };
     if delta.is_none() {
         let started = std::time::Instant::now();
-        let scan = match job.scan_keyframes(cfg.offset_ns, SCAN_NS, || stop.is_set(), |bytes| anchor.matches(bytes)) {
+        let scan = match job.scan_keyframes(
+            cfg.offset_ns, SCAN_NS, scan_budget(cfg.kbps), || stop.is_set(), |bytes| anchor.matches(bytes),
+        ) {
             Some(scan) => scan,
             None => return if stop.is_set() { RunEnd::Stopped } else { RunEnd::Failed { progressed: false } },
         };
@@ -894,18 +903,21 @@ mod tests {
         STOP.store(false, Ordering::Release);
         let (port, server) = serve_file(body, &STOP);
         let url = format!("http://127.0.0.1:{port}/movie.mkv");
-        let (end, log) = plx_base::eventlog::with_private_log(|| {
-            let cfg = ReadCfg { url: &url, offset_ns: 10_000_000_000, ordinal: 0, kbps: 1, clock_only: true };
+        let scan = |kbps| plx_base::eventlog::with_private_log(|| {
+            let cfg = ReadCfg { url: &url, offset_ns: 10_000_000_000, ordinal: 0, kbps, clock_only: true };
             let end = read_once(
                 &cfg, &SideStop::new(), &Anchor::of(0, &[0]), &mut None, &|_| 0, &|| 0,
                 &|| (0, 0), &|| retention(0), &|_| panic!("no keyframe matches"),
             );
-            (end, std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap())
+            assert_eq!(end, RunEnd::Measured);
+            let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+            log.split_whitespace().find_map(|s| s.strip_prefix("scan_bytes=")).unwrap().parse::<usize>().unwrap()
         });
+        let bytes = scan(1);
+        let by_time = scan(0); // The unknown-rate budget exceeds the file. A non-key must stop it.
         STOP.store(true, Ordering::Release);
         server.join().unwrap();
-        assert_eq!(end, RunEnd::Measured);
-        let bytes: usize = log.split_whitespace().find_map(|s| s.strip_prefix("scan_bytes=")).unwrap().parse().unwrap();
+        assert!(by_time > bytes && by_time < len / 2, "scan_bytes={by_time} file={len}");
         assert!(bytes > 0 && bytes <= 1024 * 1024 && bytes < len / 2, "scan_bytes={bytes} file={len}");
     }
 
