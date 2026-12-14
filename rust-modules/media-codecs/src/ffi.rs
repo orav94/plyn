@@ -53,6 +53,10 @@ pub const OFF_STREAM_INDEX: usize = 8;
 pub const OFF_STREAM_CODECPAR: usize = 16;
 #[cfg(target_pointer_width = "64")]
 pub const OFF_STREAM_TIME_BASE: usize = 32;
+#[cfg(target_pointer_width = "32")]
+pub const OFF_STREAM_NB_FRAMES: usize = 48;
+#[cfg(target_pointer_width = "64")]
+pub const OFF_STREAM_NB_FRAMES: usize = 56;
 /// `AVStream.metadata` — the container's own per-track tags, which is where a track's NAME lives.
 ///
 /// It is read for one reason and it is a data reason, not a rendering one: **PMS does not send the
