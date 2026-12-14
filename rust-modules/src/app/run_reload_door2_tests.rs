@@ -137,19 +137,20 @@ mod reload_door2 {
             }) else {
                 return;
             };
-            relay = RelayRig::install(
-                &mut rig,
-                RelayScript::Declining(route::RelayReason::Unsupported),
-            );
-            rig.request();
-            rig.accept_start();
-            rig.release.send(()).unwrap();
-            let mut t = 0;
+            relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+            let mut t = picture(&mut rig, false);
+            let old = rig.app.player.session.attempt_view().attempt();
+            flip_off(&mut rig);
             poll_until("Standard did not start", || {
                 relay_step(&mut rig, &mut t);
-                is_started(&rig.app.player.session) == Some(true)
+                let ps = &rig.app.player.session;
+                is_started(ps) == Some(true) && ps.attempt_view().attempt() != old
             });
             t = show_picture_at(&mut rig, AT);
+            poll_until("Standard did not settle", || {
+                relay_step(&mut rig, &mut t);
+                route::control_phase_label() == "Stable"
+            });
             let before = route::sess(&rig.app.player.session);
             assert_eq!(route::relay_toggle(&rig.app.player.session), Some(false));
             relay.set_script(RelayScript::Declining(route::RelayReason::Unreachable));
