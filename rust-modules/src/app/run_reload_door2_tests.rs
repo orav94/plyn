@@ -42,7 +42,8 @@ mod reload_door2 {
     // The relay can play VC-1. Standard needs the server to convert it.
     fn no_conversion(request: &str) -> String {
         if request.contains("/decision?") {
-            return "!503".into();
+            // An HTTP failure alone lets the initial plan try the stream.
+            return r#"{"MediaContainer":{"generalDecisionCode":2000,"transcodeDecisionCode":4020,"transcodeDecisionText":"synthetic refusal","Metadata":[]}}"#.into();
         }
         reload_queue(request, true)
     }
@@ -187,8 +188,8 @@ mod reload_door2 {
         let refuse = Arc::new(AtomicBool::new(false));
         let gate = refuse.clone();
         let Some(mut rig) = Rig::serving_with(move |r| {
-            if gate.load(Ordering::Acquire) {
-                no_conversion(r)
+            if gate.load(Ordering::Acquire) && r.contains("/decision?") {
+                "!503".into()
             } else {
                 reload_queue(r, true)
             }
