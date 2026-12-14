@@ -13847,7 +13847,7 @@ pub fn pump_play(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata
         // The relay toasts say we are playing without it. A server refusal
         // alone, or keeping the previous relay stream, is a different outcome.
         if !is_relayed(ps) {
-            if let Some(notice) = notice { ps.relay_request.owe(notice); }
+            if let Some(notice) = notice { ps.relay_request.forward_dropped_edit(notice); }
         }
         return None;
     }

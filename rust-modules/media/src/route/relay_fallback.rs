@@ -177,6 +177,12 @@ impl RelayRequestState {
         }
     }
 
+    /// A dropped edit was a separate request. Forward its notice once at
+    /// landing, leaving the restored play's notice budget unchanged.
+    pub(super) fn forward_dropped_edit(&mut self, notice: RelayNotice) {
+        self.owed.get_or_insert(notice);
+    }
+
     /// **The watch is one Engine's.** Its bounds are measured from frame to frame, so the time
     /// between two physical attempts is nobody's: a reload opens a new Engine with its own
     /// first-picture wait, and an app switch stops the pump for as long as the viewer is away
@@ -250,6 +256,20 @@ mod tests {
         let mut fresh = RelayRequestState::default();
         fresh.owe(RelayNotice::Failed);
         assert_eq!(fresh.take(), Some(RelayNotice::Failed));
+    }
+
+    #[test]
+    fn a_dropped_edit_leaves_the_restored_plays_notice_budget_alone() {
+        let mut s = RelayRequestState::default();
+        s.forward_dropped_edit(RelayNotice::Unavailable);
+        assert_eq!(s.take(), Some(RelayNotice::Unavailable));
+        assert_eq!(s.take(), None);
+        s.owe(RelayNotice::Busy);
+        assert_eq!(s.take(), Some(RelayNotice::Busy), "the play still has its own notice");
+        s.forward_dropped_edit(RelayNotice::Unavailable);
+        assert_eq!(s.take(), Some(RelayNotice::Unavailable), "another edit has its own notice");
+        s.owe(RelayNotice::Failed);
+        assert_eq!(s.take(), None, "the play already spent its notice");
     }
 
     /// A hold shorter than the bound is left to the hold; a longer one fires once; a hold that
