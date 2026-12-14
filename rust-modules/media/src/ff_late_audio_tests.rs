@@ -1515,3 +1515,34 @@ fn matroska_clock_starts_at_zero_and_seeks_back_to_the_first_keyframe() {
         }
     }
 }
+
+/// The bundled Matroska probe can report the delayed audio track's start
+/// even though the first picture is at zero.
+#[test]
+#[ignore = "needs host FFmpeg and the ffmpeg CLI"]
+fn matroska_audio_delay_does_not_move_video_below_zero() {
+    let _g = plx_base::testlock::serial();
+    let Some(mut p) = prepare_with("delayed-clock", |dir| {
+        let out = dir.join("delay.mkv");
+        assert!(Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                "color=s=320x180:r=25:d=8,noise=alls=20:allf=t+u"])
+            .args(["-itsoffset", "1.5", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=6"])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-b:v", "500k", "-c:a", "eac3"])
+            .arg(&out).status().unwrap().success());
+        out
+    }) else { return };
+    assert!((1.49..=1.51).contains(&p.first_audio_s));
+    let (pts, key) = first_video_au(&mut p.run, FIRST_AUDIO_DEADLINE).unwrap();
+    let (audio, _) = first_audio_au_bytes(&mut p.run, FIRST_AUDIO_DEADLINE).unwrap();
+    assert_eq!(key, 1);
+    assert_eq!(pts, 0, "first video={pts}, first audio={audio}");
+    assert!((1_490_000_000..=1_510_000_000).contains(&audio));
+    let until = Instant::now() + FIRST_AUDIO_DEADLINE;
+    while !p.run.finished() {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let events = p.run.thread.take().unwrap().join().unwrap();
+    assert!(!events.contains("the stream's clock starts at"), "{events}");
+}
