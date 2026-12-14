@@ -304,11 +304,13 @@ fn drain_one(q: Option<&mut Box<AuQueue>>) {
 pub fn arm_live_clock_prime(eng: &mut Engine) {
     let shared = eng.shared;
     let presented = shared.pres_fed.load(Ordering::Relaxed);
-    eng.seek_base_pts = if presented == PRES_NONE {
-        eng.max_fed_video_pts.min(eng.max_fed_audio_pts.max(0))
-    } else {
-        presented
-    };
+    if presented != PRES_NONE {
+        eng.seek_base_pts = presented;
+    } else if shared.seen_frame.load(Ordering::Relaxed) {
+        eng.seek_base_pts = eng.max_fed_video_pts.min(eng.max_fed_audio_pts.max(0));
+    }
+    // Before the first report, keep the initial prime's base. Moving it to
+    // the fed tail would discard the entire runway on a quick Pause/Play.
     eng.prime_play = true;
 }
 
