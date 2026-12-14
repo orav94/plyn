@@ -1,0 +1,125 @@
+// Use the URI product's scripted bus and the same frame loop that lands real edits.
+#[cfg(feature = "play-feed")]
+mod door_uri {
+    use super::*;
+    use plx_media::{player, route};
+
+    const AT: i64 = 12_000_000_000;
+
+    #[test]
+    fn speed_landing_keeps_the_live_uri_clock_until_resume_is_decided() {
+        let _serial = plx_base::testlock::serial();
+        struct RestoreDecoder;
+        impl Drop for RestoreDecoder {
+            fn drop(&mut self) {
+                plx_media_codecs::ffi::force_speed_decoder_for_test(false);
+            }
+        }
+        let _decoder = RestoreDecoder;
+        plx_media_codecs::ffi::force_speed_decoder_for_test(true);
+        let refuse = Arc::new(AtomicBool::new(false));
+        let gate = refuse.clone();
+        let mut rig = Rig::serving_with(move |r| {
+            if r.contains("/decision?") {
+                if gate.load(Ordering::Acquire) { return "!503".into(); }
+                return reload_queue(r, true);
+            }
+            queue_body(r, false).into()
+        }).unwrap();
+        let bus = compose_self_certified(&mut rig);
+        rig.request_at(AT);
+        launch_uri(&mut rig);
+        play_uri_to_twelve_seconds(&mut rig, bus);
+        let before = route::sess(&rig.app.player.session);
+        let attempt = rig.app.player.session.attempt_view().attempt().unwrap();
+        assert!(player::speed_offer(&rig.app.player.session).contains(&1500));
+        crate::app::playback::apply_more_action(&mut rig.app.player.session,
+            &mut rig.app.adapters.player, &mut rig.app.runtime.bridge(&mut rig.app.bridge),
+            plx_appkit::more_menu::Action::SetSpeed(1500), &mut rig.app.pages.present);
+        assert!(route::play_pending());
+        assert!(route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+        refuse.store(true, Ordering::Release);
+        rig.hold_answers();
+        let mut t = rig.app.player.now_ms;
+        relay_step(&mut rig, &mut t);
+        assert!(route::resume_flight_outstanding());
+        assert_ne!(route::sess(&rig.app.player.session), before);
+        assert_eq!(rig.app.player.session.attempt_view().attempt(), Some(attempt),
+            "the URI driver is still live while the replacement prepares its resume");
+        bus.say("subscribe", r#"{"mediaId":"m1","currentTime":13000}"#);
+        window_frame(&mut rig);
+        assert_eq!(player::playpos_ns(&rig.app.player.session), Some(13_000_000_000));
+        rig.answer_held();
+        poll_until("refused resume did not settle", || {
+            relay_step(&mut rig, &mut t);
+            !route::resume_flight_outstanding()
+        });
+        let ps = &rig.app.player.session;
+        assert_eq!(route::sess(ps), before);
+        assert_eq!(ps.attempt_view().attempt(), Some(attempt));
+        assert_eq!(player::playpos_ns(ps), Some(13_000_000_000));
+        assert_eq!(ps.requested_rate_permille(), 1000);
+        assert_eq!(ps.reconfigure_pause_goal(), None);
+        assert!(player::speed_offer(ps).contains(&1500));
+        bus.release();
+    }
+
+    #[test]
+    fn declined_uri_retry_drops_the_refusal_and_closes_the_offer_once() {
+        let _serial = plx_base::testlock::serial();
+        let relay;
+        let mut rig = Rig::serving_with(|r| {
+            if r.contains("/decision?") {
+                return r#"{"MediaContainer":{"generalDecisionCode":2000,"transcodeDecisionCode":4020,"transcodeDecisionText":"synthetic refusal","Metadata":[]}}"#.into();
+            }
+            queue_body(r, true).into()
+        }).unwrap();
+        // The relay plays this Part. The scripted qualifier offers the original on
+        // Off, but its ACB handle cannot be created and the server refuses Standard.
+        let (bus, display) = compose_acb(&mut rig, &[], Arc::new(QualifiedOriginal));
+        // Composition publishes its ports, so install the loopback relay last.
+        relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        play_relayed(&mut rig, &mut 0);
+        let mut t = show_picture_at(&mut rig, AT);
+        poll_until("relayed start did not settle", || {
+            relay_step(&mut rig, &mut t);
+            route::control_phase_label() == "Stable"
+        });
+        let before = route::sess(&rig.app.player.session);
+        let attempt = rig.app.player.session.attempt_view().attempt().unwrap();
+        relay.set_script(RelayScript::Declining(route::RelayReason::Busy));
+        assert!(route::request_viewer_reconfigure(&mut rig.app.player.session,
+            rig.app.runtime.metadata_mut(), route::ViewerReconfigure::Relay(false),
+            Some(AT), Some(false)));
+        assert!(route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+        relay_step(&mut rig, &mut t);
+        assert_eq!(display.created_player_types(), [0], "the adapter declined the URI offer");
+        assert!(bus.shapes().is_empty() && route::play_pending());
+        let declined = route::sess(&rig.app.player.session);
+        assert_ne!(declined, before);
+        assert_eq!(rig.app.player.session.attempt_origin(), player::attempt_metrics::Origin::Recovery);
+        poll_until("declined offer's retry never settled", || {
+            relay_step(&mut rig, &mut t);
+            !route::play_pending()
+        });
+        let close_count = || rig.requests.lock().unwrap().iter().filter(|r| {
+            r.contains("closeResourceSession=1") && r.split(['?', '&', ' '])
+                .any(|p| p.strip_prefix("session=") == Some(declined.as_str()))
+        }).count();
+        poll_until("the unstarted URI offer was never closed", || close_count() > 0);
+        assert!(rig.requests.lock().unwrap().iter().any(|r| r.contains("/decision?")));
+        let ps = &rig.app.player.session;
+        assert!(!route::play_refused(ps) && !route::play_resolution_failed(ps),
+            "the declined URI retry installed the server refusal over the running Feed");
+        assert_eq!(route::sess(ps), before, "an unplayable retry must leave the running Feed installed");
+        assert_eq!(ps.attempt_view().attempt(), Some(attempt));
+        assert_eq!(route::relay_toggle(ps), Some(true));
+        assert_eq!(route::control_phase_label(), "Stable");
+        assert_eq!(ps.reconfigure_pause_goal(), None);
+        assert_eq!(is_started(ps), Some(true));
+        assert_ne!(player::state(ps), player::PlaybackState::Error);
+        assert!(relay.closes().is_empty());
+        assert_eq!(close_count(), 1);
+        plx_os::tv::plane::installed().reset_for_test();
+    }
+}
