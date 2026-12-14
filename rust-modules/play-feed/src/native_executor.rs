@@ -1366,11 +1366,6 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
     // demuxer proved audioless may use the video-only escape; `abuf <= 0` alone is starvation, not
     // evidence that no audio exists.
     let audio_expected = shared.hls_audio_expected.load(Ordering::Acquire) || playable_abuf > 0;
-    let decoder_ready = if audio_expected {
-        accepted_vbuf >= PRIME_NS && accepted_abuf >= PRIME_AUDIO_NS
-    } else {
-        accepted_vbuf >= PRIME_VIDEO_MAX_NS
-    };
     let recovery = shared.hls_recovery();
     let live_drawdown_us = shared.hls_live_drawdown_us.load(Ordering::Acquire);
     // A downshift has no discretionary trial reserve, yet it can queue candidate AUs while an
@@ -1421,6 +1416,16 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
         ));
     }
     let queue_parked = aq::aq_would_park(vq) || aq::aq_would_park(aq_audio);
+    // A fresh landing may have less than a full audio prime left. If the
+    // producer cannot advance until Play, accept that positive span. Keep
+    // the video floor and never count a silent gap or an empty expected lane.
+    let short_audio = prime_kind == HlsPrimeKind::Fresh
+        && (producer_done || queue_parked) && accepted_abuf > 0;
+    let decoder_ready = if audio_expected {
+        accepted_vbuf >= PRIME_NS && (accepted_abuf >= PRIME_AUDIO_NS || short_audio)
+    } else {
+        accepted_vbuf >= PRIME_VIDEO_MAX_NS
+    };
     let boundary_ready = match prime_kind {
         // A bursty live runway (or a slow segment on a high-bitrate stream) can exceed even the
         // headroom-raised queue capacity: once a queue is at its hard byte cap the demuxer is
@@ -1979,7 +1984,7 @@ pub fn audio_lead_in(fp: i64, opens: bool, start: Option<i64>) -> bool {
 /// When a fresh stream starts with leading video cuts before its first audio packet arrives
 /// (`audio_start_fp` > `seek_base_pts`), measuring `max_fed_audio_pts - seek_base_pts` counts
 /// silent video gap time as audio buffer. Anchoring on `start.max(seek_base_pts)` once audio
-/// opens requires `PRIME_AUDIO_NS` of actual audio frames before starting the clock.
+/// opens measures actual audio even for a short final prime at EOF or a parked queue.
 pub fn audio_prime_base_pts(audio_start_fp: Option<i64>, seek_base_pts: i64) -> i64 {
     audio_start_fp.map_or(seek_base_pts, |start| start.max(seek_base_pts))
 }
