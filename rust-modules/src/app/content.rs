@@ -3231,4 +3231,46 @@ mod trailer_doors {
             assert_eq!(log.matches("abandoned Load timed out").count(), 1);
         }));
     }
+
+    fn back(app: &mut App, now: u32) {
+        crate::app::playback::exit_player(&mut app.player, &mut app.adapters.player,
+            &mut app.repause_at, &mut app.refresh_hubs, &mut app.pages);
+        frame(app, now);
+        assert!(matches!(app.route(), AppArg::Home));
+    }
+
+    #[test]
+    fn another_play_fails_immediately_until_the_abandoned_load_returns() {
+        with_preview(|app, sid| {
+            frame(app, 90_000);
+            frame(app, 90_016);
+            assert!(bridge::player(&app.pages).is_some());
+            back(app, 90_032);
+            assert_ne!(preview::request_start(sid, "other", 90_033), preview::Start::Accepted);
+            page_play(app, sid);
+            assert!(HELD_FEATURE.with(|slot| slot.borrow().is_none()), "queued a second Play");
+            assert_eq!(plx_media::player::state(&app.player.session), plx_media::player::PlaybackState::Error);
+            frame(app, 90_048);
+            assert_eq!(route::failure(&app.player.session).unwrap().kind(), plx_media::player::FailureKind::LoadTimeout);
+            assert!(!route::play_pending() && !app.adapters.player.is_live());
+            back(app, 90_064);
+            preview::hold_load_for_test(false);
+            frame(app, 90_080);
+            assert!(!preview::occupies() && !route::is_preview(&app.player.session));
+            page_play(app, sid);
+            assert!(route::play_pending(), "the late return did not free the engine");
+        });
+    }
+
+    #[test]
+    fn a_preview_released_in_time_starts_the_held_play() {
+        with_preview(|app, _| {
+            frame(app, 30_000);
+            assert!(!route::play_pending() && route::failure(&app.player.session).is_none());
+            preview::hold_load_for_test(false);
+            frame(app, 30_016);
+            assert!(!preview::occupies() && route::play_pending());
+            assert!(HELD_FEATURE.with(|slot| slot.borrow().is_none()));
+        });
+    }
 }
