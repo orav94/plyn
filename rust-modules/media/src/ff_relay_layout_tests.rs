@@ -400,6 +400,7 @@ struct Misbehave {
 struct Log {
     seen: Mutex<Vec<Seen>>,
     conns: AtomicUsize,
+    refuse_ranges: AtomicBool,
 }
 
 impl Log {
@@ -486,7 +487,8 @@ fn serve(mut s: std::net::TcpStream, conn: usize, body: &[u8], how: Misbehave, l
             }
             Some(n) => {
                 std::thread::sleep(how.range_delay);
-                let from = (n + how.range_skew).min(size);
+                let skew = if log.refuse_ranges.load(Ordering::Acquire) { 1 } else { how.range_skew };
+                let from = (n + skew).min(size);
                 (format!("206 Partial Content\r\n{common}Content-Range: bytes {from}-{}/{size}\r\nContent-Length: {}\r\n", size - 1, size - from), from, false)
             }
             None if how.no_length => ("200 OK\r\nConnection: close\r\n".to_owned() + common, 0, true),
@@ -1305,4 +1307,66 @@ fn a_late_relay_origin_keeps_the_group_clock() {
     assert!(matches!(keyframes(&aus).as_slice(), [1200..=1240]));
     assert!(aus.iter().all(|au| au.pts_ms >= 1000));
     assert!(!lanes.events.lock().unwrap().contains("the stream's clock starts at"));
+}
+
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI"]
+fn seek_prime_refused_forward_reopen_reports_the_failed_seek() {
+    let _g = plx_base::testlock::serial();
+    // Matroska returns success even after a refused Range. MPEG-TS binary
+    // seek propagates a negative av_seek_frame result. Let probing finish
+    // before refusing the forward seek's requests.
+    let _ffmpeg = bind_host_ffmpeg();
+    let dir = Scratch::new("seek-failed");
+    let status = Command::new("ffmpeg").current_dir(&dir.0)
+        .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=12",
+               "-c:v", "libx264", "-preset", "ultrafast", "-g", "50", "-threads", "2", "seek.ts"])
+        .status().unwrap();
+    assert!(status.success());
+    arm(1, -1);
+    let relay = Relay::start(std::fs::read(dir.0.join("seek.ts")).unwrap(), Misbehave::default());
+    let mut lanes = Lanes::local(relay.port, Caps::Narrow);
+    lanes.first_video();
+    lanes.wait_parked();
+    let before = relay.log.seen().len();
+    relay.log.refuse_ranges.store(true, Ordering::Release);
+    FEED_SHARED.seek_to_ns.store(4 * GROUP_MS * NS_PER_MS, Ordering::Release);
+    let rest = lanes.drain_to_end();
+    let events = lanes.events.lock().unwrap().clone();
+    assert!(relay.log.ranges()[before..].iter().any(Option::is_some));
+    assert!(events.contains("seek_cb reopen refused"));
+    let result = events.lines().find(|l| l.contains("ff: seek 8s rv=")).expect("seek result");
+    eprintln!("{result}, subsequent keys {:?}", keyframes(&rest));
+    assert!(events.contains("ff: seek failed"), "the demuxer must report a failed seek: {result}");
+    assert!(keyframes(&rest).is_empty(), "no landing from the old position");
+}
+
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI"]
+fn seek_prime_first_vorbis_packet_is_not_the_first_pcm_au() {
+    let _g = plx_base::testlock::serial();
+    let Some(fx) = fixture("seek-vorbis") else { return };
+    let dir = &fx._scratch.0;
+    let status = Command::new("ffmpeg").current_dir(dir)
+        .args(["-nostdin", "-v", "error", "-y", "-i", "source.mkv",
+               "-itsoffset", "11", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=1",
+               "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-ac", "2", "-c:a", "vorbis",
+               "-strict", "-2", "-b:a", "192k", "late.mkv"]).status().unwrap();
+    assert!(status.success());
+    arm(2, -1);
+    struct ResetPcm;
+    impl Drop for ResetPcm {
+        fn drop(&mut self) { plx_play_feed::set_pcm_out(None, false); }
+    }
+    let _reset = ResetPcm;
+    plx_play_feed::set_pcm_out(Some(plx_play_feed::ff_pcm::PcmOut::exact(48_000, 16, 2)), true);
+    let relay = Relay::start(std::fs::read(dir.join("late.mkv")).unwrap(), Misbehave::default());
+    let mut lanes = Lanes::local(relay.port, Caps::Wide);
+    let aus = lanes.drain_to_end();
+    let events = lanes.events.lock().unwrap().clone();
+    assert!(events.contains("vorbis -> PCM decoding on"), "{}", events.lines().filter(|l| l.contains("ff:")).collect::<Vec<_>>().join("\n"));
+    let first = aus.iter().find(|a| !a.video).unwrap().pts_ms;
+    assert!(first >= 10_900);
+    assert_eq!(FEED_SHARED.first_audio_pts.load(Ordering::Acquire) / NS_PER_MS, first,
+        "the first AU must open the late audio lead-in");
 }

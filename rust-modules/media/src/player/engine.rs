@@ -5686,6 +5686,78 @@ mod native_seek_tests {
         feed_both_lanes(&mt, eng);
     }
 
+    fn feed_with(eng: Engine) -> plx_play_feed::feed_resources::FeedResources {
+        let mut feed = plx_play_feed::feed_resources::FeedResources::new(
+            &FEED_SHARED, &crate::player::test_physical::TEST_HOOKS,
+        );
+        feed.install(eng);
+        feed
+    }
+
+    #[test]
+    fn seek_prime_sparse_landing_does_not_retry() {
+        use plx_play_feed::{aq, feed_pump};
+        let _serial = plx_base::testlock::serial();
+        let _restore = arm(None);
+        plx_play_feed::seek::set_seek_mode(SeekMode::NativeSeek);
+        let mut eng = super::prime_livelock_tests::engine_after_reload();
+        eng.flushed = true;
+        eng.rebase_pending = true;
+        FEED_SHARED.seek_target_ns.store(TARGET_NS, Ordering::Relaxed);
+        let q = aq::queue_ptr(&mut eng.aq_video);
+        let au = [0u8; 64];
+        let landing = TARGET_NS - 40_000_000_000;
+        for i in 0..60 {
+            assert_eq!(aq::aq_push_with_drain(q, au.as_ptr(), 64, landing + i * V_STEP_NS,
+                c_int::from(i == 0), 1, || false), 0);
+        }
+        tick(&mut eng);
+        let drops = eng.rebase_drops;
+        let mut feed = feed_with(eng);
+        let mut actions = Vec::new();
+        for now in [1201, 2402, 3603] {
+            if feed_pump::stuck_seek_due(&mut feed, now, true, false, 1200) {
+                actions.push(feed_pump::retry_stuck_seek(&mut feed, now, TARGET_NS, true));
+            }
+        }
+        FEED_SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
+        assert!(actions.is_empty(), "sparse keyframe dropped {drops} times: {actions:?}");
+        assert_eq!(drops, 0);
+        assert_eq!(ffi_host::seek_log_for_test(), vec![landing / 1_000_000]);
+    }
+
+    fn short_audio_prime(done: bool) {
+        use plx_play_feed::aq;
+        let _serial = plx_base::testlock::serial();
+        let _restore = arm(None);
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        let mut eng = super::prime_livelock_tests::engine_after_reload();
+        eng.seek_base_pts = TARGET_NS;
+        eng.max_fed_video_pts = TARGET_NS + 5_000_000_000;
+        eng.max_fed_audio_pts = TARGET_NS + 100_000_000;
+        eng.audio_start_fp = Some(TARGET_NS);
+        let before = ffi_host::play_calls_for_test();
+        try_prime(&mt, &mut eng);
+        assert!(eng.prime_play, "wait while more audio can arrive");
+        let q = aq::queue_ptr(&mut eng.aq_video);
+        if done {
+            aq::aq_set_eof(q);
+        } else {
+            let big = vec![0u8; aq::aq_cap(q) as usize + 1];
+            assert_eq!(aq::aq_push(q, big.as_ptr(), big.len() as c_int, eng.max_fed_video_pts + V_STEP_NS, 0, 1), 0);
+            assert!(aq::aq_would_park(q));
+        }
+        try_prime(&mt, &mut eng);
+        assert!(!eng.prime_play, "100 ms of accepted audio is all that can arrive");
+        assert_eq!(ffi_host::play_calls_for_test(), before + 1);
+    }
+
+    #[test]
+    fn seek_prime_short_audio_at_eof() { short_audio_prime(true); }
+
+    #[test]
+    fn seek_prime_short_audio_with_parked_video() { short_audio_prime(false); }
+
     /// The mode a set on release `major` (old-ABI Feed when `cow`) gets from a window of kind
     /// `window_mode`, composed from the same facts `select_seek_mode_for_load` composes.
     fn mode_for(major: u32, cow: bool, window_mode: c_int) -> SeekMode {
