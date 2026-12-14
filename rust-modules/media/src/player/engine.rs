@@ -1416,6 +1416,178 @@ mod prime_livelock_tests {
         }
     }
 
+    fn hls_hold_ticks(run: impl FnOnce(&mut plx_play_feed::feed_resources::FeedResources, &MainThread)) {
+        let _serial = plx_base::testlock::serial();
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                FEED_SHARED.reset_session();
+                FEED_TX.reset();
+                plx_play_feed::ffi_host::reset_volume_probe_for_test();
+            }
+        }
+        let _reset = Reset;
+        FEED_SHARED.reset_session();
+        FEED_TX.reset();
+        let _sink = StallRig::arm();
+        let mt = unsafe { MainThread::assume() };
+        let mut eng = engine_after_reload();
+        push_one_segment(&mut eng);
+        tick(&mt, &mut eng);
+        assert!(!eng.prime_play);
+        eng.stage = Stage::Playing;
+        let pos = 10_000_000_000;
+        eng.max_fed_video_pts = pos;
+        eng.max_fed_audio_pts = pos;
+        FEED_SHARED.seen_frame.store(true, Ordering::Relaxed);
+        FEED_SHARED.pres_fed.store(pos, Ordering::Relaxed);
+        FEED_SHARED.playpos_ns.store(pos, Ordering::Relaxed);
+        FEED_SHARED.hls_video_tail_ns.store(pos, Ordering::Relaxed);
+        FEED_SHARED.hls_audio_tail_ns.store(pos, Ordering::Relaxed);
+        FEED_SHARED.hls_audio_expected.store(true, Ordering::Relaxed);
+        let mut feed = plx_play_feed::feed_resources::FeedResources::new(
+            &FEED_SHARED, &crate::player::test_physical::TEST_HOOKS,
+        );
+        feed.install(eng);
+        plx_play_feed::ffi_host::reset_volume_probe_for_test();
+        run(&mut feed, &mt);
+        let eng = feed.engine().unwrap();
+        plx_play_feed::native_executor::drain_aq(eng);
+        for q in [eng.aq_video.as_deref_mut(), eng.aq_audio.as_deref_mut()].into_iter().flatten() {
+            plx_play_feed::aq::aq_destroy(q);
+        }
+    }
+
+    fn hls_tick(feed: &mut plx_play_feed::feed_resources::FeedResources, mt: &MainThread) {
+        plx_play_feed::feed_pump::tick_presentation(
+            feed, mt, plx_playback_contract::feed::HoldRoute::SegmentedHls, false,
+        );
+    }
+
+    #[test]
+    fn hls_hold_does_not_strand_a_parked_video_tail_after_audio_ends() {
+        use plx_play_feed::aq;
+        hls_hold_ticks(|feed, mt| {
+            FEED_SHARED.hls_video_tail_ns.store(30_000_000_000, Ordering::Relaxed);
+            FEED_SHARED.hls_audio_expected.store(false, Ordering::Relaxed);
+            let eng = feed.engine().unwrap();
+            aq::aq_destroy(eng.aq_video.as_deref_mut().unwrap());
+            // The feeder pops one pending AU before checking its lead. Leave
+            // the producer parked even while that first AU is off the queue.
+            eng.aq_video = Some(aq::aq_new(64));
+            let vq = aq::queue_ptr(&mut eng.aq_video);
+            let au = [0u8; 65];
+            assert_eq!(aq::aq_push(vq, au.as_ptr(), 64, 29_960_000_000, 1, 1), 0);
+            assert_eq!(aq::aq_push(vq, au.as_ptr(), 65, 30_000_000_000, 0, 1), 0);
+            assert!(aq::aq_would_park(vq));
+            assert!(!aq::aq_producer_done(vq));
+            for _ in 0..10 {
+                hls_tick(feed, mt);
+            }
+            let verbs = plx_play_feed::ffi_host::verb_order_for_test();
+            assert!(!feed.engine().unwrap().prime_play, "{verbs:?}");
+            assert!(aq::aq_would_park(vq));
+            assert!(verbs.is_empty(), "{verbs:?}");
+        });
+    }
+
+    #[test]
+    fn hls_hold_drops_a_worker_request_while_audio_is_parked() {
+        use plx_play_feed::aq;
+        hls_hold_ticks(|feed, mt| {
+            let eng = feed.engine().unwrap();
+            aq::aq_destroy(eng.aq_audio.as_deref_mut().unwrap());
+            eng.aq_audio = Some(aq::aq_new(63));
+            let audio = aq::queue_ptr(&mut eng.aq_audio);
+            let au = [0u8; 64];
+            assert_eq!(aq::aq_push(audio, au.as_ptr(), 64, 14_000_000_000, 1, 2), 0);
+            assert!(aq::aq_would_park(audio));
+            FEED_SHARED.hls_video_tail_ns.store(14_000_000_000, Ordering::Relaxed);
+            FEED_SHARED.hls_audio_tail_ns.store(14_000_000_000, Ordering::Relaxed);
+            FEED_SHARED.hls_rebuffer_request_tail_ns.store(14_000_000_000, Ordering::Relaxed);
+            FEED_SHARED.hls_rebuffer_requested.store(true, Ordering::Release);
+            hls_tick(feed, mt);
+            assert!(!FEED_SHARED.hls_rebuffer_requested.load(Ordering::Acquire));
+            assert!(plx_play_feed::ffi_host::verb_order_for_test().is_empty());
+        });
+    }
+
+    #[test]
+    fn hls_hold_does_not_pause_and_play_on_every_eof_tick() {
+        use plx_play_feed::aq;
+        hls_hold_ticks(|feed, mt| {
+            let eng = feed.engine().unwrap();
+            aq::aq_set_eof(aq::queue_ptr(&mut eng.aq_video));
+            aq::aq_set_eof(aq::queue_ptr(&mut eng.aq_audio));
+            for _ in 0..10 {
+                hls_tick(feed, mt);
+            }
+            let verbs = plx_play_feed::ffi_host::verb_order_for_test();
+            assert!(verbs.is_empty(), "{verbs:?}");
+        });
+    }
+
+    #[test]
+    fn hls_hold_still_waits_for_expected_audio_after_starvation() {
+        hls_hold_ticks(|feed, mt| {
+            hls_tick(feed, mt);
+            assert_eq!(plx_play_feed::ffi_host::verb_order_for_test(), ["pause"]);
+            FEED_SHARED.hls_video_tail_ns.store(14_000_000_000, Ordering::Relaxed);
+            feed.engine().unwrap().max_fed_video_pts = 14_000_000_000;
+            FEED_SHARED.observe_hls_recovery(96_000, std::time::Duration::from_secs(4));
+            hls_tick(feed, mt);
+            assert!(feed.engine().unwrap().prime_play);
+            FEED_SHARED.hls_audio_tail_ns.store(14_000_000_000, Ordering::Relaxed);
+            hls_tick(feed, mt);
+            assert!(feed.engine().unwrap().prime_play, "coverage alone cannot prime expected audio");
+            feed.engine().unwrap().max_fed_audio_pts = 14_000_000_000;
+            hls_tick(feed, mt);
+            assert_eq!(plx_play_feed::ffi_host::verb_order_for_test(), ["pause", "play"]);
+        });
+    }
+
+    #[test]
+    fn hls_hold_releases_on_confirmed_video_only_coverage_without_accepted_audio() {
+        use plx_playback_contract::demux::DemuxEffect;
+        hls_hold_ticks(|feed, mt| {
+            hls_tick(feed, mt);
+            let epoch = FEED_SHARED.begin_native_session().unwrap();
+            let mut session = crate::player::demux_session::capture(feed.engine().unwrap().attempt, epoch);
+            session.media().publish(DemuxEffect::AudioExpected(false));
+            session.media().publish(DemuxEffect::VideoTailNs(14_000_000_000));
+            session.media().publish(DemuxEffect::AudioTailNs(14_000_000_000));
+            FEED_SHARED.observe_hls_recovery(96_000, std::time::Duration::from_secs(4));
+            feed.engine().unwrap().max_fed_video_pts = 14_000_000_000;
+            hls_tick(feed, mt);
+            FEED_SHARED.retire_native_session(epoch);
+            assert_eq!(plx_play_feed::ffi_host::verb_order_for_test(), ["pause", "play"]);
+        });
+    }
+
+    #[test]
+    fn progressive_resume_with_queued_audio_still_requires_accepted_audio() {
+        use plx_playback_contract::feed::{HlsUserPause, HlsUserResume};
+        hls_hold_ticks(|feed, mt| {
+            // Progressive publishes real tails but never an HLS AudioExpected effect.
+            FEED_SHARED.hls_audio_expected.store(false, Ordering::Relaxed);
+            let HlsUserPause::Issue(token) = FEED_SHARED.prepare_hls_user_pause().unwrap() else {
+                panic!("running clock must accept pause");
+            };
+            FEED_SHARED.complete_hls_user_pause(token, true);
+            assert_eq!(FEED_SHARED.prepare_hls_user_resume(true), Some(HlsUserResume::Prime));
+            let eng = feed.engine().unwrap();
+            arm_live_clock_prime(eng);
+            FEED_SHARED.hls_video_tail_ns.store(14_000_000_000, Ordering::Relaxed);
+            FEED_SHARED.hls_audio_tail_ns.store(14_000_000_000, Ordering::Relaxed);
+            eng.max_fed_video_pts = 14_000_000_000;
+            tick(mt, eng);
+            assert!(eng.prime_play);
+            eng.max_fed_audio_pts = 10_000_000_000 + PRIME_AUDIO_NS;
+            tick(mt, eng);
+            assert_eq!(plx_play_feed::ffi_host::verb_order_for_test(), ["play"]);
+        });
+    }
+
     /// A progressive stream mid-playback whose clock was Running and is now held by the PROGRESSIVE
     /// stall hold, exactly as `maybe_begin_rebuffer` leaves it: Paused, `prime_play` armed at the
     /// presented point, Buffering mirror up.

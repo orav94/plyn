@@ -361,11 +361,9 @@ pub struct Controller {
     /// the new actuator completes.  An abandoned first live fetch rolls the transaction back here;
     /// its censored prefix must not synthesize a fresh bitrate target.
     rollback_rung: Option<Rung>,
-    /// Next actuator in an in-progress recovery descent. A failed rollback transaction is evidence
-    /// that the previously known-good actuator no longer repairs this service episode; the only
-    /// coefficient-free minimax target for time-to-picture is then the smallest feasible response.
-    /// A completed active segment ends the recovery episode.
-    recovery_target: Option<Rung>,
+    /// Candidate-specific recovery failures at this operating point. Ordinary
+    /// active completions cannot establish that a different encoder recovered.
+    failed_recoveries: [bool; LADDER.len()],
     last_reason: Option<DecisionReason>,
     last_safe_budget_kbps: u32,
     /// **The emergency deadline the last decision was taken against**, so the log carries the
@@ -443,7 +441,7 @@ impl Controller {
             common_budget_frontier_ms: None,
             pending_exploration_budget_ms: 0,
             rollback_rung: None,
-            recovery_target: None,
+            failed_recoveries: [false; LADDER.len()],
             last_reason: None,
             last_safe_budget_kbps: 0,
             last_emergency_horizon: None,
@@ -640,6 +638,7 @@ impl Controller {
         self.catalog
             .feasible()
             .filter(|candidate| candidate.rung < self.current)
+            .filter(|candidate| !self.failed_recoveries[candidate.rung.index()])
             .filter(|candidate| {
                 self.catalog.modeled_sustainable(
                     *candidate,
@@ -890,10 +889,6 @@ impl Controller {
             self.samples_on_rung = self.samples_on_rung.saturating_add(1);
             // The first ordinary completed segment after an upshift proves the new live cursor.
             self.rollback_rung = None;
-            // Likewise, a completed active fetch ends any interrupted recovery descent. Its
-            // failure memory exists only to stop an abandoned active fetch and a failed Down
-            // candidate from replaying the same pair; fresh completed media is a new episode.
-            self.recovery_target = None;
         }
         let wall_delta = self
             .last_buffer_observation_ms
@@ -957,12 +952,7 @@ impl Controller {
             if regime_changed {
                 self.acquisitions.reset();
             }
-            self.acquisitions.observe(
-                sample.bytes,
-                sample.total_fetch_us(),
-                sample.active_fetch_us(),
-                i64::from(sample.media_duration_ms),
-            );
+            self.acquisitions.observe_live(sample);
         }
         self.last_window = self.acquisitions.observed_readout(self.buffer.buffered_ms);
 
@@ -997,8 +987,7 @@ impl Controller {
             // larger than any other. The smallest feasible actuator is therefore the minimax
             // recovery action. This is order alone -- no guessed link rate or tuned threshold.
             let target = self
-                .recovery_target
-                .or(self.rollback_rung)
+                .rollback_rung
                 .unwrap_or_else(|| self.recovery_floor());
             if target < self.current {
                 let proposal = Proposal {
@@ -1106,7 +1095,10 @@ impl Controller {
         // on what a larger response can obtain. The experiment is funded only from reserve above
         // the current finite-bag runway; that conservation budget replaces both the former dwell
         // timer and the scaled-current-response prefilter.
-        if self.exploration_budget_ms(buffered).is_none() {
+        // A late completion may fit the observed order but consumed reserve itself.
+        if sample.total_fetch_us() > u64::from(sample.media_duration_ms()) * 1_000
+            || self.exploration_budget_ms(buffered).is_none()
+        {
             self.last_reason = Some(DecisionReason::Hls(HlsReason::EvidenceWindow));
             return Decision::Stay;
         }
@@ -1443,12 +1435,7 @@ impl Controller {
         if !sample.completed() {
             return;
         }
-        self.acquisitions.observe(
-            sample.bytes(),
-            sample.total_fetch_us(),
-            sample.active_fetch_us(),
-            i64::from(sample.media_duration_ms()),
-        );
+        self.acquisitions.observe_live(sample);
         self.last_window = self
             .acquisitions
             .observed_readout(sample.buffer.buffered_ms().unwrap_or(0));
@@ -1525,7 +1512,7 @@ impl Controller {
         } else {
             None
         };
-        self.recovery_target = None;
+        self.failed_recoveries.fill(false);
         self.now_ms = self.now_ms.max(now_ms);
         // A completed commit is direct counter-evidence for this exact actuator. It says nothing
         // about failures retained for any other rung.
@@ -1551,10 +1538,9 @@ impl Controller {
             return true;
         }
         if proposal.direction == Direction::Down {
-            // A recovery transaction that failed for a reason attached to the candidate must not
-            // be proposed unchanged after the active stream aborts again. If it was the known-good
-            // rollback point, the service episode has invalidated that knowledge; minimize the
-            // remaining worst-case time-to-picture by trying the smallest feasible response.
+            // Skip this actuator in modeled recovery until a switch commits.
+            // A failed immediate rollback also loses its known-good status, so
+            // another abandoned fetch goes to the terminal floor as before.
             //
             // `StructuralAtOrBelow` is deliberately excluded. That refusal says every smaller
             // bounding box is at least as restrictive, so descending cannot repair it.
@@ -1566,8 +1552,8 @@ impl Controller {
                     | RejectCause::Structural
                     | RejectCause::ResponseUnchanged
             ) {
-                let floor = self.recovery_floor();
-                self.recovery_target = (floor < self.current).then_some(floor);
+                self.failed_recoveries[proposal.rung.index()] = true;
+                self.rollback_rung = None;
             }
             self.pending_exploration_budget_ms = 0;
             return true;

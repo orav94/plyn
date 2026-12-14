@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Independently replay the finite-episode conservation arithmetic in `abr: window`.
+"""Independently replay the retained-window conservation arithmetic in `abr: window`.
 
-For every repeatable completed acquisition admitted to the live episode, the controller records
+For every repeatable completed acquisition in the retained suffix, the controller records
 acquisition time ``A_i`` and playable media duration ``D_i``. This grader recomputes the quantities
 that decide the current HLS point::
 
@@ -261,8 +261,24 @@ def grade(rows):
             disagree += 1
             state_known = False
         elif completed and state_known:
+            # Replay the shortest suffix covering every reserve encountered.
+            # An unknown reserve keeps all that fits. A commit seed has no
+            # logged reserve and is always the oldest entry if reached.
+            reserve_ms = sample["buf_ms"]
+            episode = episode[-63:]
+            supply_us = 0
+            for i in range(len(episode) - 1, -1, -1):
+                buffered_ms = episode[i].get("buf_ms")
+                if reserve_ms is None or buffered_ms is None:
+                    break
+                reserve_ms = max(reserve_ms, buffered_ms)
+                supply_us += episode[i]["dur_us"]
+                if supply_us >= reserve_ms * 1_000:
+                    episode = episode[i:]
+                    break
             lo, hi = acquisition_interval(sample)
             episode.append({
+                "buf_ms": sample["buf_ms"],
                 "acq_lo_us": lo,
                 "acq_hi_us": hi,
                 # D comes from the independently paired sample. The window's own `dur` is checked
