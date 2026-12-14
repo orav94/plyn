@@ -290,7 +290,6 @@ pub struct Shared {
     // the presented frame's fed PTS (0-based, raw `num` from the type=0 callback). The feed
     // loop throttles on max_fed_pts - pres_fed so it stays ~MAX_FEED_AHEAD ahead of the
     // decoder (feeding further overfills the 4K HEVC DPB/CPB and stalls the sink).
-    // PRES_NONE until the first position report after a start or seek.
     pub pres_fed: AtomicI64,
     pub frames: AtomicI32, // bf_frames
     /// **Has this SESSION ever put a picture on the panel?** Set by the frame-presented callback
@@ -787,7 +786,7 @@ impl Shared {
             dg_placed_h: AtomicI32::new(0),
             playpos_ns: AtomicI64::new(0),
             reported_playpos_ns: AtomicI64::new(0),
-            pres_fed: AtomicI64::new(crate::feed_state::PRES_NONE),
+            pres_fed: AtomicI64::new(0),
             frames: AtomicI32::new(0),
             seen_frame: AtomicBool::new(false),
             sink_displayed_live: AtomicBool::new(false),
@@ -1147,7 +1146,7 @@ impl Shared {
         self.dg_placed_w.store(0, Ordering::Relaxed);
         self.dg_placed_h.store(0, Ordering::Relaxed);
         self.playpos_ns.store(0, Ordering::Relaxed);
-        self.pres_fed.store(crate::feed_state::PRES_NONE, Ordering::Relaxed);
+        self.pres_fed.store(0, Ordering::Relaxed);
         self.frames.store(0, Ordering::Relaxed);
         // a fresh session has shown nothing yet — keep this adjacent to `frames` in all three
         // places (declaration, `new`, here): a reload that forgot the bit would silently suppress

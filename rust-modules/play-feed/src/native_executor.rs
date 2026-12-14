@@ -304,13 +304,11 @@ fn drain_one(q: Option<&mut Box<AuQueue>>) {
 pub fn arm_live_clock_prime(eng: &mut Engine) {
     let shared = eng.shared;
     let presented = shared.pres_fed.load(Ordering::Relaxed);
-    if presented != PRES_NONE {
-        eng.seek_base_pts = presented;
-    } else if shared.seen_frame.load(Ordering::Relaxed) {
-        eng.seek_base_pts = eng.max_fed_video_pts.min(eng.max_fed_audio_pts.max(0));
-    }
-    // Before the first report, keep the initial prime's base. Moving it to
-    // the fed tail would discard the entire runway on a quick Pause/Play.
+    eng.seek_base_pts = if presented == PRES_NONE {
+        eng.max_fed_video_pts.min(eng.max_fed_audio_pts.max(0))
+    } else {
+        presented
+    };
     eng.prime_play = true;
 }
 
@@ -1044,9 +1042,9 @@ pub use crate::feed_state::AUDIO_LEAD_IN_NS;
 // "ahead of the clock" would not be enough audio to start it).
 const _: () = assert!(AUDIO_LEAD_IN_NS < MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS);
 const _: () = assert!(AUDIO_LEAD_IN_NS > PRIME_AUDIO_NS);
-// Sentinel for FEED_SHARED.pres_fed meaning "no frame has presented since start or seek" — the feed-ahead
+// Sentinel for FEED_SHARED.pres_fed meaning "no post-seek frame has presented yet" — the feed-ahead
 // throttle treats it as feed-freely (don't compare the new fed pts against a stale pre-seek
-// presented position). Set at reset and on a seek; the first presented frame overwrites it with a real pts.
+// presented position). Set on a seek; the first presented frame overwrites it with a real pts.
 pub use crate::feed_state::PRES_NONE;
 
 
@@ -1797,11 +1795,7 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         // Skipped while priming (to reach PRIME_NS before Play; the per-tick slice below is waived
         // until the lane holds its prime depth, then spreads the rest). Each lane's queue is
         // pts-ordered, so if the head is over budget everything behind it is too; breaking is right.
-        let pres = eng.feed_pace.reference_at(
-            shared.pres_fed.load(Ordering::Relaxed),
-            crate::shared::vclock_ms(),
-            shared.applied_rate_permille.load(Ordering::Relaxed),
-        );
+        let pres = eng.feed_pace.lane_reference(shared, true);
         if !eng.prime_play {
             let budget = if es == 1 {
                 MAX_FEED_AHEAD_NS
@@ -1853,8 +1847,9 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         // for as long as the check lived inside this loop — where it was video-only, and one
         // frame early. `feed_both_lanes` made the same slip reachable from the AUDIO lane, which
         // the old check could not prime from at all, so the latent sloppiness became a defect.
-        if (r as u8) == b'O' && fp > eng.max_fed_video_pts {
-            eng.max_fed_video_pts = fp;
+        if (r as u8) == b'O' {
+            eng.feed_pace.accepted_video(fp);
+            eng.max_fed_video_pts = eng.max_fed_video_pts.max(fp);
         }
         // prime-then-play: once PRIME_NS of the fresh (post-seek/resume) stream is buffered,
         // start the clock. The pipeline was paused through the reopen gap, so it now presents
@@ -1997,11 +1992,7 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
     // arm writes it, on this same thread), and one pres_fed sample per tick is plenty against the
     // multi-second audio budget.
     let shift = shared.pts_shift.load(Ordering::Relaxed);
-    let pres = eng.feed_pace.reference_at(
-        shared.pres_fed.load(Ordering::Relaxed),
-        crate::shared::vclock_ms(),
-        shared.applied_rate_permille.load(Ordering::Relaxed),
-    );
+    let pres = eng.feed_pace.lane_reference(shared, false);
     let rebuffer_hold = eng.prime_play
         && matches!(
             shared.hls_prime_kind(),

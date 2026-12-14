@@ -41,9 +41,33 @@ pub const FEED_PACE_CAP_MS: u32 = 250;
 pub struct FeedPace {
     /// The last distinct `pres_fed` seen, and when it was first seen (player clock, ms).
     last: Option<(i64, u32)>,
+    /// Fixed startup anchor until the first callback. Never follows the fed tail.
+    first_video: Option<i64>,
 }
 
 impl FeedPace {
+    pub(crate) fn accepted_video(&mut self, pts: i64) {
+        self.first_video.get_or_insert(pts);
+    }
+
+    /// Until a fresh Load reports its position, allow the first video AU
+    /// through, then bound both lanes from that accepted AU. Audio waiting
+    /// for video retains its normal zero-based budget and lead-in exception.
+    /// An in-place seek still explicitly requests free feeding via PRES_NONE.
+    pub(crate) fn lane_reference(&mut self, shared: &PhysicalShared, video: bool) -> i64 {
+        use std::sync::atomic::Ordering;
+        let reported = shared.dg_pos_ticks.load(Ordering::Acquire) != 0;
+        let pres = shared.pres_fed.load(Ordering::Relaxed);
+        if !reported && pres == 0 {
+            return self.first_video.unwrap_or(if video { PRES_NONE } else { 0 });
+        }
+        self.reference_at(
+            pres,
+            crate::shared::vclock_ms(),
+            shared.applied_rate_permille.load(Ordering::Relaxed),
+        )
+    }
+
     /// The position to throttle against at `now_ms`, given the current raw `pres_fed`.
     /// [`PRES_NONE`] passes through untouched (feed freely) and forgets the last report.
     pub fn reference(&mut self, pres: i64, now_ms: u32) -> i64 {
