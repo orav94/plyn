@@ -2293,14 +2293,12 @@ impl NalInput {
     }
 }
 
-/// The clock a start-code stream's packet timestamps are rebased by, in ns: its `start_time`
-/// (`AV_TIME_BASE` units, µs). The engine takes a fresh play's first keyframe to be near 0 and
-/// `seek_to_ns` to be content time, and a broadcast capture's clock starts wherever the
-/// transmitter's did (the report's first audio unit was at 45171.69 s). **Only a stream with no
-/// config record is moved**: Matroska and MP4 keep the clock they have always had. An unknown
-/// (`AV_NOPTS_VALUE`, `i64::MIN`) or negative start moves nothing; a stream is never moved forward.
+/// Progressive container origin in ns from FFmpeg's microsecond start_time.
+/// Preserve small encoder delays and reorder offsets in configured streams.
+/// Start-code captures retain their existing rule of removing any positive
+/// origin. Unknown or negative start times never move a stream forward.
 pub fn stream_origin_ns(start_time_us: i64, input: NalInput) -> i64 {
-    if input == NalInput::StartCodes && start_time_us > 0 {
+    if start_time_us >= 1_000_000 || (input == NalInput::StartCodes && start_time_us > 0) {
         start_time_us.saturating_mul(1_000)
     } else {
         0
@@ -7661,8 +7659,13 @@ pub fn demux(
                     VideoFraming::AnnexB { .. } => NalInput::of_extradata(extradata),
                     VideoFraming::Av1 | VideoFraming::Vp9 => NalInput::LengthPrefixed,
                 };
-                // Such a stream's clock is moved to 0 here, once (`stream_origin_ns`).
-                let origin_ns = stream_origin_ns(fmt_start_time(fmt), nal_input);
+                // Relay groups and start_ms share the source clock, even when
+                // the first group has no packet near zero.
+                let origin_ns = if transport.budget == SourceBudget::RELAYED {
+                    0
+                } else {
+                    stream_origin_ns(fmt_start_time(fmt), nal_input)
+                };
                 if origin_ns != 0 {
                     session.media().record(&format!(
                         "ff: the stream's clock starts at {}ms; rebased to 0",
