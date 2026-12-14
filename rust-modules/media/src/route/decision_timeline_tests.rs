@@ -2969,3 +2969,34 @@ fn repointed_permanent_server_after_snapshot_uses_new_client_in_build_stream_and
         "superseded old_client origin must receive no requests"
     );
 }
+
+/// A refused retirement still owns the queue while its fallback is starting.
+/// Even an idle stop must leave the previous reporter's id for that retirement.
+#[test]
+fn stop_chain_preserves_reporter_and_order_when_the_worker_is_refused() {
+    let mut ps = crate::route::PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let (rx, lease) = playing_on_recording_pms(&mut ps, "logical-1236-abr-1");
+    assert!(report_timeline(&lease, plx_plex::plex::TimelineState::Playing, 10_000, 60_000));
+    commit_hls_encoder("logical-1236-abr-2");
+
+    let first = scrobble_work(take_playback_identities(&mut ps),
+        Some(("rk-1236".into(), 20_000, 60_000)), None, false, false);
+    let refused = submit_scrobble_work(vec![first], || None).expect("thread refused");
+    scrobble_stop(&mut ps, None, None);
+    scrobble_stop(&mut ps, Some(("rk-1236".into(), 30_000, 60_000)), None);
+    let before = (timeline_stop_landed(), scrobble_settled());
+    refused.run();
+    drain_scrobble();
+
+    let lines = requests_until_quiet(&rx);
+    leave_recording_pms_case(&mut ps);
+    assert_eq!(before, (false, false));
+    assert!(timeline_stop_landed() && scrobble_settled());
+    assert_eq!(lines.len(), 6, "{lines:#?}");
+    assert!(lines[0].contains("state=playing"));
+    assert!(lines[1].contains("continuing=1") && lines[1].contains("logical-1236-abr-1"));
+    assert!(lines[2].contains("state=stopped") && lines[2].contains("time=20000&"));
+    assert!(lines[3].contains("/transcode/universal/stop") && lines[4].contains("/stop?"));
+    assert!(lines[5].contains("state=stopped") && lines[5].contains("time=30000&"));
+}

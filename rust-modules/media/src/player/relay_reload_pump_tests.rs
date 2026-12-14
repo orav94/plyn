@@ -749,7 +749,7 @@ fn a_second_flip_over_an_unstarted_landing_closes_that_landing() {
 /// **The second flip's start never waits for the unstarted landing's closes** (review r8c, finding
 /// 2). Closing the landing that never started is two server round trips (its encoder's stop and its
 /// resource's close) that post no timeline, so nothing has to order them behind the stop worker,
-/// and the replacement start that follows in the same frame drains that worker. With a server that
+/// and the replacement start can enqueue its own retirement independently. With a server that
 /// takes its time over a stop, the start still returns at once: the closes ran off the frame, on
 /// the abandoned-plan worker.
 #[test]

@@ -9787,8 +9787,8 @@ pub fn scrobble_stop(
 /// closes off that worker, [`retire_unstarted_landing`]). When the OS refuses
 /// that thread they take the shared refused-worker fallback (`task::spawn_small_or_inline`: one
 /// more try, then inline under its own exception), never the stop's own inline exception, which
-/// stays a stop's alone. The join generation completes when the works have run, on whichever
-/// thread that is, so a later stop still drains behind them.
+/// stays a stop's alone. A later stop joins the same queue even while the fallback
+/// is getting started. Its generation completes once the whole queue has run.
 fn spawn_retirement(works: Vec<ScrobbleWork>) {
     if let Some(refused) = spawn_scrobble_work(works) {
         plx_base::task::spawn_small_or_inline(
@@ -9801,7 +9801,8 @@ fn spawn_retirement(works: Vec<ScrobbleWork>) {
 
 /// **Retire the play a re-plan replaced** ([`ReplacedPlay`], captured where the landing overwrote
 /// it): its `stopped` at `final_report` (the position its Engine reached), after its reporter
-/// `report_th`, then its encoder and logical resource close, on the ordered stop worker. The
+/// `report_th`, then its encoder and logical resource close. The start hands this to
+/// the ordered worker without waiting for earlier retirements. The
 /// session's own (landed) identities are not touched: they are the play that continues. Nothing is
 /// marked watched and no stop record reaches the app, because the title plays on. `false` when no
 /// replaced play is held (its reporter is then simply detached, as a reload's is).
@@ -9811,7 +9812,6 @@ pub(crate) fn retire_replaced_play(
     report_th: Option<std::thread::JoinHandle<()>>,
 ) -> bool {
     let Some(ReplacedPlay(replaced, _, _)) = ps.replaced_play.take() else { return false };
-    drain_scrobble();
     spawn_retirement(vec![scrobble_work(replaced, final_report, report_th, false, false)]);
     true
 }
@@ -9886,8 +9886,7 @@ fn take_playback_identities(ps: &mut PlaybackSession) -> PlaybackIdentities {
 /// play the first one replaced still runs): its encoder, its logical resource when that is another
 /// id, and a tuned live session. It never played, so it posts no timeline and nothing has to order
 /// it behind the stop worker: it goes off the frame as an abandoned plan's resources do
-/// ([`retire_plan_resources`]), never onto the ordered worker, which the replacement start that
-/// follows in the same frame drains on the main thread ([`retire_replaced_play`]).
+/// ([`retire_plan_resources`]), leaving the ordered worker free for plays that actually started.
 fn retire_unstarted_landing(ps: &mut PlaybackSession) {
     let logical = sess(ps);
     let encoder = take_active_encoder();
@@ -10173,10 +10172,17 @@ impl RefusedScrobble {
 /// A busy worker owns every later submission until it retires under the queue
 /// lock. Only the first submission can need the caller's refused-spawn fallback.
 fn spawn_scrobble_work(works: Vec<ScrobbleWork>) -> Option<RefusedScrobble> {
+    submit_scrobble_work(works, || {
+        plx_base::task::spawn_small_keeping("scrobble", || SCROBBLE_JOIN.run_queue(None))
+    })
+}
+
+fn submit_scrobble_work(
+    works: Vec<ScrobbleWork>,
+    spawn: impl FnOnce() -> Option<std::thread::JoinHandle<()>>,
+) -> Option<RefusedScrobble> {
     let join_generation = SCROBBLE_JOIN.enqueue(works)?;
-    let Some(handle) = plx_base::task::spawn_small_keeping("scrobble", || {
-        SCROBBLE_JOIN.run_queue(None);
-    }) else {
+    let Some(handle) = spawn() else {
         return Some(RefusedScrobble { join_generation });
     };
     SCROBBLE_JOIN.install(join_generation, handle);

@@ -13296,9 +13296,8 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert_eq!(requests_matching(&rig, "GET /library/metadata/", reads_from), 1, "one batch, at the exit");
     }
 
-    /// An Up Next chain stops one episode after another with no frame between them (the previous
-    /// worker may be stalled, and the main thread joins it before the next stop): every episode
-    /// still gets its own patch.
+    /// After a stalled server recovers, several queued Up Next stops can land
+    /// between two frames. Every episode still gets its own patch.
     #[test]
     fn two_stops_with_no_frame_between_them_each_patch_their_own_tile() {
         let _serial = plx_base::testlock::serial();
