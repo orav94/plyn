@@ -224,6 +224,7 @@ fn generate_source(dir: &Path) -> PathBuf {
 enum Padding {
     /// Voids of at most 16 KiB, as the contract requires.
     Small,
+    Canonical,
     /// One Void per slot: the layout the rule exists to forbid.
     OneLarge,
 }
@@ -233,6 +234,7 @@ struct Layout {
     bytes: Vec<u8>,
     header_bytes: u64,
     groups: u64,
+    ends: Vec<usize>,
 }
 
 impl Layout {
@@ -347,7 +349,9 @@ fn fixed_layout(src: &[u8], padding: Padding, video_shift_ms: i64) -> Layout {
     for part in [&info, &attachments, &tracks, &cues] {
         out.extend_from_slice(part);
     }
-    out.extend(voids(header_bytes - out.len(), SMALL_VOID));
+    let mut ends = vec![out.len()];
+    let gap = header_bytes - out.len();
+    out.extend(if matches!(padding, Padding::Canonical) { reference_padding(gap) } else { voids(gap, SMALL_VOID) });
     assert_eq!(out.len(), header_bytes);
     for n in 0..groups as i64 {
         let mut cluster = uint8(ID_TIMESTAMP, (n * GROUP_MS) as u64);
@@ -363,13 +367,15 @@ fn fixed_layout(src: &[u8], padding: Padding, video_shift_ms: i64) -> Layout {
         assert!(cluster.len() + 2 <= SLOT_BYTES, "group {n}'s Cluster ({} bytes) fits its slot", cluster.len());
         let pad = SLOT_BYTES - cluster.len();
         out.extend(cluster);
+        ends.push(out.len());
         out.extend(match padding {
+            Padding::Canonical => reference_padding(pad),
             Padding::Small => voids(pad, SMALL_VOID),
             Padding::OneLarge => void(pad),
         });
     }
     assert_eq!(out.len() as u64, header_bytes as u64 + groups * SLOT_BYTES as u64);
-    Layout { bytes: out, header_bytes: header_bytes as u64, groups }
+    Layout { ends, bytes: out, header_bytes: header_bytes as u64, groups }
 }
 
 // -- the stand-in relay ---------------------------------------------------------------------------
@@ -381,6 +387,7 @@ struct Seen {
     conn: usize,
     /// The `Range: bytes=N-` start, `None` without a Range header.
     range: Option<u64>,
+    skip: bool,
     at: Instant,
 }
 
@@ -389,6 +396,7 @@ struct Seen {
 struct Misbehave {
     /// Wait this long before answering a Range request.
     range_delay: Duration,
+    short: bool,
     /// Answer the first GET with no `Content-Length` (and close at the end of the body).
     no_length: bool,
     /// Answer a Range request from this many bytes AFTER the one asked for, saying so in
@@ -401,6 +409,7 @@ struct Log {
     seen: Mutex<Vec<Seen>>,
     conns: AtomicUsize,
     refuse_ranges: AtomicBool,
+    sent: AtomicUsize,
 }
 
 impl Log {
@@ -424,7 +433,11 @@ struct Relay {
 
 impl Relay {
     fn start(body: Vec<u8>, how: Misbehave) -> Relay {
-        let body = Arc::new(body);
+        Self::regions(body, how, vec![])
+    }
+
+    fn regions(body: Vec<u8>, how: Misbehave, ends: Vec<usize>) -> Relay {
+        let body = Arc::new((body, ends));
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).expect("set_nonblocking");
@@ -436,7 +449,7 @@ impl Relay {
                     Ok((s, _)) => {
                         let conn = accept_log.conns.fetch_add(1, Ordering::AcqRel);
                         let (body, log, stop) = (body.clone(), accept_log.clone(), accept_stop.clone());
-                        std::thread::spawn(move || serve(s, conn, &body, how, &log, &stop));
+                        std::thread::spawn(move || serve(s, conn, &body.0, &body.1, how, &log, &stop));
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(1)),
                     Err(_) => break,
@@ -474,11 +487,23 @@ fn range_of(head: &str) -> Option<u64> {
     })
 }
 
-fn serve(mut s: std::net::TcpStream, conn: usize, body: &[u8], how: Misbehave, log: &Log, stop: &AtomicBool) {
+fn serve(mut s: std::net::TcpStream, conn: usize, body: &[u8], ends: &[usize], how: Misbehave, log: &Log, stop: &AtomicBool) {
     let size = body.len() as u64;
     while let Some(head) = read_head(&mut s) {
         let range = range_of(&head);
-        log.seen.lock().unwrap().push(Seen { conn, range, at: Instant::now() });
+        let skip = asks_skip(&head);
+        let mut end = body.len();
+        if skip && how.short {
+            let at = range.expect("pad=skip requires a Range") as usize;
+            for (i, &content) in ends.iter().enumerate() {
+                let boundary = body.len() - (ends.len() - i - 1) * SLOT_BYTES;
+                if at < boundary {
+                    end = if at < content { content } else { boundary };
+                    break;
+                }
+            }
+        }
+        log.seen.lock().unwrap().push(Seen { conn, range, skip, at: Instant::now() });
         let common = "Content-Type: video/x-matroska\r\nAccept-Ranges: bytes\r\n";
         let (status, from, close) = match range {
             Some(n) if n >= size => {
@@ -489,7 +514,7 @@ fn serve(mut s: std::net::TcpStream, conn: usize, body: &[u8], how: Misbehave, l
                 std::thread::sleep(how.range_delay);
                 let skew = if log.refuse_ranges.load(Ordering::Acquire) { 1 } else { how.range_skew };
                 let from = (n + skew).min(size);
-                (format!("206 Partial Content\r\n{common}Content-Range: bytes {from}-{}/{size}\r\nContent-Length: {}\r\n", size - 1, size - from), from, false)
+                (format!("206 Partial Content\r\n{common}Content-Range: bytes {from}-{}/{size}\r\nContent-Length: {}\r\n", end - 1, end as u64 - from), from, false)
             }
             None if how.no_length => ("200 OK\r\nConnection: close\r\n".to_owned() + common, 0, true),
             None => (format!("200 OK\r\n{common}Content-Length: {size}\r\n"), 0, false),
@@ -497,10 +522,11 @@ fn serve(mut s: std::net::TcpStream, conn: usize, body: &[u8], how: Misbehave, l
         if s.write_all(format!("HTTP/1.1 {status}\r\n").as_bytes()).is_err() {
             return;
         }
-        for chunk in body[from as usize..].chunks(16 * 1024) {
+        for chunk in body[from as usize..end].chunks(16 * 1024) {
             if stop.load(Ordering::Acquire) || s.write_all(chunk).is_err() {
                 return;
             }
+            log.sent.fetch_add(chunk.len(), Ordering::Release);
         }
         if close {
             return;
@@ -526,7 +552,7 @@ fn proxy(upstream: String) -> (u16, Arc<Log>) {
                 let mut to_client = client.try_clone().expect("clone");
                 std::thread::spawn(move || { let _ = std::io::copy(&mut down, &mut to_client); });
                 while let Some(head) = read_head(&mut client) {
-                    log.seen.lock().unwrap().push(Seen { conn, range: range_of(&head), at: Instant::now() });
+                    log.seen.lock().unwrap().push(Seen { conn, range: range_of(&head), skip: asks_skip(&head), at: Instant::now() });
                     let head = head.lines().map(|l| if l.to_ascii_lowercase().starts_with("host:") { format!("Host: {upstream}") } else { l.to_owned() })
                         .collect::<Vec<_>>().join("\r\n") + "\r\n";
                     if up.write_all(head.as_bytes()).is_err() {
@@ -543,8 +569,9 @@ fn proxy(upstream: String) -> (u16, Arc<Log>) {
 // -- the demuxer over two lanes -------------------------------------------------------------------
 
 /// One access unit popped from a lane.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Au {
+    payload: Vec<u8>,
     video: bool,
     key: bool,
     pts_ms: i64,
@@ -598,6 +625,10 @@ impl Lanes {
     /// [`Lanes::start`] with the reader's patience of a relayed source (`SourceBudget::RELAYED`:
     /// 8 s of silence, one reopen) when `relayed`, else of every other source, as `start` always was.
     fn start_as(origin: plx_plex::plex::Origin, path: &str, caps: Caps, relayed: bool) -> Lanes {
+        Self::with_transport(origin, path, caps, DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE).for_source(relayed))
+    }
+
+    fn with_transport(origin: plx_plex::plex::Origin, path: &str, caps: Caps, transport: DemuxTransport) -> Lanes {
         let (video_cap, audio_cap) = match caps {
             Caps::Wide => crate::player::engine::aq_caps(),
             Caps::Narrow => (48 * 1024, 16 * 1024),
@@ -617,7 +648,7 @@ impl Lanes {
             let off = plx_base::task::OffFrame::for_test();
             plx_base::eventlog::with_private_log(|| {
                 super::test_support::with_demux_session(|session| {
-                    demux(&off, origin, path, "ac3".into(), DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE).for_source(relayed), session, None, None, vp, ap, hp)
+                    demux(&off, origin, path, "ac3".into(), transport, session, None, None, vp, ap, hp)
                 });
                 *log.lock().unwrap() = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
             })
@@ -637,13 +668,14 @@ impl Lanes {
         for (lane, video) in [(&mut *self.video as *mut AuQueue, true), (&mut *self.audio as *mut AuQueue, false)] {
             let node = plx_play_feed::aq::aq_pop(lane, std::ptr::null_mut());
             if !node.is_null() {
-                let (_es, key, pts, _len, _data) = unsafe { plx_play_feed::aq::au_fields(node) };
+                let (_es, key, pts, len, data) = unsafe { plx_play_feed::aq::au_fields(node) };
+                let payload = unsafe { std::slice::from_raw_parts(data, len as usize) }.to_vec();
                 let seek_epoch = unsafe { plx_play_feed::aq::au_seek_epoch(node) };
                 unsafe { libc::free(node as *mut c_void) };
                 if video {
                     self.last_video_ms = Some(pts / NS_PER_MS);
                 }
-                return Some(Au { video, seek_epoch, key: key != 0, pts_ns: pts, pts_ms: pts / NS_PER_MS });
+                return Some(Au { payload, video, seek_epoch, key: key != 0, pts_ns: pts, pts_ms: pts / NS_PER_MS });
             }
         }
         None
@@ -1410,4 +1442,142 @@ fn seek_prime_first_vorbis_packet_is_not_the_first_pcm_au() {
     let mark = FEED_SHARED.first_audio_pts.load(Ordering::Acquire);
     assert_eq!(mark, first, "the first AU must open the late audio lead-in");
     assert!(plx_play_feed::native_executor::audio_lead_in(first, mark == first, None));
+}
+
+// Independent dense reference from relay-core's Chunks::push_voids and ebml::void_head.
+// Keep the old wide-field fixture for the dense regression cases.
+fn reference_padding(n: usize) -> Vec<u8> {
+    assert_ne!(n, 1);
+    let mut pieces = vec![SMALL_VOID; n / SMALL_VOID];
+    match n % SMALL_VOID {
+        0 => {}
+        1 => {
+            *pieces.last_mut().unwrap() -= 1;
+            pieces.push(2);
+        }
+        tail => pieces.push(tail),
+    }
+    let mut out = Vec::with_capacity(n);
+    for len in pieces {
+        let end = out.len() + len;
+        out.push(0xec);
+        if len <= 128 {
+            out.push(0x80 | (len - 2) as u8);
+        } else {
+            out.extend((0x4000 | (len - 3) as u16).to_be_bytes());
+        }
+        out.resize(end, 0);
+    }
+    out
+}
+
+fn asks_skip(head: &str) -> bool {
+    head.lines().next().unwrap().contains(".mkv?pad=skip ")
+}
+
+fn accepted(port: u16, body: &[u8]) -> crate::route::RelayAccepted {
+    let base = format!("http://127.0.0.1:{port}");
+    let crate::route::RelayAnswer::Accepted(answer) = crate::route::parse_open_answer(&base, Some(200), body)
+        else { panic!("relay did not accept the open") };
+    answer
+}
+
+fn negotiated(port: u16, answer: crate::route::RelayAccepted, caps: Caps) -> Lanes {
+    let origin = plx_plex::plex::Origin::http("127.0.0.1", i32::from(port));
+    let path = answer.url.strip_prefix(&format!("http://127.0.0.1:{port}")).unwrap();
+    let transport = DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE)
+        .for_source(true);
+    Lanes::with_transport(origin, path, caps, transport)
+}
+
+impl Layout {
+    fn play(&self, offer: bool, short: bool, caps: Caps) -> (Relay, Lanes) {
+        let relay = Relay::regions(self.bytes.clone(), Misbehave { short, ..Default::default() }, self.ends.clone());
+        let word = if offer { r#","sparse":1"# } else { "" };
+        let body = format!(r#"{{"ok":true,"session":"fixture","stream":"/v1/s/fixture/stream.mkv","size":{},"header_bytes":{},"slot_bytes":{SLOT_BYTES}{word}}}"#, self.bytes.len(), self.header_bytes);
+        arm(2, -1);
+        let lanes = negotiated(relay.port, accepted(relay.port, body.as_bytes()), caps);
+        (relay, lanes)
+    }
+}
+
+fn clean_play(lanes: &mut Lanes) -> Vec<Au> {
+    let aus = lanes.drain_to_end();
+    assert!(!FEED_SHARED.demux_failed.load(Ordering::Acquire));
+    assert!(!FEED_SHARED.demux_io_failed.load(Ordering::Acquire));
+    assert_eq!(aus.iter().filter(|a| a.video).count(), SOURCE_S as usize * 25);
+    assert!(aus.iter().any(|a| !a.video));
+    aus
+}
+
+fn same_tracks(dense: &[Au], sparse: &[Au]) {
+    for video in [true, false] {
+        assert!(dense.iter().filter(|a| a.video == video).eq(sparse.iter().filter(|a| a.video == video)),
+            "access units differ (video={video})");
+    }
+}
+
+#[test]
+#[ignore = "host FFmpeg"]
+fn sparse_content_only_and_dense_without_an_offer() {
+    let _g = plx_base::testlock::serial();
+    let fx = fixture("sparse").unwrap();
+    let file = fixed_layout(&fx.source, Padding::Canonical, 0);
+    let (old, mut dense) = file.play(false, true, Caps::Wide);
+    let expected = clean_play(&mut dense);
+    assert_eq!(old.log.ranges(), [None]);
+    assert!(!old.log.seen()[0].skip);
+    drop(dense);
+    let (relay, mut lanes) = file.play(true, true, Caps::Wide);
+    same_tracks(&expected, &clean_play(&mut lanes));
+    assert_eq!(FEED_SHARED.file_size.load(Ordering::Acquire), file.bytes.len() as i64);
+    let starts: Vec<_> = std::iter::once(0).chain((0..file.groups).map(|i| file.slot_at(i))).collect();
+    let bytes: usize = file.ends.iter().zip(&starts).map(|(end, start)| end - *start as usize).sum();
+    let sent = relay.log.sent.load(Ordering::Acquire);
+    eprintln!("dense={} sparse={sent} expected={bytes} requests={:?}", old.log.sent.load(Ordering::Acquire), relay.log.ranges());
+    assert_eq!(relay.log.conns.load(Ordering::Acquire), 1);
+    assert_eq!(relay.log.ranges(), starts.into_iter().map(Some).collect::<Vec<_>>());
+    assert!(relay.log.seen().iter().all(|s| s.skip));
+    assert_eq!(sent, bytes);
+    assert!(sent * 3 < file.bytes.len());
+}
+
+#[test]
+#[ignore = "host FFmpeg"]
+fn sparse_ignored_query_falls_back_for_subsequent_seeks() {
+    let _g = plx_base::testlock::serial();
+    let fx = fixture("ignored-word").unwrap();
+    let file = fixed_layout(&fx.source, Padding::Canonical, 0);
+    let (_old, mut dense) = file.play(false, false, Caps::Wide);
+    let expected = clean_play(&mut dense);
+    drop(dense);
+    let (relay, mut lanes) = file.play(true, false, Caps::Wide);
+    same_tracks(&expected, &clean_play(&mut lanes));
+    assert_eq!(relay.log.ranges(), [Some(0)]);
+    assert!(relay.log.seen()[0].skip);
+    drop(lanes);
+    let (relay, mut lanes) = file.play(true, false, Caps::Narrow);
+    lanes.read_past_first_target(0);
+    lanes.wait_parked();
+    assert_eq!(lanes.seek(2 * GROUP_MS).0.pts_ms, 2 * GROUP_MS);
+    assert_eq!(relay.log.seen().iter().map(|r| r.skip).collect::<Vec<_>>(), [true, false]);
+}
+
+#[test]
+#[ignore = "host FFmpeg"]
+fn sparse_seek_lands_on_the_requested_keyframe() {
+    let _g = plx_base::testlock::serial();
+    let fx = fixture("sparse-seek").unwrap();
+    let file = fixed_layout(&fx.source, Padding::Canonical, 0);
+    let (relay, mut lanes) = file.play(true, true, Caps::Narrow);
+    lanes.read_past_first_target(0);
+    lanes.wait_parked();
+    let before = relay.log.seen().len();
+    let conns = relay.log.conns.load(Ordering::Acquire);
+    let landing = lanes.seek(2 * GROUP_MS).0;
+    assert_eq!((landing.key, landing.pts_ms), (true, 2 * GROUP_MS));
+    let request = &relay.log.seen()[before];
+    assert_eq!(request.range, Some(file.slot_at(2)));
+    assert!(request.skip);
+    assert_eq!(relay.log.conns.load(Ordering::Acquire), conns + 1);
 }

@@ -516,6 +516,25 @@ mod tests {
     }
 
     #[test]
+    fn sparse_offer_requires_both_region_sizes() {
+        let parse = |fields: &str| parse_open_answer(BASE, Some(200), format!(
+            r#"{{"ok":true,"session":"s","stream":"/v1/s/s/stream.mkv","size":104,{fields}}}"#
+        ).as_bytes());
+        let dense = parse(r#""header_bytes":4,"slot_bytes":10"#);
+        assert!(matches!(dense, RelayAnswer::Accepted(_)));
+        for fields in [
+            r#""sparse":1,"header_bytes":4"#,
+            r#""sparse":1,"slot_bytes":10"#,
+            r#""sparse":1,"header_bytes":0,"slot_bytes":10"#,
+            r#""sparse":1,"header_bytes":4,"slot_bytes":0"#,
+            r#""sparse":2,"header_bytes":4,"slot_bytes":10"#,
+        ] {
+            assert_eq!(parse(fields), dense);
+        }
+        assert_ne!(parse(r#""sparse":1,"header_bytes":4,"slot_bytes":10"#), dense);
+    }
+
+    #[test]
     fn an_accepted_answer_reads_as_an_absolute_stream_url() {
         let body = br#"{"v":1,"ok":true,"session":"5f2c9a7e41d03b68","stream":"/v1/s/5f2c9a7e41d03b68/stream.mkv",
             "size":7215004799,"duration_ms":1430013,
