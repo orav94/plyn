@@ -53,6 +53,7 @@ DUMP(off_stream_index,     offsetof(AVStream, index))
 DUMP(off_stream_time_base, offsetof(AVStream, time_base))
 DUMP(off_stream_codecpar,  offsetof(AVStream, codecpar))
 DUMP(off_stream_metadata,  offsetof(AVStream, metadata))
+DUMP(off_stream_nb_frames, offsetof(AVStream, nb_frames))
 DUMP(sizeof_stream,        sizeof(AVStream))
 
 /* AVFormatContext — modelled through `nb_streams`/`streams`, plus duration and start_time by offset. */
@@ -61,6 +62,11 @@ DUMP(off_fmt_streams,    offsetof(AVFormatContext, streams))
 DUMP(off_fmt_pb,         offsetof(AVFormatContext, pb))
 DUMP(off_fmt_duration,   offsetof(AVFormatContext, duration))
 DUMP(off_fmt_start_time, offsetof(AVFormatContext, start_time))
+
+/* AVFormatContext.iformat and AVInputFormat.name — the demuxer's name, read through
+ * media-codecs/src/ffi.rs's #[repr(C)] models. */
+DUMP(off_fmt_iformat,    offsetof(AVFormatContext, iformat))
+DUMP(off_iformat_name,   offsetof(AVInputFormat, name))
 
 /* AVCodecContext — set by AVOption name, but the venc self-check wants these. */
 DUMP(off_ctx_width,   offsetof(AVCodecContext, width))
