@@ -84,6 +84,8 @@ mod relay_gone {
             });
             replacement(&mut rig, &mut t);
             if case == Case::Busy {
+                // The notice drain precedes the landing that owes Busy in playback_tick.
+                relay_step(&mut rig, &mut t);
                 let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
                 assert_eq!(log.matches("relay notice: player.relay.busy").count(), 1);
                 assert!(!log.contains("relay notice: player.relay.failed"));
