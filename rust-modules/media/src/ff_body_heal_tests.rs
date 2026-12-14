@@ -353,7 +353,7 @@ fn a_relayed_source_that_refuses_the_reopen_fails_at_once() {
 
 /// A progressive transcode (`start.mkv`) is read through this same AVIO with no length. It cannot
 /// be reopened at a byte (the PMS restarts the session and answers 200 from the head), so a cut is
-/// not healed: it ends the way it did before bodies were healed at all, for the player to answer.
+/// not healed. AVIO reports EOF and the demuxer checks the final picture against the duration.
 #[test]
 fn an_unsized_body_that_is_cut_is_not_reopened() {
     let _serial = plx_base::testlock::serial();
@@ -658,4 +658,18 @@ fn queued_video_does_not_touch_an_ordinary_sources_budget() {
     assert!(relayed.take(-1) && !relayed.take(-1));
     relayed.video_queued(40_000_000);
     assert!(relayed.take(-1), "video was queued since the charge");
+}
+
+#[test]
+fn unsized_reopen_refuses_a_restart_at_byte_zero() {
+    let _serial = plx_base::testlock::serial();
+    let srv = ShortBody::start_with(UNSIZED_HEAD, false, Reopen::Full200);
+    plx_base::eventlog::with_private_log(|| {
+        with_sized_source(srv.port, -1, |op| {
+            assert_eq!(read_to_end(op), (b"ABCD".to_vec(), AVERROR_EOF));
+            assert_eq!(seek_cb(op, 2, SEEK_SET), -1);
+            let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+            assert!(log.contains("seek_cb reopen refused: status=200"), "{log}");
+        });
+    });
 }

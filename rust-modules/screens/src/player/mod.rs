@@ -1061,7 +1061,7 @@ impl<H: PlayerLike + crate::registry::MetadataLike> Machine<H> for PlayerScreen 
                 // …and the Up Next countdown, which arms on APPEARANCE and is dropped with the
                 // segment. Stepped for the whole route, not per-overlay: the countdown must keep
                 // running whichever panel is up (`up_next::tick`).
-                self.up_next.tick(self.slot, tick.ms);
+                self.up_next.tick(self.slot, tick.ms, !self.model.paused && !self.model.loading);
                 if self.pair_declined() { self.up_next.cancel(); }
                 if self.up_next.armed() {
                     if plx_appkit::up_next::countdown_may_run(!self.model.covered && !self.hud.sections.any(),
@@ -6601,7 +6601,7 @@ mod automatic_marker_tests {
         page.model.marker_prefs.credits = Automatic;
         page.slot = ControlSlot::AutomaticUpNext(id.marker);
         page.hud.nav.btn = up_next::BTN_NEXT;
-        page.up_next.tick(page.slot, 1_000);
+        page.up_next.tick(page.slot, 1_000, true);
         assert!(!page.up_next.armed(), "only the five-second clock owns this pair");
         assert!(step(&mut page, &meta, 0).is_empty());
         page.drawn_watch = Some(id);
@@ -6647,7 +6647,7 @@ mod automatic_marker_tests {
             page.decline_pair();
             page.model.marker_prefs.credits_granted = false;
             page.slot = ControlSlot::UpNext(id.marker);
-            page.up_next.tick(page.slot, 10_000);
+            page.up_next.tick(page.slot, 10_000, true);
             if page.pair_declined() { page.up_next.cancel(); }
             assert!(!page.up_next.armed());
             page.model.loading = true;
@@ -6739,7 +6739,7 @@ mod automatic_marker_tests {
             }));
             assert!(reqs.is_empty());
             assert!(page.pair_declined(), "a drawn Watch remains a refusal for that segment");
-            page.up_next.tick(ControlSlot::UpNext(marker), 3_000);
+            page.up_next.tick(ControlSlot::UpNext(marker), 3_000, true);
             assert!(!page.up_next.armed());
             page.model.marker_prefs.credits_granted = true;
             page.slot = ControlSlot::AutomaticUpNext(marker);

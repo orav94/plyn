@@ -168,6 +168,7 @@ fn a_guest_never_plays_up_next_nor_steps_to_the_next_episode() {
         let played = crate::app::playback::play_up_next(
             &mut rig.app.player.session,
             &mut rig.app.adapters.player,
+            crate::app::playback::NextReason::Viewer,
             HUD_LINGER_MS,
             &mut rig.app.pages,
             &mut rig.app.runtime.bridge(&mut rig.app.bridge),

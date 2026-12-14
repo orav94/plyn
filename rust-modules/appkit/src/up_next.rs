@@ -79,6 +79,10 @@ pub struct Countdown {
     /// ([`draw`]), so the deadline has to be readable, not merely scheduled. A timer beside it
     /// would be a second representation of one instant and a second thing to keep in step.
     deadline: u32,
+    /// The previous screen tick and whether its interval is held. The app polls
+    /// expiry before the next screen tick, so it must see the hold too.
+    last_tick: u32,
+    held: bool,
     /// The user cancelled the auto-advance for THIS segment (they took hold of the row). Latched,
     /// because `tick` runs every frame and would otherwise re-arm the countdown the very next one.
     /// Cleared when the segment ends, so the next episode's credits get their own chance.
@@ -105,12 +109,19 @@ pub fn is_shown(slot: crate::player_hud::ControlSlot) -> bool {
 }
 
 /// Per-frame tick: arm the countdown the moment the tile appears, and forget everything about it
-/// once the segment is over. Idempotent — an already-running countdown is never pushed forward.
+/// once the segment is over. Shift the deadline by each paused or loading
+/// interval. Hold the frame that first notices the pause as well as the
+/// interval up to the first tick after resume.
 ///
 /// It arms on APPEARANCE, never on focus: the tile's whole promise is that it starts the next
 /// episode on its own. Focus only ever [`cancel`]s it.
 impl Countdown {
-pub fn tick(&mut self, slot: crate::player_hud::ControlSlot, now: u32) {
+pub fn tick(&mut self, slot: crate::player_hud::ControlSlot, now: u32, may_advance: bool) {
+    if self.armed() && (self.held || !may_advance) {
+        self.deadline = self.deadline.wrapping_add(now.wrapping_sub(self.last_tick)).max(1);
+    }
+    self.last_tick = now;
+    self.held = !may_advance;
     if matches!(slot, crate::player_hud::ControlSlot::AutomaticUpNext(_)) {
         self.deadline = 0;
         return;
@@ -187,7 +198,7 @@ fn remaining_ms(&self, now: u32) -> u32 {
     if let Some(held) = plx_machine::motion::held_clock_ms() {
         return COUNTDOWN_MS.saturating_sub(held).max(1);
     }
-    let left = d.wrapping_sub(now);
+    let left = d.wrapping_sub(if self.held { self.last_tick } else { now });
     if left == 0 || left >= 0x8000_0000 {
         0
     } else {
@@ -197,7 +208,7 @@ fn remaining_ms(&self, now: u32) -> u32 {
 
 /// True once the countdown has run out — `app.rs` polls this and starts the next episode.
 pub fn expired(&self, now: u32) -> bool {
-    self.armed() && self.remaining_ms(now) == 0
+    self.armed() && !self.held && self.remaining_ms(now) == 0
 }
 
 /// The descriptor to start, cloned off the `&'static` store. Cloning is mandatory, not tidiness:
@@ -211,8 +222,7 @@ pub fn take(&mut self, ps: &plx_media::route::PlaybackSession) -> Option<UpNext>
 /// Per-session reset — a new playback must not inherit the previous episode's countdown OR its
 /// cancel latch.
 pub fn reset(&mut self) {
-    self.deadline = 0;
-    self.cancelled = false;
+    *self = Self::default();
 }
 }
 
@@ -617,20 +627,38 @@ mod automatic_pair_clock_tests {
     use super::*;
     use crate::player_hud::ControlSlot;
     #[test]
+    fn a_held_countdown_keeps_its_remainder_across_clock_wrap() {
+        let slot = ControlSlot::UpNext(plx_data::metadata::Marker {
+            kind: plx_data::metadata::MarkerKind::Credits,
+            start_ms: 0, end_ms: 60_000, final_seg: true,
+        });
+        let mut c = Countdown::default();
+        c.tick(slot, u32::MAX - 3000, true);
+        c.tick(slot, u32::MAX - 1000, true);
+        c.tick(slot, u32::MAX, false);
+        c.tick(slot, 20_000, false);
+        assert_eq!(c.view(35_000).remaining_ms, Some(COUNTDOWN_MS - 2000));
+        assert!(!c.expired(35_000));
+        c.tick(slot, 35_000, true);
+        assert!(!c.expired(35_000 + COUNTDOWN_MS - 2001));
+        assert!(c.expired(35_000 + COUNTDOWN_MS - 2000));
+    }
+
+    #[test]
     fn automatic_pair_uses_one_five_second_face_and_never_the_legacy_deadline() {
         let marker = plx_data::metadata::Marker { kind: plx_data::metadata::MarkerKind::Credits,
             start_ms: 100_000, end_ms: 120_000, final_seg: true };
         let mut legacy = Countdown::default();
-        legacy.tick(ControlSlot::UpNext(marker), 1_000);
+        legacy.tick(ControlSlot::UpNext(marker), 1_000, true);
         assert!(legacy.armed());
-        legacy.tick(ControlSlot::AutomaticUpNext(marker), 11_000);
+        legacy.tick(ControlSlot::AutomaticUpNext(marker), 11_000, true);
         assert!(!legacy.armed());
         assert!(!legacy.expired(11_000));
         let auto = CountdownView::automatic(Some(0.4));
         assert_eq!(auto.duration_ms, 5_000);
         assert_eq!(auto.remaining_ms, Some(3_000));
         assert_eq!(CountdownView::automatic(None).remaining_ms, None);
-        legacy.tick(ControlSlot::UpNext(marker), 12_000);
+        legacy.tick(ControlSlot::UpNext(marker), 12_000, true);
         assert_eq!(legacy.view(12_000).remaining_ms, Some(10_000));
     }
 }
