@@ -953,8 +953,7 @@ fn plaintext(
     let mut body = Vec::new();
     // The two non-positive returns are split rather than folded into one `n <= 0`: -1 is a recv
     // ERROR and 0 a clean end, and `note_short_body` needs them apart to say which ended the
-    // transfer. Both still break, so what this function returns is unchanged — a short body is
-    // handed back exactly as it is, and only the event log gains a fact.
+    // transfer. Neither a read error nor a short sized response may reach the caller as a 2xx.
     let mut recv_err = false;
     let mut overflowed = false;
     let mut deadline_failure = None;
@@ -1049,24 +1048,16 @@ fn plaintext(
                 );
             }
         }
-        if !overflowed {
-            plx_net::stream::note_short_body(method.as_str(), path, &hs, recv_err);
+        if !overflowed && plx_net::stream::note_short_body(method.as_str(), path, &hs, recv_err) {
+            deadline_failure.get_or_insert(InnerOutcome::Transport(None));
         }
     }
-    let content_length = plx_net::stream::hs_content_length(&*hs);
     plx_net::stream::http_close(&mut *hs);
     if let Some(failure) = deadline_failure {
         return failure;
     }
     if overflowed {
         plx_base::eventlog::log("http: response exceeded body limit");
-        return InnerOutcome::Transport(None);
-    }
-    if matches!(body_policy, BodyPolicy::Deadline { .. })
-        && opened == 0
-        && content_length >= 0
-        && (body.len() as i64) < content_length
-    {
         return InnerOutcome::Transport(None);
     }
     // A status of 0 is not something a server sent — it is what `http_open`'s parser leaves when

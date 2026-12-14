@@ -191,12 +191,8 @@ pub fn log_endpoint(path: &str) -> &str {
 /// The event-log line for a response body that came up short, or `None` when there is nothing to
 /// report. Pure, so the decision can be graded on the host without a socket.
 ///
-/// [`http_read`] reports a clean end as 0 and a recv ERROR as -1 (a mid-body `SO_RCVTIMEO` firing,
-/// a reset), and the one-shot wrappers below hand back `Some(body)` for both — deliberately, since
-/// changing that would move every caller's behaviour. What the caller sees instead is a body short
-/// by however much never arrived: for `plex::client::get_json` that is a `serde_json` parse
-/// failure `.ok()`-folded to `None`, which is the same value a server that never answered
-/// produces. This line is the difference between those two.
+/// The control plane rejects incomplete replies. Keep the diagnostic so a broken body can be
+/// distinguished from a connection that never answered.
 ///
 /// `sized` is the whole subtlety, and it is why a chunked response cannot report a short body on
 /// length. Chunked framing carries no `Content-Length` to fall short of — the sizes are in the
@@ -244,7 +240,8 @@ fn short_body_line(
 /// primitives directly: [`crate::http`]'s plaintext arm, which is now this function's only caller
 /// and the reason it did not go with them. The three fields it reads are private, so the notice
 /// could not have been reproduced from outside.
-pub fn note_short_body(method: &str, path: &str, hs: &HttpStream, recv_err: bool) {
+/// Returns true if the transfer ended short of the declared length or with a read error.
+pub fn note_short_body(method: &str, path: &str, hs: &HttpStream, recv_err: bool) -> bool {
     if let Some(line) = short_body_line(
         method,
         path,
@@ -254,7 +251,9 @@ pub fn note_short_body(method: &str, path: &str, hs: &HttpStream, recv_err: bool
         recv_err,
     ) {
         plx_base::eventlog::log(&line);
+        return true;
     }
+    recv_err
 }
 
 /// crate-internal accessors (fields are private) — the player engine reads these.
