@@ -569,7 +569,8 @@ impl OpenRecovery {
 
     /// The pump checks this before draining even a late successful rebuild.
     pub(super) fn outage_due(&self, now: u32) -> bool {
-        matches!(self.state, State::Outage(o) if now.wrapping_sub(o.since) >= OUTAGE_BOUND_MS)
+        let State::Outage(o) = &self.state else { return false };
+        now.wrapping_sub(o.since) >= OUTAGE_BOUND_MS
     }
 
     fn transition(&mut self, ev: &RecoveryEvent, fx: &mut Vec<RecoveryEffect>) -> Handled {
@@ -598,11 +599,11 @@ impl OpenRecovery {
                 (*refusal, facts, self.decide(*refusal, facts), true)
             }
             RecoveryEvent::FlightRefused => {
-                if let State::Outage(o) = &mut self.state {
+                if let State::Outage(o) = self.state {
                     if o.stage != SourceStage::Flying {
                         return Handled::No;
                     }
-                    o.stage = SourceStage::Waiting;
+                    self.state = State::Outage(Outage { stage: SourceStage::Waiting, ..o });
                     return Handled::Yes;
                 }
                 if !matches!(self.state, State::Flight { .. }) {
@@ -618,11 +619,11 @@ impl OpenRecovery {
                 (*cause, facts, decision, *rung == Rung::Facet)
             }
             RecoveryEvent::FlightLanded { lanes } => {
-                if let State::Outage(o) = &mut self.state {
+                if let State::Outage(o) = self.state {
                     if o.stage != SourceStage::Flying {
                         return Handled::No;
                     }
-                    o.stage = SourceStage::Loading;
+                    self.state = State::Outage(Outage { stage: SourceStage::Loading, ..o });
                     return Handled::Yes;
                 }
                 let State::Flight { rung, .. } = &self.state else {
@@ -659,12 +660,16 @@ impl OpenRecovery {
                 return Handled::Yes;
             }
             RecoveryEvent::LoadStarted => {
+                if let State::Outage(o) = self.state {
+                    if o.stage == SourceStage::Loading {
+                        self.state = State::Outage(Outage { stage: SourceStage::AwaitPicture, ..o });
+                        return Handled::Yes;
+                    }
+                }
                 match &mut self.state {
-                    State::Outage(o) if o.stage == SourceStage::Loading => o.stage = SourceStage::AwaitPicture,
-                    State::Outage(_) => self.state = State::Opening,
                     // The landing's own reload keeps its proof, without copying the payload.
                     State::Proving { loaded: loaded @ false, .. } => *loaded = true,
-                    State::Proving { .. } => self.state = State::Opening,
+                    State::Proving { .. } | State::Outage(_) => self.state = State::Opening,
                     State::Flight { .. } | State::Failed => {
                         self.rescue = None;
                         self.state = State::Opening;
