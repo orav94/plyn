@@ -549,3 +549,20 @@ fn http_body_interim_responses_are_bounded_and_never_the_final_status() {
         assert_eq!((opened, hs_status(&*hs)), (-1, expected));
     }
 }
+
+#[test]
+fn http_body_chunk_size_requires_a_complete_bounded_line() {
+    let rejected = ["00000000000000000\r\n\r\n", "8000000000000000\r\n\r\n", "0", "0;ext"].map(|size| {
+        let (port, server) = one_shot_server(
+            format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{size}").into_bytes(),
+        );
+        let (mut hs, opened) = open_against(port);
+        assert_eq!(opened, 0);
+        let mut byte = 0;
+        let n = http_read(&mut *hs, &mut byte, 1);
+        http_close(&mut *hs);
+        server.join().unwrap();
+        n < 0
+    });
+    assert_eq!(rejected, [true; 4], "17 digits, overflow, cut zero, cut extension");
+}

@@ -528,7 +528,7 @@ unsafe fn hs_next_chunk(
         }
     }
     let mut sz: i64 = 0;
-    let mut any = false;
+    let mut digits = 0;
     loop {
         let d = match b {
             b'0'..=b'9' => (b - b'0') as i64,
@@ -536,20 +536,17 @@ unsafe fn hs_next_chunk(
             b'A'..=b'F' => (b - b'A' + 10) as i64,
             _ => break,
         };
-        sz = sz * 16 + d;
-        any = true;
-        match hs_getb(hs, deadline, pacer)? {
-            Some(x) => b = x,
-            None => return Ok(if any { Some(sz) } else { None }),
-        }
+        digits += 1;
+        if digits > 16 { return Err(-1); }
+        sz = sz.checked_mul(16).and_then(|v| v.checked_add(d)).ok_or(-1)?;
+        b = hs_getb(hs, deadline, pacer)?.ok_or(-1)?;
     }
+    if digits == 0 { return Err(-1); }
+    // Even a zero size needs its line ending before trailer processing can begin.
     while b != b'\n' {
-        match hs_getb(hs, deadline, pacer)? {
-            Some(x) => b = x,
-            None => break,
-        }
+        b = hs_getb(hs, deadline, pacer)?.ok_or(-1)?;
     }
-    Ok(if any { Some(sz) } else { None })
+    Ok(Some(sz))
 }
 
 /// After the last-chunk size line, consume trailer fields and the terminating CRLF so the next
@@ -2173,15 +2170,14 @@ pub fn http_read_until(
                             return e;
                         }
                     },
-                    Ok(Some(cs)) => {
-                        if cs < 0 {
+                    Ok(Some(cs)) => hs.chunk_left = cs,
+                    Err(e) => {
+                        if e == -1 {
                             hs.keep_alive = 0;
                             close_owned(hs);
-                            return -1;
                         }
-                        hs.chunk_left = cs;
+                        return e;
                     }
-                    Err(e) => return e,
                     Ok(None) => {
                         hs.keep_alive = 0;
                         close_owned(hs);
@@ -2576,21 +2572,18 @@ pub fn http_drain_available(hs: *mut HttpStream, dst: &mut [u8]) -> c_int {
                     hs.chunk_left = -1;
                     return hs_finish_chunked_trailers_dontwait(hs);
                 }
-                Ok(Some(cs)) => {
-                    if cs < 0 {
-                        hs.keep_alive = 0;
-                        close_owned(hs);
-                        return -1;
-                    }
-                    hs.chunk_left = cs;
-                }
+                Ok(Some(cs)) => hs.chunk_left = cs,
                 Ok(None) => {
                     hs.keep_alive = 0;
                     close_owned(hs);
                     return -1;
                 }
                 Err(e) if e == HTTP_READ_DEADLINE => return 0,
-                Err(e) => return e,
+                Err(e) => {
+                    hs.keep_alive = 0;
+                    close_owned(hs);
+                    return e;
+                }
             }
         }
         let remain = if hs.chunked != 0 {
