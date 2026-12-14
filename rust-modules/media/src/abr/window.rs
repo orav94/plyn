@@ -565,7 +565,8 @@ impl AcquisitionWindow {
         // the previous suffix by one only, never revive evicted costs.
         if !self.summary.overflowed {
             let mut suffix = AdmissionSummary::default();
-            for (item, buffered_ms) in self.recent_entries(self.summary.n.min(WINDOW_CAPACITY - 1)) {
+            let predecessors = self.summary.n.min(WINDOW_CAPACITY - 1);
+            for (item, buffered_ms) in self.recent_entries(predecessors) {
                 reserve = reserve.max(buffered_ms.unwrap_or(i64::MAX));
                 suffix = AdmissionSummary::from_sample(item).combine(suffix);
                 if suffix.sum_duration_us / 1_000 >= reserve {
