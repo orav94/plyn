@@ -595,6 +595,7 @@ mod tests {
             clock: &dyn Fn() -> (i64, i64), retention: &dyn Fn() -> CaptionRetention,
             on_exact_delta: &dyn Fn(i64),
         ) -> RunEnd {
+            if stop.is_set() { return RunEnd::Stopped; }
             if self.passes.fetch_add(1, Ordering::AcqRel) < 4 {
                 if self.progressed { *delta = Some(0); }
                 return RunEnd::Failed { progressed: self.progressed };
