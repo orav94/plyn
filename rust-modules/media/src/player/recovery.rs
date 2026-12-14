@@ -2320,6 +2320,24 @@ mod tests {
     }
 
     #[test]
+    fn outage_replaying_the_same_picture_keeps_the_original_deadline() {
+        let mut m = machine();
+        let read = |now_ms| refused(LoadRefusal::SourceFailed, OpenFacts {
+            now_ms, offset_ns: 17_000_000_000, direct: true, ..facts(false, false, false)
+        });
+        run(&mut m, RecoveryEvent::FirstPicture);
+        for now in OUTAGE_TRIES_MS {
+            assert!(matches!(run(&mut m, read(now)).1.as_slice(), [RecoveryEffect::ReloadSource { .. }]));
+            run(&mut m, RecoveryEvent::LoadStarted);
+            run(&mut m, RecoveryEvent::FirstPicture);
+            assert_eq!(run(&mut m, read(now + 1)), (Handled::Yes, vec![]));
+        }
+        assert_eq!(run(&mut m, read(OUTAGE_BOUND_MS)).1,
+            [RecoveryEffect::ShowError { refusal: LoadRefusal::SourceFailed }]);
+        assert_eq!(run(&mut m, read(OUTAGE_BOUND_MS + 1)), (Handled::No, vec![]));
+    }
+
+    #[test]
     fn outage_slots_wrap_and_only_the_new_picture_restarts_the_budget() {
         let mut m = machine();
         let start = u32::MAX - 1_000;
@@ -2338,8 +2356,8 @@ mod tests {
         }
         run(&mut m, RecoveryEvent::LoadStarted);
         assert_eq!(run(&mut m, RecoveryEvent::FirstPicture), (Handled::Yes, vec![]));
-        assert_eq!(run(&mut m, read(40_000, false, 45)).1,
-            [RecoveryEffect::ReloadSource { offset_ns: 45, direct: true }]);
+        assert_eq!(run(&mut m, read(40_000, false, 45_000_000_000)).1,
+            [RecoveryEffect::ReloadSource { offset_ns: 45_000_000_000, direct: true }]);
     }
 
     #[test]

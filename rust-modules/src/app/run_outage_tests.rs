@@ -10,6 +10,7 @@ mod outage {
         Hls,
         Long,
         Auto,
+        Truncated,
     }
 
     const AT: i64 = 17_000_000_000;
@@ -37,6 +38,42 @@ mod outage {
     #[test]
     fn watched_original() {
         run(Case::Auto);
+    }
+
+    #[test]
+    fn early_end_replaying_the_same_picture_expires_once() {
+        run(Case::Truncated);
+    }
+
+    fn repeated_early_end(rig: &mut Rig, mut t: u32) {
+        let start = t;
+        let mut attempt = rig.app.player.session.attempt_view().attempt().unwrap();
+        let mut replacements = 0;
+        present_early_end(&mut rig.app.player.session);
+        while t - start < 31_000 {
+            relay_step(rig, &mut t);
+            let ps = &rig.app.player.session;
+            if player::state(ps) == player::PlaybackState::Error {
+                break;
+            }
+            if let Some(next) = ps.attempt_view().attempt().filter(|&a| a != attempt && is_started(ps) == Some(true)) {
+                replacements += 1;
+                assert!(replacements <= 5, "a repeated early end restarted the outage");
+                attempt = next;
+                t = show_picture_at(rig, AT);
+                present_early_end(&mut rig.app.player.session);
+            }
+            std::thread::yield_now();
+        }
+        assert_eq!(replacements, 5);
+        assert!((30_000..31_000).contains(&(t - start)));
+        assert_eq!(player::state(&rig.app.player.session), player::PlaybackState::Error);
+        for _ in 0..3 {
+            relay_step(rig, &mut t);
+        }
+        let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+        assert_eq!(log.matches("EOS early:").count(), 6);
+        assert_eq!(log.matches("open recovery: no rung left for").count(), 1);
     }
 
     fn run(case: Case) {
@@ -103,6 +140,9 @@ mod outage {
             let ps = &mut rig.app.player.session;
             assert!(!route::is_relayed(ps));
             assert_eq!(route::is_transcoding(ps), transcode);
+            if case == Case::Truncated {
+                return repeated_early_end(&mut rig, t);
+            }
             if auto {
                 route::restore_quality(route::Quality::Auto);
                 let url = route::url(ps);
