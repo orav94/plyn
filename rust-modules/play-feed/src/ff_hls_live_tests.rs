@@ -1281,3 +1281,35 @@ fn a_dropped_playlist_connection_recovers_on_the_next_poll() {
         assert_eq!(lines.matches("retrying playlist refresh").count(), 1);
     });
 }
+
+#[test]
+fn lookahead_cannot_hide_exhausted_playlist_retries() {
+    let mut net = net(vec![("start.m3u8", MASTER.into()), ("media.m3u8", media(1, "", false)),
+        ("media.m3u8", "503".into()), ("media.m3u8", "503".into()), ("media.m3u8", "503".into())],
+        Arc::new(Observer::default()));
+    let mut aq = crate::aq::aq_new(1024);
+    let mut cursor = library_after_one(&mut aq, &mut net);
+    let timeline = crate::hls::SegmentTimeline::default();
+    let clock = timeline.begin(std::time::Duration::from_secs(1)).unwrap();
+    let result = unsafe { hls_prefetch_same_encoder(
+        &mut cursor, &mut *aq, &mut net, "aac", timeline, clock, None,
+    ) };
+    assert!(matches!(result, Err(HlsExit::Failed("HTTPS request failed"))));
+    crate::aq::aq_destroy(&mut *aq);
+}
+
+#[test]
+fn first_playlist_and_first_media_open_still_fail_fast() {
+    for first in [true, false] {
+        let mut replies = Vec::new();
+        if !first { replies.push(("start.m3u8", MASTER.into())); }
+        replies.push((if first { "start.m3u8" } else { "media.m3u8" }, "503".into()));
+        let mut net = net(replies, Arc::new(Observer::default()));
+        let mut aq = crate::aq::aq_new(1024);
+        let result = hls_cursor_open(&Origin::parse("https://192.0.2.10:32400").unwrap(),
+            LIBRARY_ENTRY, &mut *aq, &mut net, true, None)
+            .and_then(|mut cursor| hls_cursor_next(&mut cursor, &mut *aq, &mut net, None));
+        assert!(matches!(result, Err(HlsExit::Failed("HTTPS request failed"))));
+        crate::aq::aq_destroy(&mut *aq);
+    }
+}
