@@ -937,3 +937,33 @@ fn install_claim_landing(
     }
     (action, tail)
 }
+
+#[cfg(test)]
+#[test]
+fn app_switch_late_resume_cannot_displace_the_foreground_answer() {
+    let _serial = plx_base::testlock::serial();
+    let ps = PlaybackSession::default();
+    reset_player_control_for_test(&ps);
+    let resume = || {
+        let ticket = begin_route_start().unwrap();
+        begin_resume_flight(ticket.serial, 12_000_000_000);
+        RetranscodeClaimLanding {
+            owner: FlightOwner::Recovery(ticket),
+            pending_seek: -1,
+            user_target: 12_000_000_000,
+            result: RetranscodeClaimResult::Rejected("fixture"),
+            selection: None,
+        }
+    };
+    let old = resume();
+    begin_engine_teardown(true);
+    let foreground = resume();
+    let current = foreground.owner.serial();
+    assert!(flight_is_current(current));
+    assert!(!flight_is_current(old.owner.serial()));
+    post_claim_landing(foreground);
+    post_claim_landing(old);
+    let delivered = take_claim_landing().map(|l| l.owner.serial());
+    reset_player_control_for_test(&ps);
+    assert_eq!(delivered, Some(current), "the foreground would wait in Preparing forever");
+}

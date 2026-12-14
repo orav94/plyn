@@ -203,4 +203,47 @@ mod app_switch {
         assert_eq!(relay.closes().len(), 1);
         check_reports(&rig, &["paused", "stopped"]);
     }
+
+    // The old rebase can still be answering when the foreground orders a
+    // second one. route::flight pins the stale-last order deterministically.
+    fn home_after_landing(position: i64) {
+        let _serial = plx_base::testlock::serial();
+        let _relay;
+        let mut rig = Rig::serving_with(|r| reload_queue(r, true)).unwrap();
+        _relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        play_relayed(&mut rig, &mut 0);
+        let mut t = show_picture_at(&mut rig, position);
+        started(&mut rig, &mut t);
+        assert!(route::request_viewer_reconfigure(
+            &mut rig.app.player.session,
+            rig.app.runtime.metadata_mut(),
+            route::ViewerReconfigure::Relay(false),
+            Some(position),
+            Some(false),
+        ));
+        assert!(route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+        rig.hold_answers();
+        relay_step(&mut rig, &mut t);
+        assert!(route::is_transcoding(&rig.app.player.session));
+        // Zero needs no offset decision and starts its Load at the landing.
+        assert_eq!(route::resume_flight_outstanding(), position > 0);
+        edge(&mut rig, t, 0x104);
+        foreground(&mut rig, t);
+        for _ in 0..20 {
+            relay_step(&mut rig, &mut t);
+        }
+        rig.answer_held();
+        started(&mut rig, &mut t);
+        assert!(!route::resume_flight_outstanding());
+    }
+
+    #[test]
+    fn home_after_landing_at_zero() {
+        home_after_landing(0);
+    }
+
+    #[test]
+    fn home_after_landing_at_offset() {
+        home_after_landing(POSITION);
+    }
 }
