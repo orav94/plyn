@@ -231,10 +231,10 @@ impl DemuxClock for FeedDemuxClock {
         PauseEvent { paused: snapshot.paused, sequence: snapshot.sequence, completed_ms }
     }
     fn seeking(&self) -> bool { FEED_SHARED.seeking.load(Ordering::Relaxed) }
-    fn take_seek_ns(&self) -> Option<i64> {
+    fn take_seek(&self) -> Option<(i64, u32)> {
         FEED_SHARED.with_active_demux_epoch(self.observer.native_epoch, || {
             let ns = FEED_SHARED.seek_to_ns.swap(-1, Ordering::Acquire);
-            (ns >= 0).then_some(ns)
+            (ns >= 0).then(|| (ns, FEED_SHARED.demux_seek_epoch.load(Ordering::Relaxed)))
         }).flatten()
     }
     fn user_sequence(&self) -> u64 { FEED_SHARED.hls_user_sequence() }
@@ -421,6 +421,16 @@ impl DemuxMedia for FeedDemuxMedia {
             DemuxEffect::ContainerHdr(hdr) => {
                 *FEED_SHARED.container_hdr.lock().unwrap() = hdr;
             }
+            DemuxEffect::SeekFailed { epoch } => {
+                if epoch == FEED_SHARED.demux_seek_epoch.load(Ordering::Relaxed) {
+                    if FEED_SHARED.dg_http_status.load(Ordering::Relaxed) == 410 {
+                        // A vanished session needs negotiation, never another Load of its URL.
+                        FEED_SHARED.demux_io_failed.store(true, Ordering::Release);
+                    } else {
+                        FEED_SHARED.failed_seek_epoch.store(epoch, Ordering::Release);
+                    }
+                }
+            }
             DemuxEffect::FirstAudioPts(pts) =>
                 FEED_SHARED.first_audio_pts.store(pts, Ordering::Release),
             DemuxEffect::FileSize(size) => FEED_SHARED.file_size.store(size, Ordering::Release),
@@ -590,6 +600,34 @@ mod tests {
         assert_eq!(observer.hls_buffer_clocks(), None);
         assert_eq!(next.clock().playpos_sampler()(), Some(22_000_000));
         assert_eq!(next.clock().remaining_playback_sampler()(), Some(178));
+    }
+
+    #[test]
+    fn seek_failed_routes_only_the_current_reopen_to_the_matching_recovery() {
+        let _serial = plx_base::testlock::serial();
+        let _reset = ResetSession;
+        for status in [410, 206] {
+            FEED_SHARED.reset_session();
+            let native = FEED_SHARED.begin_native_session().expect("native epoch");
+            let mut session = capture(AttemptId::new(4, 7), native);
+            FEED_SHARED.arm_demux_seek(native, 8_000_000_000);
+            let previous = FEED_SHARED.demux_seek_epoch.load(Ordering::Relaxed);
+            FEED_SHARED.arm_demux_seek(native, 8_000_000_000);
+            let current = FEED_SHARED.demux_seek_epoch.load(Ordering::Relaxed);
+            assert_ne!(previous, current);
+
+            let failures = || (
+                FEED_SHARED.demux_io_failed.load(Ordering::Acquire),
+                FEED_SHARED.failed_seek_epoch.load(Ordering::Acquire),
+            );
+            session.media().publish(DemuxEffect::HttpStatus(status));
+            session.media().publish(DemuxEffect::SeekFailed { epoch: previous });
+            assert_eq!(failures(), (false, 0), "stale reopen with HTTP {status}");
+
+            session.media().publish(DemuxEffect::SeekFailed { epoch: current });
+            let expected = if status == 410 { (true, 0) } else { (false, current) };
+            assert_eq!(failures(), expected, "current reopen with HTTP {status}");
+        }
     }
 
     #[test]
