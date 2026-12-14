@@ -6753,6 +6753,7 @@ mod discontinuity_tests {
 
     impl Drop for Rig {
         fn drop(&mut self) {
+            host::reset_seek_probe_for_test(None);
             host::reset_native_lifecycle_for_test();
             host::force_clocksink_for_test(false);
             FEED_SHARED.test_force_native_idle();
@@ -6768,6 +6769,7 @@ mod discontinuity_tests {
             crate::player::reset_session_for_test();
             FEED_TX.reset();
             crate::player::claim_hold::clear();
+            host::reset_seek_probe_for_test(None);
             host::reset_native_lifecycle_for_test();
             host::force_clocksink_for_test(true);
             host::hush_ticker_for_test(true);
@@ -6860,6 +6862,66 @@ mod discontinuity_tests {
     }
 
     #[test]
+    fn split_splice_replays_the_decoding_key_and_every_dependent_picture_once() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        host::reset_seek_probe_for_test(None);
+        for i in 0..=6 {
+            rig.push(i * STEP, i == 0, true);
+            rig.tick(false);
+        }
+        for lane in [1, 2] {
+            let pts = host::feed_log_for_test(lane);
+            assert_eq!(pts.len(), 7, "lane {lane}: {pts:?}");
+            for (i, value) in pts.iter().enumerate() {
+                assert!(value.abs_diff(10 * S + i as i64 * STEP) <= 1);
+            }
+        }
+    }
+
+    #[test]
+    fn isolated_old_key_does_not_move_the_clock() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        host::reset_seek_probe_for_test(None);
+        rig.push(0, true, true);
+        rig.tick(false);
+        rig.push(10 * S + STEP, false, true);
+        rig.tick(false);
+        assert_eq!(FEED_SHARED.pts_shift.load(Relaxed), 0);
+        for lane in [1, 2] {
+            let pts = host::feed_log_for_test(lane);
+            assert_eq!(pts.len(), 1);
+            assert!(pts[0].abs_diff(10 * S + STEP) <= 1);
+        }
+    }
+
+    #[test]
+    fn audio_alone_can_trip_the_watch_and_position_progress_cancels_retries() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        let au = [0u8; 64];
+        let pts = 20 * S;
+        {
+            let mut eng = rig.pa.engine().unwrap();
+            let q = eng.aq_audio.as_deref_mut().unwrap();
+            assert_eq!(aq::aq_push(q, au.as_ptr(), 64, pts, 1, 2), 0);
+        }
+        rig.tick(false);
+        assert_eq!(rig.pa.engine().unwrap().max_fed_audio_pts, 10 * S);
+        rig.silent_period();
+        assert_eq!(rig.pa.engine().unwrap().max_fed_audio_pts, pts);
+        rig.push(10 * S + STEP, false, false);
+        rig.tick(false);
+        rig.tick(true);
+        assert!(FEED_SHARED.pres_fed.load(Relaxed) > 10 * S);
+        for _ in 0..4 {
+            rig.silent_period();
+        }
+        assert!(!FEED_SHARED.demux_io_failed.load(Relaxed));
+    }
+
+    #[test]
     fn forward_jump_feeds_across_and_restarts_position() {
         let _serial = plx_base::testlock::serial();
         let mut rig = Rig::playing();
@@ -6884,12 +6946,16 @@ mod discontinuity_tests {
         let _serial = plx_base::testlock::serial();
         let mut rig = Rig::playing();
         rig.gap(3610 * S, true);
-        for _ in 0..3 {
+        let text = plx_base::eventlog::with_private_log(|| {
+            for _ in 0..3 {
+                rig.silent_period();
+                assert!(!FEED_SHARED.demux_io_failed.load(Relaxed));
+                rig.tick(false);
+            }
             rig.silent_period();
-            assert!(!FEED_SHARED.demux_io_failed.load(Relaxed));
-            rig.tick(false);
-        }
-        rig.silent_period();
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert_eq!(text.matches("feed: throttle watchdog").count(), 3);
         assert!(FEED_SHARED.demux_io_failed.load(Relaxed), "silent clock never reported");
     }
 }
