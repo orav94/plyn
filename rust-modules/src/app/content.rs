@@ -299,7 +299,7 @@ pub(super) fn request_play_intent(
 pub(super) enum PlayClearance {
     /// Nothing is in the way.
     Clear,
-    /// A preview still occupies the engine; queue the play ([`hold_feature`]).
+    /// A preview still occupies the engine. Wait only while its deadline permits.
     Hold,
     /// A live engine nothing owns: stop it, then play.
     RetireOrphan,
@@ -324,7 +324,7 @@ pub(super) fn play_clearance(occupies: bool, live: bool, preview: bool, player_m
 }
 
 /// Hand the engine back before a Play: halt a preview, then answer [`play_clearance`]. `false`
-/// means hold the play; an orphan is stopped here, so `true` always means the slot is free.
+/// means the caller must wait or refuse the play. An orphan is stopped here.
 /// Every Play reachable from a page goes through this one door.
 pub(super) fn clear_engine_for_play(
     ps: &mut plx_media::route::PlaybackSession,
@@ -3241,6 +3241,7 @@ mod trailer_doors {
     fn with_preview(test: impl FnOnce(&mut App, plx_plex::plex::ServerId)) {
         let _guard = plx_base::testlock::serial();
         let _reset = PreviewReset;
+        assert!(plx_net::net::global_init() && plx_net::net::available() && plx_net::net::threaded_tls_ready());
         let pms = Pms::serve(|_| ("404 Not Found", String::new()));
         plx_plex::plex::reset_servers_for_test();
         let sid = plx_plex::plex::register_for_test("film", "127.0.0.1", pms.port, "t", "c-film");

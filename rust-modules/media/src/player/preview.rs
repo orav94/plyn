@@ -408,9 +408,8 @@ impl Machine {
 
     /// [`halt`] has asked the engine to stop. `still_live` is whether it is still installed
     /// afterwards — a Load that had not returned is left to land unbound rather than joined.
-    /// Still installed means `Abandoning` whatever the phase was — including Idle, when the
-    /// machine had already lost track of the session — so `occupies()` holds a Play until
-    /// [`after_pump`] joins the returned Load.
+    /// Even an Idle machine that lost track of the session must now occupy the engine.
+    /// A repeated halt preserves an overdue Load until [`after_pump`] sees it return.
     pub fn halted(&mut self, still_live: bool) {
         if !still_live {
             self.stopped();
@@ -962,7 +961,7 @@ pub fn halt(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::Pla
 ///
 /// `engine::teardown` defers a preview Load that has not returned rather than join it on the main
 /// thread, so the engine may still be installed afterwards. The session then stays a preview and
-/// the machine `Abandoning` until [`after_pump`] finishes it: clearing the flag under a live
+/// the machine `Abandoning` or `LoadOverdue` until [`after_pump`] finishes it. Clearing the flag under a live
 /// engine is how a failed trailer open was once rescued onto an HLS transcode that reported a
 /// timeline to the viewer's account.
 pub fn retire(
