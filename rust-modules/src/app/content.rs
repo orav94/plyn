@@ -3159,3 +3159,76 @@ mod failed_pick_tests {
         plx_media::route::cancel_play(resources.session_mut());
     }
 }
+
+#[cfg(all(test, feature = "sim", feature = "play-feed"))]
+mod trailer_doors {
+    use super::*;
+    use crate::app::bridge::test_support::{Pms, PreviewReset};
+    use plx_media::{player::preview, route};
+
+    fn hold_a_preview(app: &mut App) {
+        route::mark_preview_for_test(&mut app.player.session);
+        preview::hold_load_for_test(true);
+    }
+
+    fn page_play(app: &mut App, sid: plx_plex::plex::ServerId) {
+        let instance = app.pages.nav.top_page().unwrap().inst.as_ref().unwrap().id;
+        let play = plx_screens::registry::PlayIntent::Item {
+            sid, rk: "12345".into(), part: "/p".into(), title: "Film".into(),
+            vcodec: String::new(), acodec: String::new(), context: String::new(),
+            version: None, show_rk: String::new(),
+        };
+        let mut bridge = app.runtime.bridge(&mut app.bridge);
+        let mut command = ScreenCommandApp {
+            pages: &mut app.pages, bridge: &mut bridge, player: &mut app.player,
+            adapters: &mut app.adapters, menu_play_await: &mut app.menu_play_await,
+            theme_music: &mut app.theme_music,
+        };
+        content_command(&mut command, MachineId::Instance(instance),
+            ContentReq::Play { play, resume_ns: 0 }, ReturnState::default(), 0);
+    }
+
+    fn frame(app: &mut App, now: u32) {
+        let mut fr = Frame::begin(&app.player.session, app.runtime.metadata_view());
+        fr.now = now;
+        unsafe { crate::app::run::playback_tick(app, &mut fr) };
+        content_requests(app, &mut fr);
+        bridge::app_frame(app, plx_machine::machine::Tick { ms: now, dt_us: 16_000 }, vec![]);
+    }
+
+    fn with_preview(test: impl FnOnce(&mut App, plx_plex::plex::ServerId)) {
+        let _guard = plx_base::testlock::serial();
+        let _reset = PreviewReset;
+        let pms = Pms::serve(|_| ("404 Not Found", String::new()));
+        plx_plex::plex::reset_servers_for_test();
+        let sid = plx_plex::plex::register_for_test("film", "127.0.0.1", pms.port, "t", "c-film");
+        let mut app = crate::app::run::lifecycle_regression_tests::app();
+        app.pages.nav.tabs.stack.transition = Box::new(plx_ui::containers::transition::Immediate);
+        bridge::nav_root(&mut app.pages, AppArg::Home);
+        frame(&mut app, 1);
+        hold_a_preview(&mut app);
+        page_play(&mut app, sid);
+        frame(&mut app, 10);
+        assert!(preview::abandoning() && HELD_FEATURE.with(|slot| slot.borrow().is_some()));
+        test(&mut app, sid);
+        route::cancel_play(&mut app.player.session);
+        assert!(route::wait_resolve_workers_for_test(std::time::Duration::from_secs(5)));
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn a_page_play_behind_a_hung_preview_fails_once() {
+        plx_base::eventlog::with_private_log(|| with_preview(|app, _| {
+            for now in [90_000, 90_016, 90_032] {
+                frame(app, now);
+            }
+            assert!(HELD_FEATURE.with(|slot| slot.borrow().is_none()), "Play still held after 90 seconds");
+            assert!(bridge::player(&app.pages).is_some(), "no player failure read-out");
+            assert_eq!(route::failure(&app.player.session).unwrap().kind(), plx_media::player::FailureKind::LoadTimeout);
+            assert!(!route::play_pending() && !app.adapters.player.is_live());
+            assert!(route::is_preview(&app.player.session) && preview::abandoning());
+            let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+            assert_eq!(log.matches("abandoned Load timed out").count(), 1);
+        }));
+    }
+}
