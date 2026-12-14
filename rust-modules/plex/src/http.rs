@@ -45,13 +45,10 @@
 //!
 //! ## Two asymmetries worth knowing before you read a failure
 //!
-//! **Deadlines.** Small API calls take [`net::API`] (8 s connect, 25 s total). Content-dependent
-//! PMS reads take [`net::BULK`] instead: the same connect setting, a 1-byte/s-for-30-s low-speed
-//! guard, and no whole-transfer timeout, so a healthy large library/art/subtitle response is not
-//! cut off at 25 s while a stalled body is still bounded. The connect value is not a promise over
-//! a synchronous resolver when `NOSIGNAL` is set; `net::global_init` logs the runtime's
-//! `AsynchDNS` feature bit. The plaintext arm cannot select either policy: `stream.rs` compiles in
-//! its own 2 s connect and 15 s `SO_RCVTIMEO`.
+//! **Deadlines.** Both transports bound small API calls to 25 s across open and body.
+//! Bulk library and artwork reads have no whole-transfer timeout. Plain HTTP retains its
+//! 15 s receive inactivity timeout for them and TLS applies its 1 byte/s for 30 s guard.
+//! Both limit buffered API and bulk replies to 32 MiB. Synchronous DNS can outlive a deadline.
 //!
 //! **Redirects.** The plaintext transport returns a 3xx response and never follows it. The TLS
 //! arm does the same for PMS requests. This is a correctness rule and a credential boundary:
@@ -67,12 +64,9 @@
 //! `plx_net::net::headers`: a line that ends a header, or names one the transport writes itself
 //! (`Host`, `User-Agent`, `Content-Length`, `Transfer-Encoding`), is refused rather than sent.
 //!
-//! **A short body is reported on one arm only.** `stream.rs` logs a line when a response ends
-//! before its `Content-Length` (`note_short_body` — the difference between "the JSON would not
-//! parse" and "the server never answered"), and the plaintext arm below calls it; the TLS arm
-//! cannot, because libcurl owns that framing and `net.rs` sees only the assembled body. The gap is
-//! narrower than it looks: `plex::client::get_json` logs the status, the byte count and serde's own
-//! error whenever a 2xx will not parse, over either transport.
+//! **Short bodies.** Plain HTTP rejects a read error or incomplete framing as a transport
+//! failure and logs `SHORT BODY`. TLS delegates framing to libcurl. Complete but malformed JSON
+//! still reaches the parser, which logs the status, byte count and parse error.
 use crate::plex::{CredentialPolicy, Origin, Scheme, ResolvePin};
 pub use plx_net::net::StreamEnd;
 
@@ -177,10 +171,12 @@ impl Reply {
 /// failing (`plex/CLAUDE.md`), so this constant is shared rather than spelled per call site.
 pub const ACCEPT_JSON: &str = "Accept: application/json";
 
+/// One buffered API or bulk response. Streaming media has its own transport.
+const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BodyPolicy {
-    Api,
-    Bulk,
+    Buffered(plx_net::net::Timeouts),
     Probe { max: usize, timeout_s: i32, learn_pin: bool },
     /// `connect_ms`: a connect ceiling shorter than the transport's ordinary one, or `None`.
     Deadline { at: std::time::Instant, connect_ms: Option<i32> },
@@ -221,7 +217,7 @@ pub fn request(
     headers: &[&str],
     pin: Option<&ResolvePin>,
 ) -> Option<Reply> {
-    request_with(origin, path, method, headers, BodyPolicy::Api, None, None, None, pin).response()
+    request_with(origin, path, method, headers, BodyPolicy::Buffered(plx_net::net::API), None, None, None, pin).response()
 }
 
 /// POST with an explicit request body (`Content-Length` is written from `body.len()`; caller
@@ -239,7 +235,7 @@ pub fn post_body(
         path,
         Method::Post,
         headers,
-        BodyPolicy::Api,
+        BodyPolicy::Buffered(plx_net::net::API),
         Some(body),
         None,
         None,
@@ -263,7 +259,7 @@ pub fn post_body_cancellable(
         path,
         Method::Post,
         headers,
-        BodyPolicy::Api,
+        BodyPolicy::Buffered(plx_net::net::API),
         Some(body),
         Some(cancel),
         None,
@@ -291,7 +287,7 @@ pub(crate) fn post_body_cancellable_if(
         path,
         Method::Post,
         headers,
-        BodyPolicy::Api,
+        BodyPolicy::Buffered(plx_net::net::API),
         Some(body),
         Some(cancel),
         Some(still_valid),
@@ -304,8 +300,8 @@ pub(crate) fn post_body_cancellable_if(
     }
 }
 
-/// A PMS request whose response size is content-dependent. Only the TLS arm differs from
-/// [`request`]: it keeps the connect timeout and disables the 25 s whole-transfer deadline.
+/// A content-dependent PMS response keeps the connect timeout and the buffer ceiling
+/// without imposing the small API call's 25 s whole-transfer deadline.
 #[track_caller]
 pub fn request_bulk(
     origin: &Origin,
@@ -314,7 +310,7 @@ pub fn request_bulk(
     headers: &[&str],
     pin: Option<&ResolvePin>,
 ) -> Option<Reply> {
-    request_with(origin, path, method, headers, BodyPolicy::Bulk, None, None, None, pin).response()
+    request_with(origin, path, method, headers, BodyPolicy::Buffered(plx_net::net::BULK), None, None, None, pin).response()
 }
 
 /// A small control-plane request inside an already-running transaction reserve. Plaintext composes
@@ -841,6 +837,25 @@ fn plaintext(
             .checked_add(plx_net::stream::media_stall_budget())
             .unwrap_or_else(std::time::Instant::now)
     });
+    let now = std::time::Instant::now();
+    let (deadline, limit) = match body_policy {
+        BodyPolicy::Buffered(t) => {
+            let total = if t.total_ms > 0 {
+                std::time::Duration::from_millis(t.total_ms as u64)
+            } else {
+                std::time::Duration::from_secs(t.total_s as u64)
+            };
+            ((!total.is_zero()).then(|| now + total), Some(MAX_RESPONSE_BYTES))
+        }
+        BodyPolicy::Probe { timeout_s, max, .. } => (
+            Some(now + std::time::Duration::from_secs(timeout_s.max(0) as u64)), Some(max),
+        ),
+        BodyPolicy::Deadline { .. } => (None, None),
+    };
+    let mut gate = CancelGate { cancel, still_valid };
+    let mut no_checkpoint = plx_base::checkpoint::NoCheckpoint;
+    let checkpoint: &mut dyn plx_base::checkpoint::Checkpoint =
+        if cancel.is_some() || still_valid.is_some() { &mut gate } else { &mut no_checkpoint };
     let mut response_status = None;
     let opened = match body_policy {
         BodyPolicy::Probe { timeout_s, .. } => plx_net::stream::http_open_probe(
@@ -851,6 +866,7 @@ fn plaintext(
             extra_ptr,
             method.as_str(),
             timeout_s.saturating_mul(1000),
+            deadline.expect("probe has a whole-request deadline"),
         ),
         BodyPolicy::Deadline { at, connect_ms } => {
             if std::time::Instant::now() >= at {
@@ -899,41 +915,10 @@ fn plaintext(
             if still_valid.is_some_and(|f| !f()) {
                 return InnerOutcome::PreSendRefused;
             }
-            match (req_body, cancel.is_some() || still_valid.is_some()) {
-                (Some(payload), true) => {
-                    let mut gate = CancelGate {
-                        cancel,
-                        still_valid,
-                    };
-                    plx_net::stream::http_open_with_body_checkpoint(
-                        &mut *hs,
-                        host_c.as_ptr(),
-                        origin.port(),
-                        path_c.as_ptr(),
-                        extra_ptr,
-                        method.as_str(),
-                        &mut gate,
-                        payload,
-                    )
-                }
-                (Some(payload), false) => plx_net::stream::http_open_with_body(
-                    &mut *hs,
-                    host_c.as_ptr(),
-                    origin.port(),
-                    path_c.as_ptr(),
-                    extra_ptr,
-                    method.as_str(),
-                    payload,
-                ),
-                (None, _) => plx_net::stream::http_open(
-                    &mut *hs,
-                    host_c.as_ptr(),
-                    origin.port(),
-                    path_c.as_ptr(),
-                    extra_ptr,
-                    method.as_str(),
-                ),
-            }
+            plx_net::stream::http_open_control(
+                &mut *hs, host_c.as_ptr(), origin.port(), path_c.as_ptr(), extra_ptr,
+                method.as_str(), checkpoint, req_body, deadline,
+            )
         }
     };
     if opened == 0 && matches!(body_policy, BodyPolicy::Deadline { .. }) {
@@ -953,25 +938,18 @@ fn plaintext(
     let mut body = Vec::new();
     // The two non-positive returns are split rather than folded into one `n <= 0`: -1 is a recv
     // ERROR and 0 a clean end, and `note_short_body` needs them apart to say which ended the
-    // transfer. Both still break, so what this function returns is unchanged — a short body is
-    // handed back exactly as it is, and only the event log gains a fact.
+    // transfer. Neither a read error nor a short sized response may reach the caller as a 2xx.
     let mut recv_err = false;
     let mut overflowed = false;
-    let mut deadline_failure = None;
+    let mut read_failure = None;
     if opened == 0 {
         let mut chunk = vec![0u8; 65536];
         loop {
             // Read at most one byte past a ceiling. That one-byte lookahead distinguishes an
             // exactly-full body followed by EOF from a body that is actually too large, without
             // ever extending `body` past the cap.
-            let room = match body_policy {
-                BodyPolicy::Probe { max, .. } => max.saturating_sub(body.len()),
-                BodyPolicy::Api | BodyPolicy::Bulk | BodyPolicy::Deadline { .. } => chunk.len(),
-            };
-            let want = match body_policy {
-                BodyPolicy::Probe { .. } => chunk.len().min(room.saturating_add(1)),
-                BodyPolicy::Api | BodyPolicy::Bulk | BodyPolicy::Deadline { .. } => chunk.len(),
-            };
+            let room = limit.map_or(chunk.len(), |max| max.saturating_sub(body.len()));
+            let want = chunk.len().min(room.saturating_add(1));
             let (n, read_deadline_owner) = match body_policy {
                 BodyPolicy::Deadline { at, .. } => {
                     let (effective, owner) = deadline_liveness
@@ -989,40 +967,23 @@ fn plaintext(
                         Some(owner),
                     )
                 }
-                _ => {
-                    if cancel.is_some() || still_valid.is_some() {
-                        let mut gate = CancelGate {
-                            cancel,
-                            still_valid,
-                        };
-                        (
-                            plx_net::stream::http_read_until(
-                                &mut *hs,
-                                chunk.as_mut_ptr(),
-                                want as i32,
-                                None,
-                                &mut gate,
-                            ),
-                            None,
-                        )
-                    } else {
-                        (
-                            plx_net::stream::http_read(&mut *hs, chunk.as_mut_ptr(), want as i32),
-                            None,
-                        )
-                    }
-                }
+                _ => (
+                    plx_net::stream::http_read_until(
+                        &mut *hs, chunk.as_mut_ptr(), want as i32, deadline, checkpoint,
+                    ),
+                    None,
+                ),
             };
             if n < 0 {
                 recv_err = true;
                 if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
-                    deadline_failure = Some(InnerOutcome::Cancelled);
+                    read_failure = Some(InnerOutcome::Cancelled);
                 } else if still_valid.is_some_and(|f| !f())
                     || n == plx_net::stream::HTTP_READ_STOPPED
                 {
-                    deadline_failure = Some(InnerOutcome::Transport(None));
+                    read_failure = Some(InnerOutcome::Transport(None));
                 } else if matches!(body_policy, BodyPolicy::Deadline { .. }) {
-                    deadline_failure = Some(if n == plx_net::stream::HTTP_READ_DEADLINE {
+                    read_failure = Some(if n == plx_net::stream::HTTP_READ_DEADLINE {
                         match read_deadline_owner.unwrap_or(DeadlineOwner::Caller) {
                             DeadlineOwner::Caller => InnerOutcome::Deadline,
                             DeadlineOwner::Liveness => InnerOutcome::Transport(None),
@@ -1036,7 +997,7 @@ fn plaintext(
             if n == 0 {
                 break;
             }
-            if matches!(body_policy, BodyPolicy::Probe { .. }) && n as usize > room {
+            if n as usize > room {
                 overflowed = true;
                 break;
             }
@@ -1049,24 +1010,16 @@ fn plaintext(
                 );
             }
         }
-        if !overflowed {
-            plx_net::stream::note_short_body(method.as_str(), path, &hs, recv_err);
+        if !overflowed && plx_net::stream::note_short_body(method.as_str(), path, &hs, recv_err) {
+            read_failure.get_or_insert(InnerOutcome::Transport(None));
         }
     }
-    let content_length = plx_net::stream::hs_content_length(&*hs);
     plx_net::stream::http_close(&mut *hs);
-    if let Some(failure) = deadline_failure {
+    if let Some(failure) = read_failure {
         return failure;
     }
     if overflowed {
         plx_base::eventlog::log("http: response exceeded body limit");
-        return InnerOutcome::Transport(None);
-    }
-    if matches!(body_policy, BodyPolicy::Deadline { .. })
-        && opened == 0
-        && content_length >= 0
-        && (body.len() as i64) < content_length
-    {
         return InnerOutcome::Transport(None);
     }
     // A status of 0 is not something a server sent — it is what `http_open`'s parser leaves when
@@ -1118,8 +1071,7 @@ fn tls(
     // the second shape into `CURLOPT_CUSTOMREQUEST`.
     let body: Option<&[u8]> = req_body.or_else(|| matches!(method, Method::Post).then_some(&[][..]));
     let (timeouts, max_body, caller_owns_timeout) = match body_policy {
-        BodyPolicy::Api => (plx_net::net::API, None, false),
-        BodyPolicy::Bulk => (plx_net::net::BULK, None, false),
+        BodyPolicy::Buffered(t) => (t, Some(MAX_RESPONSE_BYTES), false),
         BodyPolicy::Deadline { at, connect_ms } => {
             let now = std::time::Instant::now();
             if now >= at {
@@ -1524,15 +1476,67 @@ mod tests {
         );
     }
 
-    /// A server that promises 10 bytes and closes after 4 still hands the caller those 4 bytes as
-    /// a response. Reporting the short body (`note_short_body`) is observability only; what the
-    /// data layer does with a truncated body is decided where it was.
+    /// The same cut must fail for ordinary calls, bulk downloads and bounded probes.
     #[test]
-    fn the_plaintext_arm_hands_back_a_truncated_body_as_a_response() {
-        let (port, h) = one_shot_server(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabcd");
-        let r = loopback(port).expect("a truncated body is still a body — this must not become None");
-        h.join().unwrap();
-        assert_eq!((r.status, r.body.as_slice()), (200, &b"abcd"[..]));
+    fn http_body_truncated_plaintext_is_a_transport_failure() {
+        let failed = [0, 1, 2].map(|policy| {
+            let (port, h) = one_shot_server(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabcd");
+            let origin = Origin::http("127.0.0.1", port.into());
+            let failed = match policy {
+                0 => loopback(port).is_none(),
+                1 => request_bulk(&origin, "/x", Method::Get, &[], None).is_none(),
+                _ => request_probe(&origin, "/x", Method::Get, &[], 1024, 5, None).is_err(),
+            };
+            h.join().unwrap();
+            failed
+        });
+        assert_eq!(failed, [true; 3], "Api, Bulk, Probe");
+    }
+
+    #[test]
+    fn http_body_api_deadline_is_not_renewed_by_trickling_chunks() {
+        use std::io::{Read, Write};
+        use std::time::{Duration, Instant};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = testnet::serve_once(listener, CLIENT_WAIT, |mut s| {
+            let _ = s.read(&mut [0; 2048]).unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
+            for _ in 0..30 {
+                if s.write_all(b"1\r\nx\r\n").is_err() { return; }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let _ = s.write_all(b"0\r\n\r\n");
+        });
+        let started = Instant::now();
+        let policy = BodyPolicy::Buffered(plx_net::net::Timeouts { total_ms: 250, ..plx_net::net::API });
+        let outcome = request_with(&Origin::http("127.0.0.1", port.into()), "/x", Method::Get,
+            &[], policy, None, None, None, None);
+        let elapsed = started.elapsed();
+        server.join().unwrap();
+        assert!(matches!(outcome, RequestOutcome::Transport(_)), "trickle lasted {elapsed:?}");
+        assert!(elapsed >= Duration::from_millis(200) && elapsed < Duration::from_secs(1), "{elapsed:?}");
+    }
+
+    #[test]
+    fn http_body_api_and_bulk_reject_an_oversized_unframed_stream() {
+        use std::io::{Read, Write};
+        for policy in [BodyPolicy::Buffered(plx_net::net::API), BodyPolicy::Buffered(plx_net::net::BULK)] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = testnet::serve_once(listener, CLIENT_WAIT, |mut s| {
+                let _ = s.read(&mut [0; 2048]).unwrap();
+                s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n").unwrap();
+                let block = vec![0; 65536];
+                for _ in 0..513 {
+                    if s.write_all(&block).is_err() { break; }
+                }
+            });
+            let outcome = request_with(&Origin::http("127.0.0.1", port.into()), "/x", Method::Get,
+                &[], policy, None, None, None, None);
+            server.join().unwrap();
+            assert!(matches!(outcome, RequestOutcome::Transport(_)), "{policy:?}");
+        }
     }
 
     /// **A non-2xx is a RESPONSE.** `http_open` refuses a 401 through its return value and leaves

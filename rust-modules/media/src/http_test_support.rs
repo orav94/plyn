@@ -104,7 +104,17 @@ pub(crate) fn with_counting_listener(
 
 /// Serve media bytes over HTTP with Range support for the native subtitle readers.
 pub(crate) fn serve_file(body: Vec<u8>, stop: &'static AtomicBool) -> (u16, std::thread::JoinHandle<()>) {
+    serve_file_until(body, stop, |_, end| end)
+}
+
+/// Keep the declared length and Range handling intact while a test limits what a socket sends.
+pub(crate) fn serve_file_until(
+    body: Vec<u8>, stop: &'static AtomicBool,
+    send_end: impl Fn(&std::net::TcpStream, usize) -> usize + Send + Sync + 'static,
+) -> (u16, std::thread::JoinHandle<()>) {
     use std::io::{Read, Write};
+    let send_end = std::sync::Arc::new(send_end);
+    let body = std::sync::Arc::new(body);
     let srv = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = srv.local_addr().unwrap().port();
     srv.set_nonblocking(true).unwrap();
@@ -115,6 +125,7 @@ pub(crate) fn serve_file(body: Vec<u8>, stop: &'static AtomicBool) -> (u16, std:
                 continue;
             };
             let body = body.clone();
+            let send_end = send_end.clone();
             std::thread::spawn(move || {
                 let mut buf: Vec<u8> = Vec::new();
                 let mut chunk = [0u8; 1024];
@@ -144,7 +155,9 @@ pub(crate) fn serve_file(body: Vec<u8>, stop: &'static AtomicBool) -> (u16, std:
                         _ => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()),
                     };
                     let n = from.filter(|n| *n < body.len()).unwrap_or(0);
-                    if s.write_all(reply.as_bytes()).is_err() || s.write_all(&body[n..]).is_err() {
+                    let end = send_end(&s, body.len());
+                    let end = if end > n { end } else { body.len() };
+                    if s.write_all(reply.as_bytes()).is_err() || s.write_all(&body[n..end]).is_err() {
                         return;
                     }
                 }

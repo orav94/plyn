@@ -258,10 +258,9 @@ fn a_chunked_body_spelled_without_a_space_is_still_decoded() {
     h.join().unwrap();
 }
 
-/// The constraint the reporting is bound by: it is observability only. A server that promises
-/// 10 bytes and closes after 4 still hands the caller those 4 bytes as `Some(body)`, so what
-/// the data layer does with them (`get_json`'s serde failure, `.ok()`-folded to `None`) is
-/// decided exactly where it was — the event log is the only thing that gained a fact.
+/// The raw socket fixture keeps the status and the four bytes read before the cut.
+/// `loopback_get` ignores the short-body verdict so this test can inspect both.
+/// The Plex control plane uses that verdict to reject the incomplete response.
 #[test]
 fn a_truncated_body_is_still_returned_to_the_caller() {
     let (port, h) =

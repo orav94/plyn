@@ -1224,6 +1224,37 @@ impl StreamUrl {
 mod tests {
     use super::*;
 
+    fn with_short_response<T>(bytes: &'static [u8], read: impl FnOnce(&Client) -> T) -> T {
+        use std::io::{Read, Write};
+        use plx_base::testnet::{serve_once, CLIENT_WAIT};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = serve_once(listener, CLIENT_WAIT, move |mut socket| {
+            let _ = socket.read(&mut [0; 4096]).unwrap();
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", bytes.len() + 6).unwrap();
+            socket.write_all(bytes).unwrap();
+        });
+        let client = Client::new(ServerId::UNSET, "fixture", Origin::http("127.0.0.1", port.into()), "", "cid");
+        let result = read(&client);
+        server.join().unwrap();
+        result
+    }
+
+    #[test]
+    fn http_body_short_sidecar_is_not_a_subtitle() {
+        let result = with_short_response(b"abcd", |client| client.get_sidecar_bytes("/subtitle.srt"));
+        assert!(result.is_err(), "short subtitle: {result:?}");
+    }
+
+    #[test]
+    fn http_body_short_artwork_is_transient_and_short_json_never_reaches_the_parser() {
+        let art = with_short_response(b"abcd", |client| client.fetch_built_outcome("/art"));
+        assert!(matches!(art, ArtFetch::NoResponse));
+        // Even a prefix that parses as a complete envelope is not a complete response.
+        let json = with_short_response(br#"{"MediaContainer":{"size":0}}"#, |client| client.get_json("/library"));
+        assert!(json.is_none());
+    }
+
     fn a_client(machine: &str, token: &str) -> Client {
         Client::new(
             ServerId::from_raw(3),

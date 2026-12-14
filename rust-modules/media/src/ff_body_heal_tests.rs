@@ -771,3 +771,15 @@ fn unsized_stale_reserve_cannot_renew_the_timeout() {
 fn unsized_empty_reserve_cannot_renew_the_timeout() {
     assert!(quiet_playing_body(0, 0));
 }
+
+#[test]
+fn http_body_missing_last_chunk_is_io_failure_in_avio() {
+    let _serial = plx_base::testlock::serial();
+    let srv = ShortBody::start(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nABCD\r\n", false, false,
+    );
+    let (got, end) = with_sized_source(srv.port, -1, read_to_end);
+    assert_eq!(got, b"ABCD");
+    assert_eq!(end, AVERROR_IO, "missing final chunk must not signal EOF");
+    assert_eq!(srv.heads().len(), 1);
+}
