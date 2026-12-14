@@ -6,20 +6,29 @@ mod outage {
     const AT: i64 = 17_000_000_000;
 
     #[test]
-    fn direct() { run(None, false); }
+    fn direct() { run(None, false, false); }
 
     #[test]
-    fn progressive() { run(Some(false), false); }
+    fn progressive() { run(Some(false), false, false); }
 
     #[test]
-    fn hls() { run(Some(true), false); }
+    fn hls() { run(Some(true), false, false); }
 
     #[test]
-    fn long_outage_and_retry() { run(None, true); }
+    fn long_outage_and_retry() { run(None, true, false); }
 
-    fn run(transcode: Option<bool>, long: bool) {
+    #[test]
+    fn watched_original() { run(None, false, true); }
+
+    fn run(transcode: Option<bool>, long: bool, auto: bool) {
         let _serial = plx_base::testlock::serial();
         plx_base::eventlog::with_private_log(|| {
+            struct Decoder;
+            impl Drop for Decoder {
+                fn drop(&mut self) { plx_media_codecs::ffi::force_speed_decoder_for_test(false); }
+            }
+            let _decoder = Decoder;
+            plx_media_codecs::ffi::force_speed_decoder_for_test(true);
             let origin;
             let down = Arc::new(AtomicBool::new(false));
             let unavailable = down.clone();
@@ -31,6 +40,12 @@ mod outage {
             }).expect("fixture");
             origin = RelayRig::install(&mut rig, RelayScript::Accepting);
             route::restore_relay_engine(RelayEngine::Off);
+            struct QualityGuard(route::Quality);
+            impl Drop for QualityGuard {
+                fn drop(&mut self) { route::restore_quality(self.0); }
+            }
+            let _quality = QualityGuard(route::quality());
+            route::restore_quality(route::Quality::Original);
             rig.request();
             rig.accept_start();
             rig.release.send(()).unwrap();
@@ -47,7 +62,12 @@ mod outage {
             let ps = &mut rig.app.player.session;
             assert!(!route::is_relayed(ps));
             assert_eq!(route::is_transcoding(ps), transcode.is_some());
-            if let Some(hls) = transcode {
+            if auto {
+                route::restore_quality(route::Quality::Auto);
+                let url = route::url(ps);
+                route::arm_auto_fixture(ps, &url, 7400, "http://127.0.0.1:9", false, (1280, 720));
+                assert!(route::auto_original_watch(ps).is_some());
+            } else if let Some(hls) = transcode {
                 route::install_transcode_for_test(ps, false, hls);
                 route::install_active_encoder_for_test("test-encoder");
             } else if !long {
@@ -122,7 +142,7 @@ mod outage {
             show_picture_at(&mut rig, AT);
             let ps = &rig.app.player.session;
             assert!(route::failure(ps).is_none());
-            if !long && transcode.is_none() {
+            if !long && !auto && transcode.is_none() {
                 assert_eq!((route::cur_audio_sid(ps), route::cur_sub_sid(ps)), (2, 3));
                 assert!(ps.readout().paused());
                 assert_eq!(ps.requested_rate_permille(), 1250);
