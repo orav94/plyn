@@ -368,11 +368,11 @@ fn measured_delta(matched: Option<i64>, k_le: Option<i64>, anchor_pts_ns: i64, c
     (chosen, assumed)
 }
 
-/// Twice the expected payload of the 30-second window allows for variable bitrate.
-/// Bound bad metadata in either direction and allow 16 MiB when the rate is unknown.
+/// The scan spans twice SCAN_NS plus the lead-in GOP from the backward seek.
+/// Allow eight times the nominal 30-second payload for that lead-in and busy stretches
+/// above the whole-file average. Tiny and unknown rates both get the 16 MiB floor.
 fn scan_budget(kbps: u32) -> i64 {
-    if kbps == 0 { return 16 * 1024 * 1024; }
-    (i64::from(kbps) * 125 * 30 * 2).clamp(1024 * 1024, 256 * 1024 * 1024)
+    (i64::from(kbps) * 125 * 30 * 8).clamp(16 * 1024 * 1024, 256 * 1024 * 1024)
 }
 
 /// One pass of the side reader: open the Part, map its clock onto the remux's (the first pass only:

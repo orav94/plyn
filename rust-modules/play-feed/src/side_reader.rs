@@ -610,6 +610,7 @@ mod tests {
     fn four_recovered_failures_do_not_raise_the_burn() {
         let _g = plx_base::testlock::serial();
         // with_private_log is thread-local. Capture the worker's lines via the process tap.
+        // This binary has only one tap slot. Any future tap users must share this registration.
         static LINES: Mutex<Option<Vec<String>>> = Mutex::new(None);
         plx_base::eventlog::set_tap(|line| {
             if line.starts_with("subside:") {
@@ -647,6 +648,24 @@ mod tests {
         assert_eq!(raised, (true, false));
         assert_eq!(STALLED.passes.load(Ordering::Acquire), 4);
         assert!(started.elapsed() >= Duration::from_secs(10));
+    }
+
+    #[test]
+    fn stopping_the_reader_wakes_the_second_backoff() {
+        let _g = plx_base::testlock::serial();
+        static STALLED: ScriptedJob = ScriptedJob { passes: AtomicU32::new(0), progressed: false };
+        *FEED_SHARED.side_anchor.lock().unwrap() = Some(Anchor::of(0, &[1, 2, 3]));
+        assert!(start(spec(1), &STALLED));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while STALLED.passes.load(Ordering::Acquire) < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Give the second failure time to enter its two-second nap.
+        std::thread::sleep(Duration::from_millis(50));
+        let started = Instant::now();
+        stop("test-backoff");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(STALLED.passes.load(Ordering::Acquire), 2);
     }
 
     struct MeasuredJob;
