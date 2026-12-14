@@ -611,3 +611,51 @@ fn a_chunked_trailer_wait_survives_a_deadline_or_checkpoint_stop() {
         assert_eq!((end, done), (0, true), "stop={stop}");
     }
 }
+
+#[test]
+fn chunk_size_wait_preserves_digits_and_extensions_across_interruptions() {
+    use plx_base::checkpoint::TestCheckpoint;
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    for (prefix, suffix, stop) in [
+        ("1", "0\r\n", false),
+        ("1", "0\r\n", true),
+        ("10;name=", "abc\r\n", true),
+        ("10\r", "\n", false),
+    ] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (resume, wait) = std::sync::mpsc::channel();
+        let server = plx_base::testnet::serve_once(listener, CLIENT_WAIT, move |mut socket| {
+            socket.set_read_timeout(Some(CLIENT_WAIT)).unwrap();
+            let _ = socket.read(&mut [0; 2048]).unwrap();
+            let head = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{prefix}");
+            socket.write_all(head.as_bytes()).unwrap();
+            wait.recv_timeout(CLIENT_WAIT).unwrap();
+            let tail = format!("{suffix}0123456789ABCDEF\r\n0\r\n\r\n");
+            socket.write_all(tail.as_bytes()).unwrap();
+        });
+        let (mut hs, opened) = open_against(port);
+        assert_eq!(opened, 0);
+        let mut buf = [0; 16];
+        let slice = Duration::from_millis(50);
+        if stop {
+            let mut checkpoint = TestCheckpoint::stopping_after(0, slice);
+            assert_eq!(http_read_until(&mut *hs, buf.as_mut_ptr(), 16, None, &mut checkpoint), HTTP_READ_STOPPED);
+        } else {
+            let until = Some(Instant::now() + slice);
+            assert_eq!(http_read_until(&mut *hs, buf.as_mut_ptr(), 16, until, &mut NoCheckpoint), HTTP_READ_DEADLINE);
+        }
+        assert!(!http_body_done(&*hs));
+        resume.send(()).unwrap();
+        server.join().unwrap();
+        let n = http_read(&mut *hs, buf.as_mut_ptr(), 16);
+        let end = http_read(&mut *hs, buf.as_mut_ptr(), 16);
+        let done = http_body_done(&*hs);
+        http_close(&mut *hs);
+        assert_eq!(n, 16, "prefix={prefix:?} stop={stop}");
+        assert_eq!(&buf, b"0123456789ABCDEF");
+        assert_eq!((end, done), (0, true));
+    }
+}
