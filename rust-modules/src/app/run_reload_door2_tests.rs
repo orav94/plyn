@@ -107,6 +107,79 @@ mod reload_door2 {
     }
 
     #[test]
+    fn a_fresh_start_discards_an_unspent_pause_goal() {
+        let _serial = plx_base::testlock::serial();
+        let _transport = TransportPaused::keep();
+        let _relay;
+        let Some(mut rig) = Rig::new() else { return };
+        _relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        rig.app.player.session.set_reconfigure_pause_goal(true);
+        play_relayed(&mut rig, &mut 0);
+        assert_eq!(
+            (feed_paused(), rig.app.player.session.readout().paused()),
+            (false, false)
+        );
+    }
+
+    #[test]
+    fn an_unavailable_relay_and_refused_conversion_leave_standard_with_one_notice() {
+        let _serial = plx_base::testlock::serial();
+        plx_base::eventlog::with_private_log(|| {
+            let relay;
+            let refuse = Arc::new(AtomicBool::new(false));
+            let gate = refuse.clone();
+            let Some(mut rig) = Rig::serving_with(move |r| {
+                if gate.load(Ordering::Acquire) {
+                    no_conversion(r)
+                } else {
+                    reload_queue(r, true)
+                }
+            }) else {
+                return;
+            };
+            relay = RelayRig::install(
+                &mut rig,
+                RelayScript::Declining(route::RelayReason::Unsupported),
+            );
+            rig.request();
+            rig.accept_start();
+            rig.release.send(()).unwrap();
+            let mut t = 0;
+            poll_until("Standard did not start", || {
+                relay_step(&mut rig, &mut t);
+                is_started(&rig.app.player.session) == Some(true)
+            });
+            t = show_picture_at(&mut rig, AT);
+            let before = route::sess(&rig.app.player.session);
+            assert_eq!(route::relay_toggle(&rig.app.player.session), Some(false));
+            relay.set_script(RelayScript::Declining(route::RelayReason::Unreachable));
+            refuse.store(true, Ordering::Release);
+            assert!(route::request_viewer_reconfigure(
+                &mut rig.app.player.session,
+                rig.app.runtime.metadata_mut(),
+                route::ViewerReconfigure::Relay(true),
+                Some(AT),
+                Some(false),
+            ));
+            poll_until("unavailable relay did not settle", || {
+                relay_step(&mut rig, &mut t);
+                !route::play_pending()
+            });
+            relay_step(&mut rig, &mut t);
+            let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+            assert_eq!(
+                log.matches("relay notice: player.relay.unavailable")
+                    .count(),
+                1
+            );
+            let ps = &rig.app.player.session;
+            assert_eq!(route::sess(ps), before);
+            assert_eq!(route::relay_toggle(ps), Some(false));
+            assert!(route::has_url(ps) && is_started(ps) == Some(true));
+        });
+    }
+
+    #[test]
     fn back_during_a_paused_flip_leaves_the_next_episode_playing() {
         let _serial = plx_base::testlock::serial();
         let _transport = TransportPaused::keep();
