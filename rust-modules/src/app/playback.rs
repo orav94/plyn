@@ -111,8 +111,8 @@ pub(crate) fn apply_more_action(ps: &mut plx_media::route::PlaybackSession, pa: 
     match a {
         plx_appkit::more_menu::Action::ToggleStats => crate::app::diagnostics::toggle(),
         // The Relay row: flip the route of the title on screen through the menu's one reload door,
-        // at the viewer's position, the pause state, tracks and speed kept. The route remembers the
-        // choice for the show once the re-plan is accepted (`route::ViewerReconfigure::Relay`).
+        // keeping tracks and an offered speed. The landing refreshes position and pause.
+        // Only a confirmed start in the requested direction remembers the choice for the show.
         plx_appkit::more_menu::Action::ToggleRelay => {
             if let Some(on) = plx_media::route::relay_toggle(ps) {
                 let position = plx_media::player::intended_pos_known_ns(ps);

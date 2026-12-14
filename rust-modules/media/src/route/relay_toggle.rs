@@ -8,11 +8,10 @@
 //! Quality or link that forbids the original, a subtitle requiring a server burn, a relay that
 //! declined it by design) offers no row. A carried subtitle the app draws keeps the switch.
 //!
-//! A flip is remembered per show (an episode's grandparent `ratingKey`), or per item for a movie,
-//! in the seated profile's `relay_choices` memory, and the title is re-planned at the viewer's
-//! position through the menu's one reload door (`route::request_viewer_reconfigure`,
-//! [`super::ViewerReconfigure::Relay`]); the re-plan reads the new choice from its snapshot like any
-//! other resolve.
+//! The menu's reload door (`route::request_viewer_reconfigure`, [`super::ViewerReconfigure::Relay`])
+//! overrides the choice in this resolve's snapshot. Only a confirmed start in the requested
+//! direction updates the seated profile's `relay_choices` for the show (an episode's grandparent
+//! `ratingKey`) or the movie itself.
 
 /// The Relay row a resolve offers: whose choice a flip writes. What the row READS is the session's
 /// own fact, [`super::is_relayed`], so a play that has left the relay since never reads On.

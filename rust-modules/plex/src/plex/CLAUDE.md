@@ -616,9 +616,10 @@ a dead source is **absent** from Home and states itself in its own library secti
   Select Version list or played as a specific version, read by `route::chosen_version` and written by `route::choose_version`) is
   account-bound from its first write, has NO count cap (`CAP = usize::MAX`) and is bounded by a household byte budget
   (`VERSION_CHOICES_BUDGET_BYTES`, 16 KiB: oldest entry of the heaviest profile goes first) and by the document guard.
-  `relay_choices` (`RelayChoiceEntry`, `prefs/relay_choices.rs`: per show, or per movie, and profile, `relay` or `never`, written by
-  the player menu's Relay row at the flip and read into the resolve's snapshot, `RelayOn::choices`, for the seated profile on the
-  play's server) is account-bound, capped at 128 a profile and bounded by a 20 KiB household budget; an element is parsed softly
+  `relay_choices` (`RelayChoiceEntry`, `prefs/relay_choices.rs`) holds `relay` or `never` per show or movie and profile.
+  The resolve reads the seated profile's choices on the play's server into `RelayOn::choices`. The player menu's Relay
+  switch overrides that snapshot and updates memory only when a start in the requested direction is confirmed.
+  The list is account-bound, capped at 128 a profile and bounded by a 20 KiB household budget. An element is parsed softly
   and fields it does not know are kept (`extensions`), so a later per-show relay field needs no format break.
   `subtitle_offsets` is account-bound as well (since SO) under different rules: a record without a
   stamp is read as the signed-in account's own and is stamped at the list's next write

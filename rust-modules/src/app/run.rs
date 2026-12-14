@@ -2473,6 +2473,12 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         if let Some(notice) = plx_media::route::take_relay_notice(&mut app.player.session) {
             super::relay_notice::raise(notice);
         }
+        if plx_media::player::take_speed_reset_notice(&mut app.player.session) {
+            use plx_os::i18n::msg;
+            plx_base::eventlog::log("speed notice: widgets.speed.normal");
+            super::clock_notice::send_toast("speed reset", format!("{} · {}",
+                msg::widgets_menu_speed(), msg::widgets_speed_normal()));
+        }
         app.adapters.player.observe_backend_condition(&app.player.session, foreground);
         // **The ONE place the Player machine is asked whether the hardware video plane is bound**
         // (spec §9), immediately after the pump that advances the ACB bind transaction and BEFORE
@@ -9474,6 +9480,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
     include!("run_relay_cross_tests.rs");
     include!("run_reload_door_tests.rs");
     include!("run_reload_door2_tests.rs");
+    include!("run_reload_door_b_tests.rs");
     include!("run_round2_cross_tests.rs");
     mod watch_party_player_rig {
         include!("watch_party_player_rig_tests.rs");
