@@ -25,6 +25,7 @@ mod relay_absent {
             relay_step(rig, t);
             !route::play_pending() && is_started(&rig.app.player.session) == Some(true)
         });
+        assert_eq!(route::cur_rk(&rig.app.player.session), title.to_string());
         *t = show_picture_at(rig, 12_000_000_000);
         poll_until("picture did not settle", || {
             relay_step(rig, t);
@@ -47,6 +48,20 @@ mod relay_absent {
         }).unwrap()
     }
 
+    struct SelectedLibrary;
+
+    impl SelectedLibrary {
+        fn install() -> Self {
+            route::seed_profile_prefs_for_test(&plx_plex::plex::session::peek());
+            assert!(route::confirm_relay_libraries(vec![RelayLibrary { machine_id: "lifecycle-fixture".into(), key: 7 }]));
+            Self
+        }
+    }
+
+    impl Drop for SelectedLibrary {
+        fn drop(&mut self) { route::unseed_profile_prefs_for_test(); }
+    }
+
     fn twice(forbidden: bool) {
         let _serial = plx_base::testlock::serial();
         plx_base::eventlog::with_private_log(|| {
@@ -55,8 +70,7 @@ mod relay_absent {
             let (ack, ready) = mpsc::channel();
             relay = RelayRig::install(&mut rig, if forbidden { RelayScript::Forbidden } else { RelayScript::RefuseOpen(ack) });
             if !forbidden { ready.recv_timeout(Duration::from_secs(2)).unwrap(); }
-            route::seed_profile_prefs_for_test(&plx_plex::plex::session::peek());
-            assert!(route::confirm_relay_libraries(vec![RelayLibrary { machine_id: "lifecycle-fixture".into(), key: 7 }]));
+            let _library = SelectedLibrary::install();
             let mut t = 0;
             play(&mut rig, &mut t, 1);
             assert_eq!((relay.opens().len(), notices()), (1, 1));
@@ -66,7 +80,6 @@ mod relay_absent {
             assert!(!route::is_relayed(&rig.app.player.session));
             assert_eq!(route::relay_toggle(&rig.app.player.session), Some(false));
             assert!(t < 60_000);
-            route::unseed_profile_prefs_for_test();
             assert_eq!((relay.opens().len(), notices()), (1, 1));
         });
     }
@@ -76,4 +89,59 @@ mod relay_absent {
 
     #[test]
     fn forbidden_once() { twice(true); }
+
+    #[test]
+    fn expiry_retries_but_only_success_renews_the_notice() {
+        let _serial = plx_base::testlock::serial();
+        plx_base::eventlog::with_private_log(|| {
+            let relay;
+            let mut rig = selected();
+            relay = RelayRig::install(&mut rig, RelayScript::Forbidden);
+            let _library = SelectedLibrary::install();
+            let mut t = 0;
+            play(&mut rig, &mut t, 1);
+            back(&mut rig, &mut t);
+            for (delay, script, relayed, opens, owed) in [
+                (61_000, RelayScript::Forbidden, false, 2, 1),
+                (0, RelayScript::Accepting, false, 2, 1),
+                (61_000, RelayScript::Accepting, true, 3, 1),
+                (0, RelayScript::Forbidden, false, 4, 2),
+            ] {
+                t += delay;
+                rig.app.player.set_now(t);
+                relay.set_script(script);
+                play(&mut rig, &mut t, 2);
+                assert_eq!(route::is_relayed(&rig.app.player.session), relayed);
+                assert_eq!((relay.opens().len(), notices()), (opens, owed));
+                back(&mut rig, &mut t);
+            }
+        });
+    }
+
+    #[test]
+    fn viewer_on_bypasses_the_minute() {
+        let _serial = plx_base::testlock::serial();
+        let relay;
+        let mut rig = selected();
+        relay = RelayRig::install(&mut rig, RelayScript::Forbidden);
+        let _library = SelectedLibrary::install();
+        let mut t = 0;
+        play(&mut rig, &mut t, 1);
+        back(&mut rig, &mut t);
+        play(&mut rig, &mut t, 2);
+        assert_eq!(relay.opens().len(), 1);
+        relay.set_script(RelayScript::Accepting);
+        let app = &mut rig.app;
+        crate::app::playback::apply_more_action(
+            &mut app.player.session, &mut app.adapters.player,
+            &mut app.runtime.bridge(&mut app.bridge),
+            plx_appkit::more_menu::Action::ToggleRelay, &mut app.pages.present,
+        );
+        poll_until("explicit Relay On did not start", || {
+            relay_step(&mut rig, &mut t);
+            route::is_relayed(&rig.app.player.session) && is_started(&rig.app.player.session) == Some(true)
+        });
+        assert!(t < 60_000);
+        assert_eq!(relay.opens().len(), 2);
+    }
 }

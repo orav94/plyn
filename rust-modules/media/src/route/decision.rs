@@ -375,6 +375,8 @@ pub struct PlaybackSession {
     /// composition at boot. `None` in a session no composition wired: a relay that is on is then
     /// never contacted.
     relay_port: Option<super::RelayPort>,
+    /// Lives across play requests, including Back and reload rollback.
+    relay_absence: RelayAbsence,
     /// The relay's part of this play request ([`super::relay_fallback`]): the fallback setting its
     /// resolve captured and the one notice it may owe. Reset by [`Self::begin_attempt`].
     relay_request: super::relay_fallback::RelayRequestState,
@@ -2206,6 +2208,7 @@ impl PlaybackSession {
         cur_relay: None,
         relay_close: None,
         relay_port: None,
+        relay_absence: RelayAbsence::CLEAR,
         relay_request: super::relay_fallback::RelayRequestState::NONE,
         relay_toggle: None,
         cur_source_decodable: true,
@@ -2336,6 +2339,7 @@ impl PlaybackSession {
             cur_relay,
             relay_close: _,
             relay_port: _,
+            relay_absence: _,
             relay_request,
             relay_toggle,
             cur_source_decodable,
@@ -2426,6 +2430,7 @@ impl PlaybackSession {
             uri_preflight_port: None,
             side_link_port: None,
             relay_port: None,
+            relay_absence: RelayAbsence::CLEAR,
             direct_play_mode: *direct_play_mode,
             jail_load_blocked: *jail_load_blocked,
             native_start_refused: *native_start_refused,
@@ -10071,6 +10076,7 @@ pub fn restore_unstarted_replacement(ps: &mut PlaybackSession,
         session.attempt_view = ps.attempt_view;
     }
     session.now_ms = ps.now_ms;
+    session.relay_absence = ps.relay_absence;
     session.confirmed_pick_spends = std::mem::take(&mut ps.confirmed_pick_spends);
     session.pending_metric_lifecycle = std::mem::take(&mut ps.pending_metric_lifecycle);
     *ps = session;
@@ -12168,6 +12174,7 @@ impl ResolveEnv {
             side_link_port: ps.side_link_port.clone(),
             relay_port: ps.relay_port.as_ref().map(super::RelayPort::for_resolve),
             relay_refused: false,
+            relay_absent: ps.relay_absence.recent(ps.now_ms),
             uri_offers: super::uri_preflight::UriOfferEligibility::ALL,
             feed_original_eligible: ps.backends.feed,
             requested_rate_permille: ps.requested_rate_permille,
@@ -13142,8 +13149,9 @@ fn request_play_with_queue(
     }
     ps.metric_request = Some(metric_request);
     // Only this resolve should see the flip before its start is confirmed.
-    // A preset always re-asks the active relay, even if the confirmed On
+    // A preset selects the active relay, even if the confirmed On
     // has not reached the loop's memory drain yet.
+    let explicit_relay_on = matches!(&viewer_reconfigure, Some((ViewerReconfigure::Relay(true), _)));
     let relay_override = match &viewer_reconfigure {
         Some((ViewerReconfigure::Relay(on), _)) => Some(*on),
         Some((ViewerReconfigure::RelayPreset(_), _)) => Some(true),
@@ -13270,9 +13278,11 @@ fn request_play_with_queue(
     let contract_revision = accepted_revision;
     // captured HERE, on the main thread, and moved into the worker — see ResolveEnv
     let mut env = request_env(ps, meta.view(), &request, retry);
+    let relay_revision = ps.relay_absence.revision;
     // Override the snapshot alone, including on a contract retry. The durable
     // choice still describes the previous successful flip.
     if let (Some((rating_key, on)), super::RelayEnv::On(relay)) = (relay_override, &mut env.relay) {
+        if explicit_relay_on { env.relay_absent = false; }
         let choice = if on { plx_plex::plex::session::RelayChoice::Relay } else { plx_plex::plex::session::RelayChoice::Never };
         let machine_id = plx_plex::plex::client_for(request.sid).map(|c| c.machine_id().to_string()).unwrap_or_default();
         relay.choices.retain(|e| !(e.machine_id == machine_id && e.rating_key == rating_key));
@@ -13341,6 +13351,7 @@ fn request_play_with_queue(
             build_stream(off, &rk, &part, &vc, &ac, &env)
         })
             .unwrap_or_else(|_| Plan { direct_play_mode: env.direct_play_mode, ..Default::default() });
+        plan.relay_revision = relay_revision;
         // Keep accepted opens even when the planner discarded the stream,
         // the request was cancelled during open or planning unwound.
         if let Some(port) = &env.relay_port {
@@ -13753,6 +13764,45 @@ pub fn relayed_play_replaced(ps: &PlaybackSession) -> bool {
     }
 }
 
+const RELAY_ABSENCE_MS: u32 = 60_000;
+
+#[derive(Clone, Copy)]
+struct RelayAbsence {
+    // Expiry permits another open. Keep the stamp until success so expiry alone
+    // never buys another notice. Only an actual failed open refreshes it.
+    since: Option<u32>,
+    revision: u64,
+}
+
+impl RelayAbsence {
+    const CLEAR: Self = Self { since: None, revision: 0 };
+
+    fn recent(self, now: u32) -> bool {
+        self.since.is_some_and(|since| now.wrapping_sub(since) < RELAY_ABSENCE_MS)
+    }
+
+    fn land(&mut self, plan: &Plan, now: u32) -> Option<super::RelayNotice> {
+        if plan.relay_revision != self.revision { return None; }
+        if !plan.relay_closes.is_empty() || plan.relay.as_ref()?.relayed().is_some() {
+            self.since = None;
+            return None;
+        }
+        let refusal = plan.relay.as_ref()?.refusal()?;
+        if refusal.reason == super::RelayReason::Unreachable && self.since.replace(now).is_some() {
+            return None;
+        }
+        super::RelayNotice::of_refusal(refusal)
+    }
+}
+
+impl PlaybackSession {
+    /// The app observed a different relay configuration or a successful health check.
+    pub fn clear_relay_absence(&mut self) {
+        self.relay_absence.since = None;
+        self.relay_absence.revision = self.relay_absence.revision.wrapping_add(1);
+    }
+}
+
 /// **The relay notice the viewer is owed**, once: a relay that was unavailable or busy when this
 /// play request started, or a relayed play that failed and went to the next player. The app takes
 /// it each frame and raises it off the frame ([`super::RelayNotice::key`] names the sentence).
@@ -14043,8 +14093,7 @@ pub fn pump_play(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata
         // This edit cannot replace the running Feed. Cancel before installing
         // its verdict or taking the Engine's identities. A second edit may
         // also have superseded a playable plan still preparing its resume.
-        let notice = plan.relay.as_ref().and_then(|outcome| outcome.refusal())
-            .and_then(super::RelayNotice::of_refusal);
+        let notice = ps.relay_absence.land(&plan, ps.now_ms);
         retire_abandoned_plan(plan);
         cancel_play(ps);
         restore_unstarted_replacement(ps, meta);
@@ -14252,6 +14301,7 @@ pub fn spend_confirmed_picks(ps: &mut PlaybackSession, meta: &mut plx_data::stor
 /// below why it stays.
 fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore,
     mut plan: Plan, rk: &str, candidate_purpose: CandidatePurpose) -> Option<RouteStartTransaction> {
+    let relay_notice = ps.relay_absence.land(&plan, ps.now_ms);
     // These IDs name the route transformation class for this request's selected streams.
     // A later recovery plan can qualify another fixed recipe; a seek/reload keeps its spent
     // history. URI remains Unknown until the IO composition qualifies the exact source.
@@ -14388,7 +14438,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             backend_policy.relay_failed(relay_spent && s.relay_request.skip_experimental());
         }
         let mut relay_request = std::mem::take(&mut s.relay_request);
-        if let Some(notice) = relay_refusal.and_then(super::RelayNotice::of_refusal) {
+        if let Some(notice) = relay_notice {
             relay_request.owe(notice);
         }
         let admitted_feed_offer = if same_selection
@@ -14504,6 +14554,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             uri_preflight_port: s.uri_preflight_port.clone(),
             side_link_port: s.side_link_port.clone(),
             relay_port: s.relay_port.clone(),
+            relay_absence: s.relay_absence,
             direct_play_mode: plan.direct_play_mode,
             jail_load_blocked: false,
             native_start_refused: None,

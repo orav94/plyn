@@ -110,6 +110,8 @@ pub enum RelayReason {
     Other(String),
     /// No answer, a refused connection, a non-200 status or malformed JSON.
     Unreachable,
+    /// A recent Unreachable landing. Apply the same fallback without a new open or notice.
+    RememberedAbsent,
 }
 
 impl RelayReason {
@@ -126,7 +128,7 @@ impl RelayReason {
             RelayReason::UnknownServer => "unknown_server",
             RelayReason::BadRequest => "bad_request",
             RelayReason::Other(word) => word,
-            RelayReason::Unreachable => "unreachable",
+            RelayReason::Unreachable | RelayReason::RememberedAbsent => "unreachable",
         }
     }
 
@@ -147,12 +149,12 @@ impl RelayReason {
     }
 
     /// **The relay should have played this and could not** (the contract's "notice: yes" rows, and
-    /// no usable answer). The fallback setting applies and the viewer is owed a notice. Every other
+    /// no usable answer). The fallback setting applies even to remembered absence. Every other
     /// reason is a decline by design: the relay was never going to play this title.
     pub fn unavailable(&self) -> bool {
         matches!(
             self,
-            RelayReason::Busy | RelayReason::SourceUnreachable | RelayReason::Unhealthy | RelayReason::Unreachable
+            RelayReason::Busy | RelayReason::SourceUnreachable | RelayReason::Unhealthy | RelayReason::Unreachable | RelayReason::RememberedAbsent
         )
     }
 }
@@ -452,7 +454,7 @@ impl From<&RelayAccepted> for RelayedPlay {
     }
 }
 
-/// An open that was sent and did not end in a relayed play.
+/// A refusal, either from this open or remembered from a recent one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayRefusal {
     pub reason: RelayReason,
@@ -460,10 +462,9 @@ pub struct RelayRefusal {
 
 impl RelayRefusal {
     /// Whether the viewer is owed a notice: the relay should have played this and could not.
-    /// The same answer as [`RelayReason::unavailable`], which is also when the fallback setting
-    /// applies.
+    /// Remembered absence retains the fallback without repeating the notice.
     pub fn notice(&self) -> bool {
-        self.reason.unavailable()
+        self.reason.unavailable() && self.reason != RelayReason::RememberedAbsent
     }
 }
 

@@ -49,7 +49,7 @@ A Feed that cannot play the selected speed starts at Normal (1×), resets the sp
 shows a Playback speed notice.
 
 Off plays without the relay. On asks the relay afresh, even if it failed earlier in the play.
-If it is unavailable or declines, playback continues without it and the relay's notice says why.
+If it is unavailable or declines, playback continues without it. The notice rules below apply.
 Only a confirmed start in the requested direction updates the show's choice (a movie's own item)
 in the profile's [`relay_choices` memory](playback-settings.md#relay-pc-shader-relay).
 Cancellation, failure and a fallback in the other direction leave that choice alone.
@@ -185,6 +185,13 @@ The answer is one of:
 - **Unavailable** (`busy`, `source_unreachable`, `unhealthy`, or no usable answer). The fallback
   setting applies: `next` goes on as today (the Experimental offer if it is on, then Standard);
   `standard` skips the Experimental offer for this resolve and plans Standard.
+
+When an open gets no usable answer (including HTTP 403), the app remembers the absence
+for 60 seconds. Another eligible play during that minute uses the selected fallback immediately.
+After that the next play tries again. Another failure starts a new minute without repeating the
+notice. An accepted open, a change to Address or Relay player, or a successful Test connection
+clears the memory. Turning Relay on in the player menu always asks afresh. A valid decline
+such as `source_unreachable` says nothing about the next title.
 
 The outcome is recorded on the plan (`Plan::relay`), with whether the contract says a notice is due
 (`RelayRefusal::notice`).
