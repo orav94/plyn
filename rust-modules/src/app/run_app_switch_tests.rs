@@ -1,0 +1,206 @@
+mod app_switch {
+    use super::*;
+    use plx_media::{player, route};
+
+    const POSITION: i64 = 17_000_000_000;
+
+    fn edge(rig: &mut Rig, t: u32, code: u32) {
+        let mut fr = Frame::begin(&rig.app.player.session, rig.app.runtime.metadata_view());
+        fr.now = t;
+        event(&mut rig.app, &mut fr, code);
+    }
+
+    fn foreground(rig: &mut Rig, t: u32) {
+        edge(rig, t, 0x105);
+        edge(rig, t, 0x106);
+    }
+
+    fn started(rig: &mut Rig, t: &mut u32) {
+        poll_until("the play did not start after returning", || {
+            relay_step(rig, t);
+            is_started(&rig.app.player.session) == Some(true)
+                && route::control_phase_label() == "Stable"
+        });
+    }
+
+    fn interrupted_request(resume: i64) {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::new().unwrap();
+        rig.request_at(resume);
+        rig.accept_start();
+        assert!(route::play_pending());
+        let mut t = 16;
+        edge(&mut rig, t, 0x104);
+        assert!(!route::play_pending());
+        rig.release.send(()).unwrap();
+        poll_until("the abandoned plan did not close", || {
+            backgrounded_iteration(&mut rig.app, &mut t);
+            requests_matching(&rig, "closeResourceSession=1", 0) == 1
+        });
+        assert!(!route::has_url(&rig.app.player.session));
+        assert!(!route::uri_restore_owed(&rig.app.player.session));
+        rig.hold_answers();
+        foreground(&mut rig, t);
+        relay_step(&mut rig, &mut t);
+        let pending = route::play_pending();
+        if !pending {
+            rig.app.ev = encode_key(
+                crate::app::events::host_flavor(),
+                0,
+                plx_ui::consts::WCODE_PLAY,
+                true,
+            );
+            edge(&mut rig, t, SDL_KEYDOWN);
+            relay_step(&mut rig, &mut t);
+        }
+        assert!(pending, "resume={resume} after PLAY player_page={} state={:?} pending={} live={} lifecycle={:?}",
+            matches!(rig.app.route(), AppArg::Player), player::state(&rig.app.player.session), route::play_pending(),
+            rig.app.adapters.player.is_live(), rig.app.player.lifecycle.state());
+        rig.answer_held();
+        started(&mut rig, &mut t);
+        assert_eq!(
+            route::unpresented_resume_ns(&rig.app.player.session),
+            resume
+        );
+    }
+
+    #[test]
+    fn home_during_first_resolve() {
+        interrupted_request(0);
+    }
+
+    #[test]
+    fn home_during_resume_resolve() {
+        interrupted_request(POSITION);
+    }
+
+    #[test]
+    fn back_during_resolve_does_not_park_a_request() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::new().unwrap();
+        rig.request_at(POSITION);
+        rig.accept_start();
+        let mut t = 0;
+        relay_step(&mut rig, &mut t);
+        let key = back_from_dismissed_transport(&mut rig.app, t + 16);
+        step(&mut rig.app, &mut t, vec![key]);
+        assert!(!route::play_pending());
+        rig.release.send(()).unwrap();
+        assert!(route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+        edge(&mut rig, t, 0x104);
+        foreground(&mut rig, t);
+        relay_step(&mut rig, &mut t);
+        assert!(!matches!(rig.app.route(), AppArg::Player));
+        assert!(!route::play_pending() && !rig.app.adapters.player.is_live());
+    }
+
+    fn picture(rig: &mut Rig) -> u32 {
+        play_relayed(rig, &mut 0);
+        let mut t = show_picture_at(rig, POSITION);
+        started(rig, &mut t);
+        t
+    }
+
+    fn check_reports(rig: &Rig, expected: &[&str]) {
+        let requests = rig.requests.lock().unwrap().clone();
+        assert!(!requests.iter().any(|r| r.contains("/:/scrobble")));
+        let reports: Vec<_> = requests
+            .iter()
+            .filter(|r| {
+                r.contains("/:/timeline")
+                    && (r.contains("state=paused") || r.contains("state=stopped"))
+            })
+            .collect();
+        assert_eq!(reports.len(), expected.len(), "{reports:?}");
+        for (line, state) in reports.iter().zip(expected) {
+            assert!(
+                line.contains(&format!("state={state}&"))
+                    && line.contains("ratingKey=1&")
+                    && line.contains("time=17000&"),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn parking_posts_paused_off_frame() {
+        let _serial = plx_base::testlock::serial();
+        let (release, wait) = mpsc::channel();
+        let (answered, reply) = mpsc::channel();
+        let relay;
+        let mut rig = Rig::serving_with(move |r| {
+            if r.contains("state=paused") {
+                let _ = wait.recv_timeout(Duration::from_secs(3));
+                let _ = answered.send(());
+            }
+            queue_body(r, true).into()
+        })
+        .unwrap();
+        relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        let t = picture(&mut rig);
+        edge(&mut rig, t, 0x103);
+        edge(&mut rig, t, 0x104);
+        assert!(
+            reply.try_recv().is_err(),
+            "park waited for the paused response"
+        );
+        release.send(()).unwrap();
+        route::drain_scrobble();
+        check_reports(&rig, &["paused"]);
+        assert!(relay.closes().is_empty());
+    }
+
+    #[test]
+    fn short_park_reloads_without_stopping() {
+        let _serial = plx_base::testlock::serial();
+        let relay;
+        let mut rig = Rig::new().unwrap();
+        relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        let mut t = picture(&mut rig);
+        edge(&mut rig, t, 0x104);
+        backgrounded_iteration(&mut rig.app, &mut t);
+        t += 899_900;
+        backgrounded_iteration(&mut rig.app, &mut t);
+        foreground(&mut rig, t);
+        started(&mut rig, &mut t);
+        route::drain_scrobble();
+        assert_eq!(relay.opens().len(), 1);
+        assert!(relay.closes().is_empty());
+        check_reports(&rig, &["paused"]);
+    }
+
+    #[test]
+    fn long_park_stops_once_and_resolves_again_at_the_saved_position() {
+        let _serial = plx_base::testlock::serial();
+        let relay;
+        let mut rig = Rig::new().unwrap();
+        relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        let mut t = picture(&mut rig);
+        let from = rig.requests.lock().unwrap().len();
+        edge(&mut rig, t, 0x104);
+        backgrounded_iteration(&mut rig.app, &mut t);
+        t += 900_000;
+        for _ in 0..3 {
+            backgrounded_iteration(&mut rig.app, &mut t);
+        }
+        route::drain_scrobble();
+        check_reports(&rig, &["paused", "stopped"]);
+        assert_eq!(requests_matching(&rig, "closeResourceSession=1", from), 1);
+        let closes = relay.closes();
+        assert_eq!(closes.len(), 1);
+        assert_eq!(closes[0].stops, 1);
+        rig.hold_answers();
+        foreground(&mut rig, t);
+        assert!(route::play_pending());
+        rig.answer_held();
+        started(&mut rig, &mut t);
+        assert_eq!(
+            route::unpresented_resume_ns(&rig.app.player.session),
+            POSITION
+        );
+        assert_eq!(relay.opens().len(), 2);
+        assert_eq!(relay.opens()[1].start_ms, 17_000);
+        assert_eq!(relay.closes().len(), 1);
+        check_reports(&rig, &["paused", "stopped"]);
+    }
+}
