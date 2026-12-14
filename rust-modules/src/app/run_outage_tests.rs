@@ -1,5 +1,6 @@
 mod outage {
     use super::*;
+    use std::time::Instant;
     use plx_media::{player, route};
     use plx_plex::plex::session::RelayEngine;
 
@@ -14,6 +15,7 @@ mod outage {
         LandedSeek,
         FailedSeek,
         QueuedSeek,
+        Subtitles,
     }
 
     const AT: i64 = 17_000_000_000;
@@ -61,6 +63,45 @@ mod outage {
     #[test]
     fn outage_seek_waits_for_retry_metadata() {
         run(Case::QueuedSeek);
+    }
+
+    #[test]
+    fn outage_remux_keeps_drawn_subtitles_across_server_restart() {
+        run(Case::Subtitles);
+    }
+
+    // Give the production reader a Part socket we can cut independently
+    // of the PMS decision fixture. Hold it mid-header, before codec startup.
+    fn reading_part(rig: &mut Rig, t: &mut u32) -> std::net::TcpStream {
+        use plx_play_feed::{shared::FEED_SHARED, side_reader};
+        rig.pick_subtitle(3);
+        relay_step(rig, t);
+        let ps = &rig.app.player.session;
+        assert_eq!(route::subtitle_presenter(ps), route::SubtitlePresenter::ClientOverRemux);
+        let target = route::side_reader_target(ps).expect("embedded reader");
+        assert_eq!(target.ordinal, 0);
+        let mut spec = player::subside::spec_for(&target, AT).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        spec.url = format!("http://{}/part.mkv", listener.local_addr().unwrap());
+        assert!(side_reader::start(spec, player::subside::JOB));
+        *FEED_SHARED.side_anchor.lock().unwrap() = Some(plx_playback_contract::subtitle::Anchor::of(AT, b"key"));
+        let mut peer = None;
+        poll_until("no side reader request", || {
+            peer = listener.accept().ok();
+            peer.is_some()
+        });
+        let (mut socket, _) = peer.unwrap();
+        socket.set_nonblocking(false).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut request = BufReader::new(&socket);
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert_ne!(request.read_line(&mut head).unwrap(), 0);
+        }
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: ").unwrap();
+        *FEED_SHARED.side_anchor.lock().unwrap() = None;
+        socket
     }
 
     fn queued_seek(rig: &mut Rig, origin: &RelayRig, mut t: u32) {
@@ -184,7 +225,8 @@ mod outage {
     }
 
     fn run(case: Case) {
-        let transcode = matches!(case, Case::Hls | Case::Progressive);
+        let subtitles = case == Case::Subtitles;
+        let transcode = matches!(case, Case::Hls | Case::Progressive | Case::Subtitles);
         let long = case == Case::Long;
         let auto = case == Case::Auto;
         let hls = case == Case::Hls;
@@ -214,9 +256,19 @@ mod outage {
                 if req.contains("/decision?") && unavailable.load(Ordering::Acquire) {
                     return String::new();
                 }
+                if subtitles {
+                    if req.contains("/decision?") {
+                        return reload_queue(req, true).replace(r#""streamType":1,"decision":"transcode""#, r#""streamType":1,"decision":"copy""#);
+                    }
+                    return reload_queue(req, false).replace(r#""width":1280"#, r#""bitrate":3000,"width":1280"#)
+                        .replace("aac", "truehd");
+                }
                 reload_queue(req, transcode)
             })
             .expect("fixture");
+            if subtitles {
+                plx_plex::plex::client_for(rig.sid).unwrap().set_link(plx_plex::plex::probe::Location::Local);
+            }
             origin = RelayRig::install(&mut rig, RelayScript::Accepting);
             route::restore_relay_engine(RelayEngine::Off);
             struct QualityGuard(route::Quality);
@@ -282,6 +334,7 @@ mod outage {
                 relay_step(&mut rig, &mut t);
                 rig.app.player.session.accept_requested_rate(1250);
             }
+            let part = subtitles.then(|| reading_part(&mut rig, &mut t));
             let ps = &rig.app.player.session;
             consent::install(Consent {
                 errors: true,
@@ -298,6 +351,7 @@ mod outage {
             let start = t;
             down.store(true, Ordering::Release);
             let ack = origin.disconnect();
+            drop(part);
             let errors = || {
                 std::fs::read_to_string(plx_base::eventlog::events_log())
                     .unwrap()
@@ -305,7 +359,17 @@ mod outage {
                     .count()
             };
             let mut tries = Vec::new();
-            while t - start < if long { 30_000 } else { 5_000 } {
+            let mut reader_failed = false;
+            while t - start < if long { 30_000 } else if subtitles { 15_000 } else { 5_000 } {
+                if subtitles && !reader_failed && t - start >= 10_500 {
+                    // The main pump uses simulated ticks, the reader real backoff.
+                    let deadline = Instant::now() + Duration::from_secs(15);
+                    while plx_play_feed::side_reader::failures() == 0 {
+                        assert!(Instant::now() < deadline, "reader never exhausted retries");
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    reader_failed = true;
+                }
                 relay_step(&mut rig, &mut t);
                 let ps = &rig.app.player.session;
                 assert_ne!(
@@ -324,6 +388,12 @@ mod outage {
                 if transcode {
                     std::thread::sleep(Duration::from_millis(1));
                 }
+            }
+            if subtitles {
+                assert!(reader_failed);
+                let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+                assert!(!log.contains("the server burns the subtitle"), "outage triggered subtitle burn");
+                assert!(!player::pending_transcode_refresh());
             }
             if long {
                 for _ in 0..10 {
@@ -410,6 +480,12 @@ mod outage {
             relay_step(&mut rig, &mut t);
             let ps = &rig.app.player.session;
             assert!(route::failure(ps).is_none());
+            if subtitles {
+                assert_eq!(route::subtitle_presenter(ps), route::SubtitlePresenter::ClientOverRemux);
+                assert!(!player::pending_transcode_refresh());
+                let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+                assert!(!log.contains("the server burns the subtitle"));
+            }
             if hls {
                 assert!(ps.readout().paused());
                 assert!(!player::seek_preroll_active(ps));
