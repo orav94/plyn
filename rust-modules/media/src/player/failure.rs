@@ -231,7 +231,11 @@ fn derive_failure(ps: &crate::route::PlaybackSession, diagnostic: Option<&str>, 
             diagnostic: diagnostic.map(str::to_owned),
         },
         offers: FrozenOffers {
-            can_retry: crate::route::can_retry_current_play(ps),
+            // A feature refused behind a hung preview never issued its own request.
+            // Try Again would replay the trailer that still owns the engine.
+            can_retry: crate::route::can_retry_current_play(ps)
+                && !(crate::route::is_preview(ps)
+                    && ps.native_start_refused == Some(crate::route::StartRefusal::LoadTimeout)),
             quality_carriable: !crate::route::is_live(ps) && ps.quality_pick_carriable(),
         },
     }

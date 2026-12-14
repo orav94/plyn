@@ -209,14 +209,9 @@ pub(super) fn halt_preview_now(
     }
 }
 
-/// Queue a play for [`drain_held_feature`] to perform once a still-abandoning preview's Load
-/// thread has actually released the engine. `halt_preview`/`halt_preview_now` only STARTS
-/// abandonment — the preview may still hold a physical feed session installed for a moment after, and
-/// starting a second Load against that installed engine hits the double-start conflict guard
-/// and refuses instead of queuing. Every caller that can reach a still-occupied preview
-/// (an ordinary page Play, and the item menu's Play Trailer) must hold through here rather
-/// than call `request_play`/`start_playback` directly.
-pub(super) fn hold_feature(
+/// Hold the latest Play until the preview releases its engine or the wait expires.
+/// Only [`play_feature_with`] queues a new play. A Load already overdue refuses it immediately.
+fn hold_feature(
     play: plx_screens::registry::PlayIntent,
     resume_ns: i64,
     ret: Option<ReturnState<u32, PageMemory>>,
@@ -304,7 +299,7 @@ pub(super) fn request_play_intent(
 pub(super) enum PlayClearance {
     /// Nothing is in the way.
     Clear,
-    /// A preview still occupies the engine; queue the play ([`hold_feature`]).
+    /// A preview still occupies the engine. Wait only while its deadline permits.
     Hold,
     /// A live engine nothing owns: stop it, then play.
     RetireOrphan,
@@ -329,7 +324,7 @@ pub(super) fn play_clearance(occupies: bool, live: bool, preview: bool, player_m
 }
 
 /// Hand the engine back before a Play: halt a preview, then answer [`play_clearance`]. `false`
-/// means hold the play; an orphan is stopped here, so `true` always means the slot is free.
+/// means the caller must wait or refuse the play. An orphan is stopped here.
 /// Every Play reachable from a page goes through this one door.
 pub(super) fn clear_engine_for_play(
     ps: &mut plx_media::route::PlaybackSession,
@@ -355,17 +350,73 @@ pub(super) fn clear_engine_for_play(
     }
 }
 
+/// A play from a scenario (including Watch) has no page return spot.
+pub(crate) fn play_feature(app: &mut App, play: plx_screens::registry::PlayIntent, resume_ns: i64) -> bool {
+    play_feature_with(&mut app.player.session, &mut app.adapters.player, &mut app.pages,
+        &mut app.runtime.bridge(&mut app.bridge), &mut super::playback::LivePlaybackResources,
+        play, resume_ns, HUD_LINGER_MS, None)
+}
+
+/// A halt can leave the preview's Load in firmware. Decide before issuing a request,
+/// while the preview still owns its session and the page still owns its return spot.
+/// A held play counts as accepted. A refused request leaves the page in place except
+/// for the native timeout, which opens the existing failure read-out.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn play_feature_with<R: super::playback::PlaybackResources>(
+    ps: &mut plx_media::route::PlaybackSession,
+    pa: &mut plx_media::player::adapter::PlayerAdapter,
+    pages: &mut plx_ui::dispatch::Dispatcher<bridge::AppHost>,
+    bridge: &mut bridge::Bridge,
+    resources: &mut R,
+    play: plx_screens::registry::PlayIntent,
+    resume_ns: i64,
+    hud_ms: u32,
+    ret: Option<ReturnState<u32, PageMemory>>,
+) -> bool {
+    if !clear_engine_for_play(ps, pa, bridge::player(pages).is_some()) {
+        if plx_media::player::preview::load_overdue() {
+            refuse_overdue_play(ps, pages, bridge, ret);
+            return false;
+        }
+        hold_feature(play, resume_ns, ret);
+        return true;
+    }
+    if !request_play_intent(ps, bridge.metadata_mut(), &play, resume_ns) {
+        return false;
+    }
+    super::playback::start_playback_with(ps, pa, resume_ns, super::playback::Origin::Here,
+        hud_ms, ret, pages, bridge, resources);
+    true
+}
+
+/// The same refusal as a start behind a parked Load. There is no feature request to
+/// settle and the preview still owns its engine, so only present the failure.
+fn refuse_overdue_play(
+    ps: &mut plx_media::route::PlaybackSession,
+    pages: &mut plx_ui::dispatch::Dispatcher<bridge::AppHost>,
+    bridge: &mut bridge::Bridge,
+    ret: Option<ReturnState<u32, PageMemory>>,
+) {
+    ps.native_start_refused = Some(plx_media::route::StartRefusal::LoadTimeout);
+    super::playback::enter_player(pages, bridge, super::playback::Origin::Here, ret);
+}
+
 fn drain_held_feature(app: &mut App) {
     if HELD_FEATURE.with(|slot| slot.borrow().is_none()) {
         return;
     }
     let mounted = super::bridge::player(&app.pages).is_some();
-    if !clear_engine_for_play(&mut app.player.session, &mut app.adapters.player, mounted) {
+    let overdue = plx_media::player::preview::load_overdue();
+    if !overdue && !clear_engine_for_play(&mut app.player.session, &mut app.adapters.player, mounted) {
         return;
     }
     let held = HELD_FEATURE.with(|slot| slot.borrow_mut().take());
     let Some(held) = held else { return };
     let mut bridge = app.runtime.bridge(&mut app.bridge);
+    if overdue {
+        refuse_overdue_play(&mut app.player.session, &mut app.pages, &mut bridge, held.ret);
+        return;
+    }
     if !request_play_intent(&mut app.player.session, bridge.metadata_mut(), &held.play, held.resume_ns) {
         return;
     }
@@ -739,26 +790,15 @@ fn content_command(app: &mut ScreenCommandApp<'_, '_>, source: MachineId, reques
             }
             ContentReq::Play { play, resume_ns } => {
                 app.theme_music.stop_immediate();
-                let mounted = bridge::player(&app.pages).is_some();
-                if !clear_engine_for_play(&mut app.player.session, &mut app.adapters.player, mounted) {
-                    hold_feature(play, resume_ns, Some(ret));
-                    return AppCommandOutcome::Completed;
+                let hud_ms = if crate::dev::scenarios::detailplay_forces_headless_hud() {
+                    HUD_HEADLESS_MS
+                } else {
+                    HUD_LINGER_MS
+                };
+                if !play_feature_with(&mut app.player.session, &mut app.adapters.player, app.pages,
+                    app.bridge, &mut super::playback::LivePlaybackResources, play, resume_ns, hud_ms, Some(ret)) {
+                    return AppCommandOutcome::Refused;
                 }
-                // The PAGE decided which item; the LOOP performs the request, because
-                // `route::request_play` takes the playback session's `&mut` and a screen is only
-                // ever shown the frame's publication (§2.2). A refusal (a PMS/native route
-                // transition still owns the reducer) leaves the page exactly where it was, which
-                // is what the page's own discarded `started` bool used to decide.
-                // Held-feature drain uses this same helper: a trailer Play pressed while a
-                // preview still occupies must install the Info-card descriptor too.
-                if !request_play_intent(&mut app.player.session, app.bridge.metadata_mut(), &play, resume_ns) { return AppCommandOutcome::Refused; }
-                // The page's own `ReturnState` rides the push, so BACK out of the playback finds
-                // the spot the Play was pressed from. It was `Trail::set_top_spot` plus a
-                // second, hand-written `NavOp::Push` after the fact.
-                start_playback(&mut app.player.session, &mut app.adapters.player, resume_ns,
-                    super::playback::Origin::Here,
-                    if crate::dev::scenarios::detailplay_forces_headless_hud() { HUD_HEADLESS_MS } else { HUD_LINGER_MS },
-                    Some(ret), &mut app.pages, &mut app.bridge);
             }
             ContentReq::PreviewStart { sid, rk, part, vcodec, acodec, title } => {
                 app.theme_music.stop_immediate();
@@ -3157,5 +3197,124 @@ mod failed_pick_tests {
         assert!(plx_media::route::failure(resources.session()).is_none(), "the failed attempt's failure went with it");
         // the retry started a real resolve: end it, so no worker or in-flight slot outlives the test
         plx_media::route::cancel_play(resources.session_mut());
+    }
+}
+
+#[cfg(all(test, feature = "sim", feature = "play-feed"))]
+mod trailer_doors {
+    use super::*;
+    use crate::app::bridge::test_support::{Pms, PreviewReset};
+    use plx_media::{player::preview, route};
+
+    fn hold_a_preview(app: &mut App) {
+        // The trailer resolve left a request in the session. This is never the requested film.
+        route::seed_request_for_test(&mut app.player.session, "trailer");
+        route::mark_preview_for_test(&mut app.player.session);
+        preview::hold_load_for_test(true);
+    }
+
+    fn page_play(app: &mut App, sid: plx_plex::plex::ServerId) {
+        let instance = app.pages.nav.top_page().unwrap().inst.as_ref().unwrap().id;
+        let play = plx_screens::registry::PlayIntent::Item {
+            sid, rk: "12345".into(), part: "/p".into(), title: "Film".into(),
+            vcodec: String::new(), acodec: String::new(), context: String::new(),
+            version: None, show_rk: String::new(),
+        };
+        let mut bridge = app.runtime.bridge(&mut app.bridge);
+        let mut command = ScreenCommandApp {
+            pages: &mut app.pages, bridge: &mut bridge, player: &mut app.player,
+            adapters: &mut app.adapters, menu_play_await: &mut app.menu_play_await,
+            theme_music: &mut app.theme_music,
+        };
+        content_command(&mut command, MachineId::Instance(instance),
+            ContentReq::Play { play, resume_ns: 0 }, ReturnState::default(), 0);
+    }
+
+    fn frame(app: &mut App, now: u32) {
+        let mut fr = Frame::begin(&app.player.session, app.runtime.metadata_view());
+        fr.now = now;
+        unsafe { crate::app::run::playback_tick(app, &mut fr) };
+        content_requests(app, &mut fr);
+        bridge::app_frame(app, plx_machine::machine::Tick { ms: now, dt_us: 16_000 }, vec![]);
+    }
+
+    fn with_preview(test: impl FnOnce(&mut App, plx_plex::plex::ServerId)) {
+        let _guard = plx_base::testlock::serial();
+        let _reset = PreviewReset;
+        assert!(plx_net::net::global_init() && plx_net::net::available() && plx_net::net::threaded_tls_ready());
+        let pms = Pms::serve(|_| ("404 Not Found", String::new()));
+        plx_plex::plex::reset_servers_for_test();
+        let sid = plx_plex::plex::register_for_test("film", "127.0.0.1", pms.port, "t", "c-film");
+        let mut app = crate::app::run::lifecycle_regression_tests::app();
+        app.pages.nav.tabs.stack.transition = Box::new(plx_ui::containers::transition::Immediate);
+        bridge::nav_root(&mut app.pages, AppArg::Home);
+        frame(&mut app, 1);
+        hold_a_preview(&mut app);
+        page_play(&mut app, sid);
+        frame(&mut app, 10);
+        assert!(preview::abandoning() && HELD_FEATURE.with(|slot| slot.borrow().is_some()));
+        test(&mut app, sid);
+        route::cancel_play(&mut app.player.session);
+        assert!(route::wait_resolve_workers_for_test(std::time::Duration::from_secs(5)));
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn a_page_play_behind_a_hung_preview_fails_once() {
+        plx_base::eventlog::with_private_log(|| with_preview(|app, _| {
+            for now in [90_000, 90_016, 90_032] {
+                frame(app, now);
+            }
+            assert!(HELD_FEATURE.with(|slot| slot.borrow().is_none()), "Play still held after 90 seconds");
+            assert!(bridge::player(&app.pages).is_some(), "no player failure read-out");
+            assert_eq!(route::failure(&app.player.session).unwrap().kind(), plx_media::player::FailureKind::LoadTimeout);
+            assert!(!route::play_pending() && !app.adapters.player.is_live());
+            assert!(route::is_preview(&app.player.session) && preview::abandoning());
+            assert!(!route::failure(&app.player.session).unwrap().can_retry(), "Try Again would retry the trailer");
+            let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+            assert_eq!(log.matches("abandoned Load timed out").count(), 1);
+        }));
+    }
+
+    fn back(app: &mut App, now: u32) {
+        crate::app::playback::exit_player(&mut app.player, &mut app.adapters.player,
+            &mut app.repause_at, &mut app.refresh_hubs, &mut app.pages);
+        frame(app, now);
+        assert!(matches!(app.route(), AppArg::Home));
+    }
+
+    #[test]
+    fn another_play_fails_immediately_until_the_abandoned_load_returns() {
+        with_preview(|app, sid| {
+            frame(app, 90_000);
+            frame(app, 90_016);
+            assert!(bridge::player(&app.pages).is_some());
+            back(app, 90_032);
+            assert_ne!(preview::request_start(sid, "other", 90_033), preview::Start::Accepted);
+            page_play(app, sid);
+            assert!(HELD_FEATURE.with(|slot| slot.borrow().is_none()), "queued a second Play");
+            assert_eq!(plx_media::player::state(&app.player.session), plx_media::player::PlaybackState::Error);
+            frame(app, 90_048);
+            assert_eq!(route::failure(&app.player.session).unwrap().kind(), plx_media::player::FailureKind::LoadTimeout);
+            assert!(!route::play_pending() && !app.adapters.player.is_live());
+            back(app, 90_064);
+            preview::hold_load_for_test(false);
+            frame(app, 90_080);
+            assert!(!preview::occupies() && !route::is_preview(&app.player.session));
+            page_play(app, sid);
+            assert!(route::play_pending(), "the late return did not free the engine");
+        });
+    }
+
+    #[test]
+    fn a_preview_released_in_time_starts_the_held_play() {
+        with_preview(|app, _| {
+            frame(app, 30_000);
+            assert!(!route::play_pending() && route::failure(&app.player.session).is_none());
+            preview::hold_load_for_test(false);
+            frame(app, 30_016);
+            assert!(!preview::occupies() && route::play_pending());
+            assert!(HELD_FEATURE.with(|slot| slot.borrow().is_none()));
+        });
     }
 }

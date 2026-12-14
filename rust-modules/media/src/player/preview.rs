@@ -2,6 +2,10 @@
 //! timeline reporter, no scrobble. Watch-state writes are the promise that is kept. `/decision`
 //! still creates Activity, which is a server write and is not a watch-state write.
 //!
+//! A halt during Load leaves the engine occupied in `Abandoning`. After the wait budget,
+//! `LoadOverdue` tells the app to fail held plays and the breaker disables autoplay. Only
+//! the Load thread returning can release the engine, even after that deadline.
+//!
 //! **Interaction, once the picture is up and the viewer presses UP.** The detail page stays
 //! mounted and there is no route change — the player route never adopts this engine. ALL of the
 //! page's chrome fades to zero, the action row included, and the page draws a trailer transport
@@ -54,6 +58,9 @@ use plx_telemetry::telemetry::classes::PreviewRefusal;
 /// Admitted Loads per process, from the source arithmetic above. Not a device measurement.
 pub const CYCLE_BUDGET: u32 = 14;
 
+/// Four native Load budgets. The media layer has no production dependency on the Feed driver.
+const ABANDON_WAIT_MS: u32 = 80_000;
+
 /// How long the hero must sit still before a preview is requested. Was 4.5 — cut to 2.0 to make
 /// autoplay feel responsive (Apple TV/Netflix hover-preview territory), matching a browsing pause
 /// rather than a long, deliberate stop.
@@ -90,6 +97,7 @@ pub enum Phase {
     Fetching,
     Loading,
     Abandoning,
+    LoadOverdue,
     Binding,
     Playing,
     Stopping,
@@ -153,6 +161,7 @@ pub struct Machine {
     cache: Vec<Entry>,
     admitted: bool,
     started_ms: u32,
+    abandoning_since: Option<u32>,
     picture_ms: Option<u32>,
     last_num: u32,
     key: Option<(u32, String)>,
@@ -170,6 +179,7 @@ impl Default for Machine {
             cache: Vec::new(),
             admitted: false,
             started_ms: 0,
+            abandoning_since: None,
             picture_ms: None,
             last_num: 0,
             key: None,
@@ -344,7 +354,7 @@ impl Machine {
     pub fn abandon(&mut self) {
         if matches!(self.phase, Phase::Fetching | Phase::Loading | Phase::Binding) {
             self.phase = Phase::Abandoning;
-        } else if self.phase != Phase::Idle {
+        } else if self.phase == Phase::Playing {
             self.phase = Phase::Stopping;
         }
     }
@@ -379,7 +389,18 @@ impl Machine {
         }
     }
 
+    fn wait_for_load(&mut self, now_ms: u32) {
+        if self.phase == Phase::Abandoning {
+            let since = *self.abandoning_since.get_or_insert(now_ms);
+            if now_ms.wrapping_sub(since) >= ABANDON_WAIT_MS {
+                self.phase = Phase::LoadOverdue;
+                self.breaker = true;
+            }
+        }
+    }
+
     pub fn stopped(&mut self) {
+        self.abandoning_since = None;
         self.phase = Phase::Idle;
         self.admitted = false;
         self.key = None;
@@ -387,14 +408,13 @@ impl Machine {
 
     /// [`halt`] has asked the engine to stop. `still_live` is whether it is still installed
     /// afterwards — a Load that had not returned is left to land unbound rather than joined.
-    /// Still installed means `Abandoning` whatever the phase was — including Idle, when the
-    /// machine had already lost track of the session — so `occupies()` holds a Play until
-    /// [`after_pump`] joins the returned Load.
+    /// Even an Idle machine that lost track of the session must now occupy the engine.
+    /// A repeated halt preserves an overdue Load until [`after_pump`] sees it return.
     pub fn halted(&mut self, still_live: bool) {
-        if still_live {
-            self.phase = Phase::Abandoning;
-        } else {
+        if !still_live {
             self.stopped();
+        } else if self.phase != Phase::LoadOverdue {
+            self.phase = Phase::Abandoning;
         }
     }
 
@@ -565,7 +585,12 @@ pub fn occupies() -> bool {
 
 /// True when a preview session is the one the engine must not join yet.
 pub fn abandoning() -> bool {
-    with_mut(|m| m.phase == Phase::Abandoning)
+    with_mut(|m| matches!(m.phase, Phase::Abandoning | Phase::LoadOverdue))
+}
+
+/// A play must fail immediately while the overdue Load still owns the engine.
+pub fn load_overdue() -> bool {
+    with_mut(|m| m.phase == Phase::LoadOverdue)
 }
 
 /// Is `phase` an actual bound-or-playing session — as against merely non-Idle? A free function of
@@ -577,7 +602,7 @@ fn phase_bound_or_playing(phase: Phase) -> bool {
 }
 
 /// Is there a session actually bound to the plane or already showing a frame? Unlike
-/// [`occupies`] (`phase != Idle`, true for Fetching/Loading/Abandoning/Stopping too), this is
+/// [`occupies`] (`phase != Idle`, true for Fetching/Loading/Abandoning/LoadOverdue/Stopping too), this is
 /// specifically `Binding | Playing` — [`transport`] gates on this, not `occupies`, because a press
 /// racing the machine's own stop (an in-flight fetch, an admitted-but-unbound Load, an abandoned
 /// one) is exactly the race its own doc says must be refused, and all three of those are
@@ -770,20 +795,13 @@ pub fn after_pump(
         // (`pump` ends on one): sample again, so this frame's `finished` is the thread's, not the
         // frame's earlier one. `pump` does not run at all in a frame the player is not started.
         pa.publish_feed_attempt_view(ps);
-        // KNOWN GAP (code review, unresolved): this poll has no timeout. If the native load
-        // thread never finishes (the k5lp DirectVoInit hang class this app already has a general
-        // budget for on the live path, `pump::NATIVE_LOAD_BUDGET`), `finished` stays false
-        // forever, `PlayerAdapter::is_live()` stays true forever, and `start_bufferfeed`'s
-        // double-start guard then refuses every later Play for the rest of the session. Adding a
-        // budget here is NOT a drop-in of that same mechanism: `engine::teardown` re-checks
-        // `finished` itself and bails out identically while the thread is still running (see its
-        // `is_preview` arm), so forcing a teardown past a timeout means abandoning a native
-        // resource an OS thread may still be executing against — a real memory-safety question
-        // (does the leaked `SfSlot` pattern in `src/starfish.c` make that safe, or does it not)
-        // that needs `player/CLAUDE.md`'s device verification + fw-compat review, not a desk fix.
-        let finished = ps.readout().raw().load.load_thread_finished;
-        if finished {
+        // Bound the viewer's wait only. A thread still inside native Load may still use the
+        // object. Forced teardown would need device evidence and firmware review. Keep polling
+        // after expiry so even a very late return follows the ordinary retirement path.
+        if ps.readout().raw().load.load_thread_finished && !load_still_out() {
             retire(ps, pa, "abandoned Load returned");
+        } else if !load_overdue() {
+            transition("abandoned Load timed out", |m| m.wait_for_load(now_ms));
         }
         return;
     }
@@ -850,7 +868,7 @@ pub fn paused(ps: &crate::route::PlaybackSession) -> bool {
 /// transport ended up in the requested state, as `set_transport_paused` defines it.
 ///
 /// [`bound_or_playing`], not [`occupies`]: `occupies` is true for the whole non-Idle span,
-/// including Fetching/Loading/Abandoning/Stopping, and a press landing in any of those IS the
+/// including Fetching/Loading/Abandoning/LoadOverdue/Stopping, and a press landing in any of those IS the
 /// race this doc says must be refused — there is no bound engine yet (or no longer) for a
 /// pause/resume to reach.
 pub fn transport(
@@ -931,6 +949,9 @@ pub fn halt(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::Pla
         }
         return;
     }
+    if load_overdue() {
+        return; // Only after_pump may retire it, on evidence that the Load returned.
+    }
     transition("halt", Machine::abandon);
     retire(ps, pa, "halt");
 }
@@ -940,7 +961,7 @@ pub fn halt(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::Pla
 ///
 /// `engine::teardown` defers a preview Load that has not returned rather than join it on the main
 /// thread, so the engine may still be installed afterwards. The session then stays a preview and
-/// the machine `Abandoning` until [`after_pump`] finishes it: clearing the flag under a live
+/// the machine `Abandoning` or `LoadOverdue` until [`after_pump`] finishes it. Clearing the flag under a live
 /// engine is how a failed trailer open was once rescued onto an HLS transcode that reported a
 /// timeline to the viewer's account.
 pub fn retire(
@@ -964,6 +985,24 @@ mod tests {
 
     fn sid() -> ServerId {
         ServerId::from_raw(3)
+    }
+
+    #[test]
+    fn abandonment_counts_from_the_first_poll_across_wrap_and_survives_repeated_halts() {
+        assert_eq!(u128::from(ABANDON_WAIT_MS), 4 * plx_play_feed::feed_pump::NATIVE_LOAD_BUDGET.as_millis());
+        let mut m = Machine::default();
+        m.halted(true);
+        let start = u32::MAX - 100;
+        m.wait_for_load(start);
+        m.abandon();
+        m.halted(true);
+        m.wait_for_load(start.wrapping_add(ABANDON_WAIT_MS - 1));
+        assert_eq!(m.phase(), Phase::Abandoning);
+        m.wait_for_load(start.wrapping_add(ABANDON_WAIT_MS));
+        assert_eq!(m.phase(), Phase::LoadOverdue);
+        m.halted(false);
+        assert_eq!(m.phase(), Phase::Idle);
+        assert!(m.breaker_open());
     }
 
     #[test]
@@ -994,7 +1033,7 @@ mod tests {
     }
 
     /// **The invariant `transport`'s own doc claims: a press racing the machine's own stop must be
-    /// refused.** `occupies()` (`phase != Idle`) would pass Fetching/Loading/Abandoning/Stopping
+    /// refused.** `occupies()` (`phase != Idle`) would pass Fetching/Loading/Abandoning/LoadOverdue/Stopping
     /// through — all of them mid-race, none of them a live engine a pause/resume could reach.
     /// `bound_or_playing` (what `transport` actually gates on) must accept only Binding/Playing.
     #[test]
@@ -1004,6 +1043,7 @@ mod tests {
             Phase::Fetching,
             Phase::Loading,
             Phase::Abandoning,
+            Phase::LoadOverdue,
             Phase::Stopping,
         ] {
             assert!(
