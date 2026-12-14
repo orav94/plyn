@@ -199,6 +199,13 @@ mod relay_rig {
             self.server.requests.lock().unwrap().clone()
         }
 
+        /// Publish the status as well as the failed read for a lost session.
+        pub(super) fn gone(&self, from: Option<u64>) {
+            self.set_script(RelayScript::Gone);
+            assert!(self.read_stream(from, 1).is_empty());
+            FEED_SHARED.dg_http_status.store(410, Ordering::Relaxed);
+        }
+
         pub(super) fn read_stream(&self, from: Option<u64>, n: usize) -> Vec<u8> {
             let mut s = std::net::TcpStream::connect(("127.0.0.1", self.server.port)).unwrap();
             s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
