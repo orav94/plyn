@@ -1951,6 +1951,13 @@ pub extern "C" fn seek_cb(op: *mut c_void, offset: i64, whence: c_int) -> i64 {
                             }
                         }
                     }
+                    Err(plx_net::stream::redirect::FollowError::Open(
+                        plx_net::stream::HttpOpenError::Status(status),
+                    )) => {
+                        // A lost relay session can surface on a Range reopen as well as on Load.
+                        s.observer.publish(DemuxCallbackEffect::HttpStatus(status));
+                        false
+                    }
                     Err(_) => false,
                 }
             }
