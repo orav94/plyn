@@ -600,22 +600,13 @@ fn start_bufferfeed_prepared(
     Ok(route_attempt)
 }
 
-/// Select the physical rate for the prepared Feed source. Route start is the boundary where
-/// the session's accepted speed is applied to a new native Load.
+/// Apply the accepted speed to the new Feed Load. The prepared route can narrow
+/// the offer, in which case the same Load starts at Normal and reports the change.
 fn feed_start_rate(ps: &mut crate::route::PlaybackSession)
     -> Result<i32, crate::route::RouteStartResult> {
     let want = ps.requested_rate_permille();
-    if want != super::RATE_NORMAL && !super::feed_speed_offer(ps).contains(&want) {
-        log("start_bufferfeed: requested playback speed is unavailable for this Feed source");
-        return Err(crate::route::RouteStartResult::StartFailed);
-    }
-    // The physical payload still consumes the offered rate. Publish the session's
-    // accepted value before that preflight; a refused native start puts the old offer back
-    // ([`restoring_offered_rate_on_failure`]).
     ps.step_readout(super::readout::ReadoutEvent::RateSelected { permille: want });
-    let rate = super::session_rate_for(ps);
-    debug_assert_eq!(rate, want, "the prechecked Feed rate must be applied exactly");
-    Ok(rate)
+    Ok(super::session_rate_for(ps))
 }
 
 /// Capture one pause goal for both the physical hold and common Start intent.
@@ -1939,7 +1930,7 @@ mod feed_start_controls_tests {
     }
 
     #[test]
-    fn an_unavailable_feed_rate_refuses_without_changing_the_physical_mailbox() {
+    fn an_unavailable_feed_rate_returns_to_normal_once() {
         let _serial = plx_base::testlock::serial();
         struct Restore;
         impl Drop for Restore {
@@ -1952,10 +1943,11 @@ mod feed_start_controls_tests {
         // The set already refused a PCM session, so the offer holds no speed above 1x.
         ps.step_readout(super::super::readout::ReadoutEvent::SpeedRefused);
 
-        assert!(feed_start_rate(&mut ps).is_err(),
-            "a requested speed the offer does not hold is refused, never reinterpreted as 1x");
+        assert_eq!(feed_start_rate(&mut ps), Ok(super::super::RATE_NORMAL));
         assert_eq!(ps.readout().play_rate_permille(), super::super::RATE_NORMAL);
-        assert_eq!(ps.requested_rate_permille(), 1500,
-            "a refused candidate does not alter the viewer's logical rate goal");
+        assert_eq!(ps.requested_rate_permille(), super::super::RATE_NORMAL);
+        assert!(super::super::take_speed_reset_notice(&mut ps));
+        assert_eq!(feed_start_rate(&mut ps), Ok(super::super::RATE_NORMAL));
+        assert!(!super::super::take_speed_reset_notice(&mut ps));
     }
 }

@@ -13506,7 +13506,8 @@ fn retry_failed_relay_after_release(ps: &mut PlaybackSession,
 }
 
 /// The released-attempt retry's common tail: the same request again, as its recovery, at
-/// `resume_ns`, the viewer's pause goal, track picks and speed kept.
+/// `resume_ns`, carrying the viewer's pause goal, track picks and speed. A Feed that cannot
+/// play that speed starts at Normal and resets the pick.
 fn request_after_release(ps: &mut PlaybackSession,
     meta: &mut plx_data::stores::metadata::MetadataStore, resume_ns: i64, viewer_paused: bool,
     purpose: CandidatePurpose) -> bool {

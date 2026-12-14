@@ -2254,8 +2254,8 @@ pub fn rate_name(permille: i32) -> String {
 
 /// The speed the session OFFERS its next Load, in thousandths (1500 = 1.5x): the readout's
 /// `play_rate_permille`, which [`session_rate_for`] lowers to 1x when this playback does not offer
-/// it. It is not the viewer's intent, which is the session's `requested_rate_permille`
-/// ([`selected_rate`]) and survives that downgrade.
+/// it. At that boundary the session's `requested_rate_permille` ([`selected_rate`]) follows the
+/// downgrade too, so another reload or Retry does not ask for the same unavailable speed.
 pub fn play_rate_permille(ps: &crate::route::PlaybackSession) -> i32 {
     ps.readout().play_rate_permille()
 }
@@ -2381,16 +2381,23 @@ pub fn speeds_within(fps: f64, max_fps: f64) -> Vec<i32> {
 /// picture is not playing at.
 pub(crate) fn session_rate_for(ps: &mut crate::route::PlaybackSession) -> i32 {
     let want = play_rate_permille(ps);
-    if want == RATE_NORMAL || crate::route::is_preview(ps) {
-        return RATE_NORMAL;
-    }
+    if want == RATE_NORMAL { return RATE_NORMAL; }
     let offer = feed_speed_offer(ps);
     let rate = session_rate(want, &offer);
     if rate != want {
-        ps.step_readout(readout::ReadoutEvent::RateSelected { permille: RATE_NORMAL });
+        ps.accept_requested_rate(rate);
+        ps.step_readout(readout::ReadoutEvent::RateSelected { permille: rate });
+        ps.step_readout(readout::ReadoutEvent::SpeedResetNotice { pending: true });
         log(&format!("speed: {want} not offered here ({offer:?}) -> 1x"));
     }
     rate
+}
+
+/// Take the route's one return-to-Normal notice. A PCM refusal is a different event.
+pub fn take_speed_reset_notice(ps: &mut crate::route::PlaybackSession) -> bool {
+    if !ps.readout().speed_reset_notice() { return false; }
+    ps.step_readout(readout::ReadoutEvent::SpeedResetNotice { pending: false });
+    true
 }
 
 /// [`session_rate_for`]'s rule, pure.
