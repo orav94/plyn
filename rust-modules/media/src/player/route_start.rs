@@ -1930,6 +1930,18 @@ mod feed_start_controls_tests {
     }
 
     #[test]
+    fn a_preview_plays_at_normal_without_resetting_or_announcing_the_films_speed() {
+        let _serial = plx_base::testlock::serial();
+        let mut ps = crate::route::PlaybackSession::IDLE;
+        ps.accept_requested_rate(1500);
+        crate::route::mark_preview_for_test(&mut ps);
+
+        assert_eq!(feed_start_rate(&mut ps), Ok(super::super::RATE_NORMAL));
+        assert_eq!((ps.requested_rate_permille(), super::super::take_speed_reset_notice(&mut ps)),
+            (1500, false));
+    }
+
+    #[test]
     fn an_unavailable_feed_rate_returns_to_normal_once() {
         let _serial = plx_base::testlock::serial();
         struct Restore;
