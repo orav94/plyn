@@ -2204,6 +2204,8 @@ pub fn intended_pos_ns(ps: &crate::route::PlaybackSession) -> i64 {
 /// An addressed intended playhead for operations that must not restart a film at zero when the
 /// backend has not yet reported a position. UI widgets may use their existing zero placeholder;
 /// a viewer reconfiguration requires this proof before replacing the current executor.
+/// The Feed can retain a landed seek's display target for the HUD. Only an unconfirmed
+/// target overrides the clock, even if a later rebuffer makes the HUD busy again.
 pub fn intended_pos_known_ns(ps: &crate::route::PlaybackSession) -> Option<i64> {
     if ps.attempt_view().backend() == Some(attempt_view::Backend::Uri) {
         if let Some(seek_ns) = seek_display_ns(ps).or_else(|| seek_pending(ps)) {
@@ -2218,11 +2220,10 @@ pub fn intended_pos_known_ns(ps: &crate::route::PlaybackSession) -> Option<i64> 
             || facts.status == Some(PlaybackState::Playing) {
             if let Some(position) = facts.position_ns { return Some(position); }
         }
+    } else if let Some(target) = ps.readout().unconfirmed_seek_target() {
+        return Some(target);
     }
-    let t = seek_display_ns(ps);
-    if loading(ps) && t.is_some() {
-        t
-    } else if let Some(offset_ns) = crate::route::recovery_flight_offset_ns() {
+    if let Some(offset_ns) = crate::route::recovery_flight_offset_ns() {
         // A resume/recovery flight is out and has not landed: `playpos_ns` is still the zero
         // `reset_session` left (it is seeded at the landing), so the flight's own offset is where
         // the viewer is. Without it a Home press mid-resume saves 0 and the restore plays from the

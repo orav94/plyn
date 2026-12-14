@@ -268,30 +268,13 @@ fn pictured_seek(ps: &crate::route::PlaybackSession) -> bool {
     ps.readout().seeking() && super::seen_frame(ps) == Some(true)
 }
 
-/// The Feed retains its last physical seek target until teardown. Only the
-/// readout knows whether the viewer is still waiting for that seek.
-fn recovery_position(ps: &crate::route::PlaybackSession) -> Option<i64> {
-    let readout = ps.readout();
-    if let Some(target) = readout.unconfirmed_seek_target() {
-        return Some(target);
-    }
-    // During Buffering, intended_pos_known_ns can still return the HUD's
-    // frozen seek display. Once landed, prefer this attempt's actual clock.
-    if readout.raw().seek_landed_epoch != 0 {
-        if let Some(position) = super::playpos_ns(ps) {
-            return Some(position);
-        }
-    }
-    super::intended_pos_known_ns(ps)
-}
-
 /// What the ladder decides on, read at the moment of a failure ([`super::recovery::OpenFacts`]).
 /// `native_audio` is what the caller's failure names ([`native_audio_fact`]); the branches which
 /// are not a pipeline refusal pass `None`.
 fn open_facts(ps: &crate::route::PlaybackSession, native_audio: Option<plx_os::devcaps::Facet>) -> super::recovery::OpenFacts {
     super::recovery::OpenFacts {
         now_ms: 0,
-        offset_ns: recovery_position(ps).unwrap_or(0).max(0),
+        offset_ns: super::intended_pos_ns(ps).max(0),
         // A recovered Load resets the landing epoch. A nonzero one here
         // means the viewer has since moved, possibly behind the old outage.
         pictured_seek: pictured_seek(ps) || ps.readout().raw().seek_landed_epoch != 0,
@@ -596,7 +579,7 @@ fn release_failed_relay(ps: &mut crate::route::PlaybackSession,
     let phase = if played { crate::route::UriFailurePhase::Runtime } else { crate::route::UriFailurePhase::Startup };
     // Before the first picture the request owns the resume position.
     let known_position_ns = if played {
-        recovery_position(ps)
+        super::intended_pos_known_ns(ps)
     } else { None };
     if !ps.can_retry_relay_after_release(attempt, phase, known_position_ns) {
         super::log("relay: no next player for this request; failing the Engine");
