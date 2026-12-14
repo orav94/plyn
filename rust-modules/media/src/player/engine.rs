@@ -1467,10 +1467,13 @@ mod prime_livelock_tests {
             FEED_SHARED.hls_audio_expected.store(false, Ordering::Relaxed);
             let eng = feed.engine().unwrap();
             aq::aq_destroy(eng.aq_video.as_deref_mut().unwrap());
-            eng.aq_video = Some(aq::aq_new(63));
+            // The feeder pops one pending AU before checking its lead. Leave
+            // the producer parked even while that first AU is off the queue.
+            eng.aq_video = Some(aq::aq_new(64));
             let vq = aq::queue_ptr(&mut eng.aq_video);
-            let au = [0u8; 64];
-            assert_eq!(aq::aq_push(vq, au.as_ptr(), 64, 30_000_000_000, 1, 1), 0);
+            let au = [0u8; 65];
+            assert_eq!(aq::aq_push(vq, au.as_ptr(), 64, 29_960_000_000, 1, 1), 0);
+            assert_eq!(aq::aq_push(vq, au.as_ptr(), 65, 30_000_000_000, 0, 1), 0);
             assert!(aq::aq_would_park(vq));
             assert!(!aq::aq_producer_done(vq));
             for _ in 0..10 {
@@ -1478,6 +1481,8 @@ mod prime_livelock_tests {
             }
             let verbs = plx_play_feed::ffi_host::verb_order_for_test();
             assert!(!feed.engine().unwrap().prime_play, "{verbs:?}");
+            assert!(aq::aq_would_park(vq));
+            aq::aq_destroy(vq);
             assert!(verbs.is_empty(), "{verbs:?}");
         });
     }
