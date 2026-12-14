@@ -2,7 +2,8 @@
 //! host sink on a relayed flight rig (`FlightRig::start_relayed`): the source's failure reaches the
 //! recovery ladder, whose `NextPlayer` answer the pump finishes (`finish_open_recovery`) by
 //! releasing the Engine and leaving the released-attempt notice the app's drain re-resolves
-//! (`hand_failed_relay_to_next_player`). What the notice carries is what the retry resumes from.
+//! (`release_failed_relay`, the one release that serves both a 410 reopen and the fallback to the
+//! next player). What the notice carries is what the retry resumes from.
 
 use super::flight_tests::Rig;
 use super::*;
