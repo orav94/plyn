@@ -549,6 +549,7 @@ struct Au {
     key: bool,
     pts_ms: i64,
     pts_ns: i64,
+    seek_epoch: Option<u32>,
 }
 
 /// `ff::demux` running over two lanes, torn down however the test leaves.
@@ -637,11 +638,12 @@ impl Lanes {
             let node = plx_play_feed::aq::aq_pop(lane, std::ptr::null_mut());
             if !node.is_null() {
                 let (_es, key, pts, _len, _data) = unsafe { plx_play_feed::aq::au_fields(node) };
+                let seek_epoch = unsafe { plx_play_feed::aq::au_seek_epoch(node) };
                 unsafe { libc::free(node as *mut c_void) };
                 if video {
                     self.last_video_ms = Some(pts / NS_PER_MS);
                 }
-                return Some(Au { video, key: key != 0, pts_ns: pts, pts_ms: pts / NS_PER_MS });
+                return Some(Au { video, seek_epoch, key: key != 0, pts_ns: pts, pts_ms: pts / NS_PER_MS });
             }
         }
         None
@@ -1310,6 +1312,33 @@ fn a_late_relay_origin_keeps_the_group_clock() {
     assert!(!lanes.events.lock().unwrap().contains("the stream's clock starts at"));
 }
 
+struct RestoreSeekMarks;
+impl Drop for RestoreSeekMarks {
+    fn drop(&mut self) {
+        FEED_SHARED.demux_seek_epoch.store(0, Ordering::Relaxed);
+        FEED_SHARED.failed_seek_epoch.store(0, Ordering::Relaxed);
+    }
+}
+
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI"]
+fn seek_prime_only_post_seek_video_carries_the_new_mark() {
+    let _g = plx_base::testlock::serial();
+    let Some(fx) = fixture("seek-mark") else { return };
+    let layout = fixed_layout(&fx.source, Padding::Small, 0);
+    arm(2, -1);
+    let _restore = RestoreSeekMarks;
+    let relay = Relay::start(layout.bytes, Misbehave::default());
+    let mut lanes = Lanes::local(relay.port, Caps::Narrow);
+    assert_eq!(lanes.first_video().0.seek_epoch, Some(0));
+    lanes.read_past_first_target(0);
+    lanes.wait_parked();
+    FEED_SHARED.demux_seek_epoch.store(12, Ordering::Relaxed);
+    let (landing, _) = lanes.seek(2 * GROUP_MS);
+    assert!(landing.key);
+    assert_eq!((landing.pts_ms, landing.seek_epoch), (2 * GROUP_MS, Some(12)));
+}
+
 #[test]
 #[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI"]
 fn seek_prime_refused_forward_reopen_reports_the_failed_seek() {
@@ -1317,6 +1346,12 @@ fn seek_prime_refused_forward_reopen_reports_the_failed_seek() {
     // Matroska returns success even after a refused Range. MPEG-TS binary
     // seek propagates a negative av_seek_frame result. Let probing finish
     // before refusing the forward seek's requests.
+    if !tool_present("ffmpeg") {
+        assert!(std::env::var_os("CI").is_none(), "seek-failed: the ffmpeg CLI is missing under CI");
+        eprintln!("SKIP seek-failed: the ffmpeg command line tool is not installed");
+        return;
+    }
+    let _restore = RestoreSeekMarks;
     let _ffmpeg = bind_host_ffmpeg();
     let dir = Scratch::new("seek-failed");
     let status = Command::new("ffmpeg").current_dir(&dir.0)
@@ -1334,8 +1369,7 @@ fn seek_prime_refused_forward_reopen_reports_the_failed_seek() {
     FEED_SHARED.demux_seek_epoch.store(17, Ordering::Relaxed);
     FEED_SHARED.seek_to_ns.store(4 * GROUP_MS * NS_PER_MS, Ordering::Release);
     let rest = lanes.drain_to_end();
-    let failed = FEED_SHARED.failed_seek_epoch.swap(0, Ordering::Acquire);
-    FEED_SHARED.demux_seek_epoch.store(0, Ordering::Relaxed);
+    let failed = FEED_SHARED.failed_seek_epoch.load(Ordering::Acquire);
     assert_eq!(failed, 17);
     assert!(!FEED_SHARED.demux_io_failed.load(Ordering::Acquire));
     let events = lanes.events.lock().unwrap().clone();
