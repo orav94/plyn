@@ -57,6 +57,7 @@ fn relay(answer: RelayAnswer) -> (RelayPort, Arc<FixedRelay>) {
 
 fn accepted() -> RelayAnswer {
     RelayAnswer::Accepted(RelayAccepted {
+        sparse: None,
         url: STREAM.into(),
         session: "5f2c9a7e41d03b68".into(),
         width: 3840,
@@ -356,7 +357,7 @@ fn a_relayed_play_declares_the_relays_output_raster() {
     let _g = fresh_registry(&mut ps);
     ps.cur_src = (8_000, 1920, 1080);
     assert_eq!(sink_max_raster(&ps), (1920, 1080), "a direct play declares its source");
-    ps.cur_relay = Some(RelayedPlay { session: "5f2c".into(), preset: "A+A".into(), width: 3840, height: 2160 });
+    ps.cur_relay = Some(RelayedPlay { sparse: None, session: "5f2c".into(), preset: "A+A".into(), width: 3840, height: 2160 });
     assert_eq!(sink_max_raster(&ps), (3840, 2160));
     // A play that has since gained a server transcode is not relayed any more.
     ps.tsession = "tsess".into();
@@ -364,7 +365,7 @@ fn a_relayed_play_declares_the_relays_output_raster() {
     assert_eq!(sink_max_raster(&ps), (1920, 1080));
     ps.tsession = String::new();
     // An answer that named no size declares nothing rather than the source's smaller picture.
-    ps.cur_relay = Some(RelayedPlay { session: "5f2c".into(), preset: "A+A".into(), width: 0, height: 0 });
+    ps.cur_relay = Some(RelayedPlay { sparse: None, session: "5f2c".into(), preset: "A+A".into(), width: 0, height: 0 });
     assert_eq!(sink_max_raster(&ps), (0, 0));
 }
 
@@ -415,6 +416,53 @@ mod gates {
         env.relay_port = port;
         env.backends.feed = true;
         env
+    }
+
+    #[test]
+    fn relay_absent_preserves_fallback_without_a_second_open_or_notice() {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let (port, opener) = relay(RelayAnswer::Refused(RelayReason::Unreachable));
+        let first = resolve(&mut ps, hd_item, |env| {
+            env.relay = relay_on(RelayFallback::Standard, SECTION);
+            env.relay_port = Some(port.clone());
+        });
+        super::super::test_support::apply_plan(&mut ps, first.plan, "rk-relay");
+        assert_eq!(take_relay_notice(&mut ps), Some(crate::route::RelayNotice::Unavailable));
+        for fallback in [RelayFallback::Standard, RelayFallback::Next] {
+            let mut e = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(),
+                ServerId::from_raw(0), "next");
+            e.relay = relay_on(fallback, SECTION);
+            e.relay_port = Some(port.clone());
+            e.backends.feed = true;
+            let result = decide_relay(&e, &facts(), None);
+            let refusal = result.outcome.as_ref().unwrap().refusal().unwrap();
+            assert_eq!(result.skip_experimental, fallback == RelayFallback::Standard);
+            assert_eq!((opener.asked.lock().unwrap().len(), refusal.notice()), (1, false));
+        }
+    }
+
+    #[test]
+    fn relay_revision_only_invalidates_absence_evidence() {
+        use crate::route::{RelayNotice, RelayRefusal};
+        for (reason, expected) in [
+            (RelayReason::Busy, Some(RelayNotice::Busy)),
+            (RelayReason::Unhealthy, Some(RelayNotice::Unavailable)),
+            (RelayReason::SourceUnreachable, Some(RelayNotice::Unavailable)),
+            (RelayReason::Unreachable, None),
+        ] {
+            let mut ps = PlaybackSession::IDLE;
+            let _g = fresh_registry(&mut ps);
+            let plan = Plan {
+                url: "http://fixture.invalid/ep.mkv".into(),
+                relay: Some(RelayOutcome::Refused(RelayRefusal { reason })),
+                ..Default::default()
+            };
+            ps.clear_relay_absence();
+            super::super::test_support::apply_plan(&mut ps, plan, "rk-relay");
+            assert_eq!(take_relay_notice(&mut ps), expected);
+            assert!(!ps.relay_absence.recent(ps.now_ms));
+        }
     }
 
     /// Each qualification gate declines with its own reason.

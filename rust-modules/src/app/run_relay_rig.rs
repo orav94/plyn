@@ -20,6 +20,8 @@ mod relay_rig {
     #[derive(Clone)]
     pub(super) enum RelayScript {
         Accepting,
+        Forbidden,
+        RefuseOpen(mpsc::Sender<()>),
         Declining(RelayReason),
         HeaderThenNothing,
         CutAfter(usize),
@@ -68,10 +70,16 @@ mod relay_rig {
 
         fn open(&self, request: &RelayOpenRequest) -> RelayAnswer {
             self.opens.lock().unwrap().push(request.clone());
+            if matches!(*self.script.lock().unwrap(), RelayScript::Forbidden | RelayScript::RefuseOpen(_)) {
+                let mut local = request.clone();
+                local.base_url = format!("http://127.0.0.1:{}", self.port);
+                return route::RelayHttp.open(&local);
+            }
             if let RelayScript::Declining(reason) = &*self.script.lock().unwrap() {
                 return RelayAnswer::Refused(reason.clone());
             }
             RelayAnswer::Accepted(RelayAccepted {
+                sparse: None,
                 url: format!("http://127.0.0.1:{}{PATH}", self.port),
                 session: "fixture".into(),
                 width: 3840,
@@ -86,6 +94,11 @@ mod relay_rig {
             let mut held = Vec::new();
             while !self.stop.load(Ordering::Acquire) {
                 let script = self.script.lock().unwrap().clone();
+                if let RelayScript::RefuseOpen(ack) = script {
+                    drop(listener);
+                    let _ = ack.send(());
+                    return;
+                }
                 if let RelayScript::Offline(ack) = script {
                     held.clear();
                     drop(listener);
@@ -123,6 +136,10 @@ mod relay_rig {
                 }
                 let script = self.script.lock().unwrap().clone();
                 self.requests.lock().unwrap().push((range, Instant::now()));
+                if matches!(script, RelayScript::Forbidden) {
+                    let _ = socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    continue;
+                }
                 if matches!(script, RelayScript::Gone | RelayScript::Declining(_)) {
                     let _ = socket.write_all(b"HTTP/1.1 410 Gone\r\nContent-Length: 0\r\n\r\n");
                     continue;

@@ -144,7 +144,7 @@ pub(in crate::route) fn relay_toggle_offer(
     if facts.choice_key.is_empty() || setup_refusal(env, facts).is_some() || title_refusal(facts).is_some() {
         return None;
     }
-    if outcome.and_then(RelayOutcome::refusal).is_some_and(|refusal| !refusal.notice()) {
+    if outcome.and_then(RelayOutcome::refusal).is_some_and(|refusal| !refusal.reason.unavailable()) {
         return None;
     }
     Some(crate::route::RelayToggle { rating_key: facts.choice_key.to_owned() })
@@ -165,14 +165,14 @@ impl RelayDecision {
 
 /// **Consider the relay for one candidate.** `prior` is what an earlier candidate of the same resolve
 /// made of it: an open that was already sent is never sent again, its refusal carries over. The one
-/// log line (`relay: ...`) is spoken here.
+/// log line (`relay: ...`) is spoken here. Only qualifying titles inherit a recent absence.
 pub(in crate::route) fn decide_relay(
     env: &ResolveEnv,
     facts: &RelayFacts<'_>,
     prior: Option<&RelayOutcome>,
 ) -> RelayDecision {
     let Some(on) = env.relay.on() else { return RelayDecision::OFF };
-    let skip = |refusal: &RelayRefusal| refusal.notice() && on.fallback == RelayFallback::Standard;
+    let skip = |refusal: &RelayRefusal| refusal.reason.unavailable() && on.fallback == RelayFallback::Standard;
     if let Some(RelayOutcome::Refused(refusal)) = prior {
         return RelayDecision {
             skip_experimental: skip(refusal),
@@ -189,6 +189,15 @@ pub(in crate::route) fn decide_relay(
         Some(Ok(request)) => request,
     };
     let Some(port) = env.relay_port.as_ref() else { return RelayDecision::OFF };
+    if env.relay_absent {
+        let refusal = RelayRefusal { reason: crate::route::RelayReason::RememberedAbsent };
+        crate::player::log("relay: unavailable (remembered absence)");
+        return RelayDecision {
+            skip_experimental: skip(&refusal),
+            outcome: Some(RelayOutcome::Refused(refusal)),
+            accepted: None,
+        };
+    }
     match port.open(&request) {
         RelayAnswer::Accepted(accepted) => {
             crate::player::log(&format!(
@@ -196,12 +205,7 @@ pub(in crate::route) fn decide_relay(
                 accepted.preset, accepted.width, accepted.height
             ));
             RelayDecision {
-                outcome: Some(RelayOutcome::Relayed(RelayedPlay {
-                    session: accepted.session.clone(),
-                    preset: accepted.preset.clone(),
-                    width: accepted.width,
-                    height: accepted.height,
-                })),
+                outcome: Some(RelayOutcome::Relayed(RelayedPlay::from(&accepted))),
                 accepted: Some(accepted),
                 skip_experimental: false,
             }

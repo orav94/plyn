@@ -10,6 +10,13 @@
   "settings.relay.address.lan": "Az otthoni hálózat egy privát címét add meg.",
   "settings.relay.address.form": "Írj be egy címet, például 192.168.1.20.",
   "settings.relay.not_saved": "Nincs mentve. Próbáld újra.",
+  "settings.relay.test": "Kapcsolat tesztelése",
+  "settings.relay.test.copy": "Ellenőrizd, hogy a mentett címen lévő relé készen áll-e.",
+  "settings.relay.testing": "Tesztelés…",
+  "settings.relay.reached": "A relé elérhető. Verzió: {version}.",
+  "settings.relay.not_ready": "A relé válaszolt, de még nem áll készen.",
+  "settings.relay.refused": "A relé megtagadta a tévé hozzáférését.",
+  "settings.relay.no_answer": "A relé nem válaszol.",
   "settings.relay.libraries": "Könyvtárak",
   "settings.relay.libraries.none": "Nincs",
   "settings.relay.libraries.count": {

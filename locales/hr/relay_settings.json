@@ -10,6 +10,13 @@
   "settings.relay.address.lan": "Upotrijebite privatnu adresu kućne mreže.",
   "settings.relay.address.form": "Upišite adresu poput 192.168.1.20.",
   "settings.relay.not_saved": "Nije spremljeno. Pokušajte ponovno.",
+  "settings.relay.test": "Provjeri vezu",
+  "settings.relay.test.copy": "Provjerite je li relej na spremljenoj adresi spreman.",
+  "settings.relay.testing": "Provjera…",
+  "settings.relay.reached": "Veza je uspostavljena. Verzija {version}.",
+  "settings.relay.not_ready": "Relej je odgovorio, ali nije spreman.",
+  "settings.relay.refused": "Relej je odbio pristup ovom televizoru.",
+  "settings.relay.no_answer": "Relej ne odgovara.",
   "settings.relay.libraries": "Biblioteke",
   "settings.relay.libraries.none": "Nijedna",
   "settings.relay.libraries.count": {

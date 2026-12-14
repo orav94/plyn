@@ -302,6 +302,7 @@ fn a_seek_reopen_follows_a_relative_302_and_keeps_its_range() {
         acquisition: None,
         bounce: Vec::new(),
         bounce_pos: 0,
+        sparse: None,
         parked_at_end: false,
         body_silence: super::test_support::fixture_body_silence(),
         heal: HealBudget::default(),

@@ -173,6 +173,22 @@ pub struct OpenOrigin {
     pub port: i32,
 }
 
+/// The fixed Matroska regions advertised by a relay supporting short ranges.
+/// The logical file consists of a header and a whole number of slots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SparseLayout {
+    pub header_bytes: i64,
+    pub slot_bytes: i64,
+    pub size: i64,
+}
+
+impl SparseLayout {
+    pub fn valid(self) -> bool {
+        self.header_bytes > 0 && self.slot_bytes > 0 && self.size > self.header_bytes
+            && (self.size - self.header_bytes) % self.slot_bytes == 0
+    }
+}
+
 /// The resolved facts of one streamed open. Route selection and credential authorization finished
 /// before this was built. URLs have no Debug surface; the demux session is bound later, by
 /// [`FeedOpen::open_stage`], because the route attempt and the native epoch do not exist yet.
@@ -191,6 +207,7 @@ pub struct OpenStream {
     /// The bytes come from the PC shader relay: the reader gives the source up sooner
     /// (`plx_play_feed::SourceBudget::RELAYED`), so a failed relay goes to the next player.
     pub relayed: bool,
+    pub sparse: Option<SparseLayout>,
 }
 
 /// A local validation sample the feed loops over instead of a stream.

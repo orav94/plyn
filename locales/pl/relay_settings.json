@@ -10,6 +10,13 @@
   "settings.relay.address.lan": "Użyj prywatnego adresu sieci domowej.",
   "settings.relay.address.form": "Wpisz adres, np. 192.168.1.20.",
   "settings.relay.not_saved": "Nie zapisano. Spróbuj ponownie.",
+  "settings.relay.test": "Sprawdź połączenie",
+  "settings.relay.test.copy": "Sprawdź, czy przekaźnik pod zapisanym adresem jest gotowy.",
+  "settings.relay.testing": "Sprawdzanie…",
+  "settings.relay.reached": "Połączono z przekaźnikiem. Wersja {version}.",
+  "settings.relay.not_ready": "Przekaźnik odpowiedział, ale nie jest gotowy.",
+  "settings.relay.refused": "Przekaźnik odmówił temu telewizorowi dostępu.",
+  "settings.relay.no_answer": "Przekaźnik nie odpowiada.",
   "settings.relay.libraries": "Biblioteki",
   "settings.relay.libraries.none": "Brak",
   "settings.relay.libraries.count": {

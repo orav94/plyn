@@ -51,6 +51,7 @@ fn choice_of(sid: ServerId, rating_key: &str) -> Option<RelayChoice> {
 fn playing(sid: ServerId, relayed: bool) -> PlaybackSession {
     let mut ps = PlaybackSession::IDLE;
     let relay = relayed.then(|| super::super::RelayOutcome::Relayed(super::super::RelayedPlay {
+        sparse: None,
         session: "s1".into(), preset: "a".into(), width: 3840, height: 2160,
     }));
     let plan = Plan { url: "http://192.168.1.20:8787/v1/stream/s1".into(), sub_sid: 7, relay, ..Default::default() };
@@ -81,6 +82,7 @@ fn finish(ps: &mut PlaybackSession) {
 fn land_flip(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore,
     sid: ServerId, relayed: bool, result: RouteStartResult) {
     let relay = relayed.then(|| super::super::RelayOutcome::Relayed(super::super::RelayedPlay {
+        sparse: None,
         session: "s2".into(), preset: "A".into(), width: 3840, height: 2160,
     }));
     let (playing, _) = plx_data::metadata::playing_version_from(sid, "rk-ep", None, None);

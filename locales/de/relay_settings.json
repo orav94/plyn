@@ -10,6 +10,13 @@
   "settings.relay.address.lan": "Nutze eine private Adresse im Heimnetz.",
   "settings.relay.address.form": "Gib eine Adresse ein, z. B. 192.168.1.20.",
   "settings.relay.not_saved": "Nicht gespeichert. Erneut versuchen.",
+  "settings.relay.test": "Verbindung testen",
+  "settings.relay.test.copy": "Prüfe, ob das Relay unter der gespeicherten Adresse bereit ist.",
+  "settings.relay.testing": "Prüfung…",
+  "settings.relay.reached": "Relay erreicht. Version {version}.",
+  "settings.relay.not_ready": "Das Relay antwortet, ist aber noch nicht bereit.",
+  "settings.relay.refused": "Das Relay hat diesem Fernseher den Zugriff verweigert.",
+  "settings.relay.no_answer": "Keine Antwort vom Relay.",
   "settings.relay.libraries": "Mediatheken",
   "settings.relay.libraries.none": "Keine",
   "settings.relay.libraries.count": {

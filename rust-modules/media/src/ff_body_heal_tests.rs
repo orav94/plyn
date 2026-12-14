@@ -226,6 +226,7 @@ fn with_budgeted_source<R>(port: u16, size: i64, heal: HealBudget, f: impl FnOnc
         acquisition: None,
         bounce: Vec::new(),
         bounce_pos: 0,
+        sparse: None,
         parked_at_end: false,
         body_silence: super::test_support::fixture_body_silence(),
         heal,

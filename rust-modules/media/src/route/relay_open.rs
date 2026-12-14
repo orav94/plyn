@@ -79,6 +79,8 @@ pub const RELAYED_VIDEO_KBPS: i64 = 20_000;
 /// The stream an accepted open serves, with the facts the plan needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayAccepted {
+    /// Present only for a negotiated short-range stream with a valid fixed layout.
+    pub sparse: Option<plx_playback_contract::feed::SparseLayout>,
     /// The stream's absolute URL: the relay's base URL and the answer's `stream` path. Ends in
     /// `.mkv`, has an explicit port and carries no token.
     pub url: String,
@@ -93,7 +95,8 @@ pub struct RelayAccepted {
 }
 
 /// Why the relay did not take a title it was asked to open. The contract's reasons, plus
-/// [`RelayReason::Unreachable`] for "no usable answer".
+/// [`RelayReason::Unreachable`] for no usable answer and [`RelayReason::RememberedAbsent`]
+/// when the session still remembers such a failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RelayReason {
     Busy,
@@ -108,6 +111,8 @@ pub enum RelayReason {
     Other(String),
     /// No answer, a refused connection, a non-200 status or malformed JSON.
     Unreachable,
+    /// A recent Unreachable landing. Apply the same fallback without a new open or notice.
+    RememberedAbsent,
 }
 
 impl RelayReason {
@@ -124,7 +129,7 @@ impl RelayReason {
             RelayReason::UnknownServer => "unknown_server",
             RelayReason::BadRequest => "bad_request",
             RelayReason::Other(word) => word,
-            RelayReason::Unreachable => "unreachable",
+            RelayReason::Unreachable | RelayReason::RememberedAbsent => "unreachable",
         }
     }
 
@@ -145,12 +150,12 @@ impl RelayReason {
     }
 
     /// **The relay should have played this and could not** (the contract's "notice: yes" rows, and
-    /// no usable answer). The fallback setting applies and the viewer is owed a notice. Every other
+    /// no usable answer). The fallback setting applies even to remembered absence. Every other
     /// reason is a decline by design: the relay was never going to play this title.
     pub fn unavailable(&self) -> bool {
         matches!(
             self,
-            RelayReason::Busy | RelayReason::SourceUnreachable | RelayReason::Unhealthy | RelayReason::Unreachable
+            RelayReason::Busy | RelayReason::SourceUnreachable | RelayReason::Unhealthy | RelayReason::Unreachable | RelayReason::RememberedAbsent
         )
     }
 }
@@ -167,7 +172,7 @@ pub enum RelayAnswer {
 /// Read one `/v1/open` response. `status` is the HTTP status, `None` when no response arrived;
 /// `base_url` is the request's, so the stream's URL is absolute. Anything but a well-formed `200`
 /// is [`RelayReason::Unreachable`]; an accepted answer must name a `stream` path under `/v1/s/` that
-/// ends in `.mkv`.
+/// ends in `.mkv`. An absent or malformed short-range offer keeps the dense stream.
 pub fn parse_open_answer(base_url: &str, status: Option<u16>, body: &[u8]) -> RelayAnswer {
     let unreachable = RelayAnswer::Refused(RelayReason::Unreachable);
     if status != Some(200) {
@@ -196,7 +201,14 @@ pub fn parse_open_answer(base_url: &str, status: Option<u16>, body: &[u8]) -> Re
             if session.is_empty() || !path_ok {
                 return unreachable;
             }
+            let number = |key: &str| json.get(key).and_then(serde_json::Value::as_i64);
+            let sparse = (number("sparse") == Some(1)).then(|| plx_playback_contract::feed::SparseLayout {
+                header_bytes: number("header_bytes").unwrap_or_default(),
+                slot_bytes: number("slot_bytes").unwrap_or_default(),
+                size: number("size").unwrap_or_default(),
+            }).filter(|layout| layout.valid());
             RelayAnswer::Accepted(RelayAccepted {
+                sparse,
                 url: format!("{}{}", base_url.trim_end_matches('/'), stream),
                 session: session.chars().take(64).collect(),
                 width: dim("width"),
@@ -208,10 +220,22 @@ pub fn parse_open_answer(base_url: &str, status: Option<u16>, body: &[u8]) -> Re
     }
 }
 
+/// The result of Settings' explicit connection test. Busy is still reachable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelayHealth {
+    Reached(String),
+    NotReady,
+    Refused,
+    NoAnswer,
+}
+
 /// The open, carried out. `RefUnwindSafe` for the reason [`super::PartProbe`] is: the resolve
 /// environment that holds the port crosses the resolve worker's `catch_unwind`.
 pub trait RelayOpener: Send + Sync + std::panic::RefUnwindSafe {
     fn open(&self, request: &RelayOpenRequest) -> RelayAnswer;
+
+    /// Settings only. Planning fixtures need no health service.
+    fn health(&self, _base_url: &str) -> RelayHealth { RelayHealth::NoAnswer }
 
     /// Pause an accepted session on its original relay. Real openers must implement
     /// this. Fixtures concerned only with planning may ignore retirement.
@@ -230,6 +254,14 @@ const RELAY_OPEN_TOTAL: std::time::Duration = std::time::Duration::from_millis(3
 
 const RELAY_CLOSE_TOTAL: std::time::Duration = std::time::Duration::from_millis(1000);
 
+fn relay_get(url: &str) -> plx_plex::http::RequestOutcome {
+    let (origin, path) = plx_net::net::origin::split(url);
+    plx_plex::http::request_until_outcome_connect(
+        &origin, path, plx_plex::http::Method::Get, &[plx_plex::http::ACCEPT_JSON],
+        RELAY_OPEN_CONNECT, std::time::Instant::now() + RELAY_OPEN_TOTAL,
+    )
+}
+
 impl RelayOpener for RelayHttp {
     fn close(&self, base_url: &str, session: &str) {
         let url = format!("{}/v1/close?session={}", base_url.trim_end_matches('/'),
@@ -247,18 +279,27 @@ impl RelayOpener for RelayHttp {
         crate::player::log(&format!("relay: close {outcome}"));
     }
 
+    fn health(&self, base_url: &str) -> RelayHealth {
+        let url = format!("{}/v1/health", base_url.trim_end_matches('/'));
+        let plx_plex::http::RequestOutcome::Response(reply) = relay_get(&url) else {
+            return RelayHealth::NoAnswer;
+        };
+        if reply.status == 403 { return RelayHealth::Refused; }
+        if reply.status != 200 { return RelayHealth::NoAnswer; }
+        let Ok(json) = serde_json::from_slice::<serde_json::Value>(&reply.body) else {
+            return RelayHealth::NoAnswer;
+        };
+        let (Some(1), Some(ok), Some(_), Some(version)) =
+            (json["v"].as_u64(), json["ok"].as_bool(), json["busy"].as_bool(), json["version"].as_str())
+        else { return RelayHealth::NoAnswer };
+        if version.is_empty() || !version.bytes().all(|b| b.is_ascii_graphic()) {
+            return RelayHealth::NoAnswer;
+        }
+        if ok { RelayHealth::Reached(version.chars().take(32).collect()) } else { RelayHealth::NotReady }
+    }
+
     fn open(&self, request: &RelayOpenRequest) -> RelayAnswer {
-        let url = request.url();
-        let (origin, path) = plx_net::net::origin::split(&url);
-        let deadline = std::time::Instant::now() + RELAY_OPEN_TOTAL;
-        match plx_plex::http::request_until_outcome_connect(
-            &origin,
-            path,
-            plx_plex::http::Method::Get,
-            &[plx_plex::http::ACCEPT_JSON],
-            RELAY_OPEN_CONNECT,
-            deadline,
-        ) {
+        match relay_get(&request.url()) {
             plx_plex::http::RequestOutcome::Response(reply) => parse_open_answer(
                 &request.base_url,
                 u16::try_from(reply.status).ok(),
@@ -421,6 +462,8 @@ impl RelayNotOffered {
 /// A relayed play: the facts the session, the read-out and the fallback need.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayedPlay {
+    /// Present only for a negotiated short-range stream with a valid fixed layout.
+    pub sparse: Option<plx_playback_contract::feed::SparseLayout>,
     /// The relay's session identifier.
     pub session: String,
     pub preset: String,
@@ -429,7 +472,19 @@ pub struct RelayedPlay {
     pub height: u32,
 }
 
-/// An open that was sent and did not end in a relayed play.
+impl From<&RelayAccepted> for RelayedPlay {
+    fn from(accepted: &RelayAccepted) -> Self {
+        Self {
+            sparse: accepted.sparse,
+            session: accepted.session.clone(),
+            preset: accepted.preset.clone(),
+            width: accepted.width,
+            height: accepted.height,
+        }
+    }
+}
+
+/// A refusal, either from this open or remembered from a recent one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayRefusal {
     pub reason: RelayReason,
@@ -437,10 +492,9 @@ pub struct RelayRefusal {
 
 impl RelayRefusal {
     /// Whether the viewer is owed a notice: the relay should have played this and could not.
-    /// The same answer as [`RelayReason::unavailable`], which is also when the fallback setting
-    /// applies.
+    /// Remembered absence retains the fallback without repeating the notice.
     pub fn notice(&self) -> bool {
-        self.reason.unavailable()
+        self.reason.unavailable() && self.reason != RelayReason::RememberedAbsent
     }
 }
 
@@ -516,6 +570,25 @@ mod tests {
     }
 
     #[test]
+    fn sparse_offer_requires_both_region_sizes() {
+        let parse = |fields: &str| parse_open_answer(BASE, Some(200), format!(
+            r#"{{"ok":true,"session":"s","stream":"/v1/s/s/stream.mkv","size":104,{fields}}}"#
+        ).as_bytes());
+        let dense = parse(r#""header_bytes":4,"slot_bytes":10"#);
+        assert!(matches!(dense, RelayAnswer::Accepted(_)));
+        for fields in [
+            r#""sparse":1,"header_bytes":4"#,
+            r#""sparse":1,"slot_bytes":10"#,
+            r#""sparse":1,"header_bytes":0,"slot_bytes":10"#,
+            r#""sparse":1,"header_bytes":4,"slot_bytes":0"#,
+            r#""sparse":2,"header_bytes":4,"slot_bytes":10"#,
+        ] {
+            assert_eq!(parse(fields), dense);
+        }
+        assert_ne!(parse(r#""sparse":1,"header_bytes":4,"slot_bytes":10"#), dense);
+    }
+
+    #[test]
     fn an_accepted_answer_reads_as_an_absolute_stream_url() {
         let body = br#"{"v":1,"ok":true,"session":"5f2c9a7e41d03b68","stream":"/v1/s/5f2c9a7e41d03b68/stream.mkv",
             "size":7215004799,"duration_ms":1430013,
@@ -524,6 +597,7 @@ mod tests {
         assert_eq!(
             parse_open_answer(BASE, Some(200), body),
             RelayAnswer::Accepted(RelayAccepted {
+                sparse: None,
                 url: "http://192.168.1.20:8787/v1/s/5f2c9a7e41d03b68/stream.mkv".into(),
                 session: "5f2c9a7e41d03b68".into(),
                 width: 3840,
@@ -599,6 +673,7 @@ mod tests {
         impl RelayOpener for Recorder {
             fn open(&self, request: &RelayOpenRequest) -> RelayAnswer {
                 RelayAnswer::Accepted(RelayAccepted {
+                    sparse: None,
                     session: request.part.clone(),
                     url: format!("{}/stream.mkv", request.base_url),
                     width: 1920,

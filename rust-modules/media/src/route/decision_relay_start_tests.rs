@@ -31,6 +31,7 @@ impl RelayOpener for Recording {
     fn open(&self, request: &RelayOpenRequest) -> RelayAnswer {
         self.asked.lock().unwrap().push(request.clone());
         RelayAnswer::Accepted(RelayAccepted {
+            sparse: None,
             url: "http://192.168.1.20:8787/v1/s/0a1b2c3d4e5f6a7b/stream.mkv".into(),
             session: "0a1b2c3d4e5f6a7b".into(),
             width: 3840,

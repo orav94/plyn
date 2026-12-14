@@ -7491,3 +7491,29 @@ pub(crate) mod discontinuity_tests {
         assert!(FEED_SHARED.demux_io_failed.load(Relaxed), "silent clock never reported");
     }
 }
+
+/// Pump half of the joined host demux test. Keep the failed epoch the real
+/// seek published and consume the resulting reload at the physical boundary.
+#[cfg(test)]
+pub(crate) fn assert_sparse_seek_reload() {
+    use plx_play_feed::{feed_pump, feed_resources::FeedResources, shared::FEED_SHARED};
+    let mut feed = FeedResources::new(&FEED_SHARED, &super::test_physical::TEST_HOOKS);
+    let mut engine = streaming_engine_for_test(0);
+    engine.flushed = true;
+    engine.rebase_pending = true;
+    feed.install(engine);
+    assert!(feed_pump::stuck_seek_due(&mut feed, 1, true, false, 4000));
+    assert_eq!(feed_pump::retry_stuck_seek(&mut feed, 1, 8_000_000_000, true),
+        feed_pump::StuckSeekAction::Reload);
+    feed.take();
+    assert!(!feed_pump::stuck_seek_due(&mut feed, 2, true, false, 4000));
+}
+
+/// The compatibility test substitutes the resolved session, then uses the
+/// same accepted-answer projection and physical open as a relayed Load.
+#[cfg(test)]
+pub(crate) fn relay_fixture_open(answer: crate::route::RelayAccepted) -> plx_play_feed::open::PhysicalOpen {
+    let mut ps = crate::route::PlaybackSession::IDLE;
+    crate::route::set_relayed_for_test(&mut ps, Some((&answer).into()));
+    super::feed_open::FeedOpenRequest::capture(&ps, answer.url).into_stream().into()
+}

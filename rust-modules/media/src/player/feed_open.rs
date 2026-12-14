@@ -150,6 +150,7 @@ impl FeedOpenRequest {
                     )
                 }),
                 relayed: route::is_relayed(ps),
+                sparse: route::relayed_play(ps).and_then(|play| play.sparse),
             },
         }
     }

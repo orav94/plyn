@@ -11,6 +11,8 @@
 //!   [`field_input`], as the Player HUD page's *Install from address* does. OK on the keyboard parses
 //!   the text with the relay's own parser (`plex::relay_address`); a refused address is not sent, and
 //!   the sentence beside the table says why. An empty field clears the address.
+//! * **Test connection** checks the stored address through a preference effect. The focused row
+//!   reports the result without writing a setting or starting a play.
 //! * **Libraries** pushes [`RelayLibrariesPage`]: the Favorite libraries list
 //!   (`appkit::source_list`, a switch per movie and show library), writing the whole selection.
 //! * **Window length** is the form's stepped value ([`FormSection::stepped`], read through
@@ -26,7 +28,7 @@ use plx_appkit::source_list::{self, Level, SrcTarget, Tail};
 use plx_data::stores::browse::DirectoryView;
 use plx_machine::machine::{Canon, Cx, Delivery, Effects, EntryId, Fx, GroupId, Handled, InputEvent,
     InputKind, InputOwner, InstanceId, Key, LogicalState, Machine, MachineId, TextEdit};
-use plx_media::route::Choice;
+use plx_media::route::{Choice, RelayHealth};
 use plx_plex::plex::relay_address::{self, RelayAddressError};
 use plx_plex::plex::session::{RelayCache, RelayCachePref, RelayEngine, RelayEnginePref, RelayFallback, RelayFallbackPref,
     RelayLibrary, RelayPreset, RelayPresetPref, RelayWindow, RelayWindowPref};
@@ -88,13 +90,14 @@ fn refusal_text(why: RelayAddressError) -> &'static str {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RowId { Field(PickerKind), Address, Libraries, Window }
+enum RowId { Field(PickerKind), Address, Test, Libraries, Window }
 impl FormId for RowId {
     /// Hand-assigned, in page order; unique within this page only.
     fn key(&self) -> RowKey {
         RowKey(match self {
             Self::Field(PickerKind::RelayEngine) => 0,
             Self::Address => 1,
+            Self::Test => 8,
             Self::Libraries => 2,
             Self::Field(PickerKind::RelayCache) => 3,
             Self::Window => 4,
@@ -109,6 +112,7 @@ impl FormId for RowId {
         Some(match self {
             Self::Field(PickerKind::RelayEngine) => "relay_engine",
             Self::Address => "address",
+            Self::Test => "test_connection",
             Self::Libraries => "libraries",
             Self::Field(PickerKind::RelayCache) => "cache",
             Self::Window => "window",
@@ -119,7 +123,7 @@ impl FormId for RowId {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action { Open, Address, Window }
+enum Action { Open, Address, Test, Window }
 
 /// What the page is built from: the relay's settings as the inputs and the page's own writes in
 /// flight have them, and the library names its Libraries row can say.
@@ -154,7 +158,7 @@ fn libraries_readout(titles: &[String], stored: usize) -> String {
 }
 
 /// The page's form, from plain values: pure, so the tests build exactly what the page draws.
-fn relay_form(v: &Values, draft: Option<&TextBuffer>) -> plx_ui::form::Form<RowId, Action, SettingsPage> {
+fn relay_form(v: &Values, draft: Option<&TextBuffer>, writing: bool, testing: bool) -> plx_ui::form::Form<RowId, Action, SettingsPage> {
     use plx_os::i18n::msg;
     let off = v.engine == RelayEngine::Off;
     let field = |kind: PickerKind, value: &str| Row::new(kind.title()).value(value);
@@ -176,6 +180,9 @@ fn relay_form(v: &Values, draft: Option<&TextBuffer>) -> plx_ui::form::Form<RowI
     let setup = FormSection::new("")
         .item(RowId::Address, RowKind::Button, Action::Address, Row::new(msg::settings_relay_address()).value(address))
         .disabled(off)
+        .item(RowId::Test, RowKind::Button, Action::Test, Row::new(msg::settings_relay_test())
+            .value(if testing { msg::settings_relay_testing() } else { "" }))
+        .disabled(off || v.address.is_empty() || writing || testing)
         .item(RowId::Libraries, RowKind::Nav(SettingsPage::RelayLibraries), Action::Open,
             Row::new(msg::settings_relay_libraries()).value(&v.libraries))
         .disabled(off || v.read_only)
@@ -207,6 +214,7 @@ fn row_sentence(id: Option<&RowId>, notice: Option<&'static str>, read_only: boo
     match id {
         Some(RowId::Field(kind)) => kind.copy(),
         Some(RowId::Address) => msg::settings_relay_address_copy(),
+        Some(RowId::Test) => msg::settings_relay_test_copy(),
         Some(RowId::Libraries) => msg::settings_relay_libraries_copy(),
         Some(RowId::Window) => msg::settings_relay_window_copy(),
         None => msg::settings_relay_copy(),
@@ -232,9 +240,37 @@ impl Notice {
     }
 }
 
-struct State { selected: u32, editing: bool, notice: Option<Notice>, values: Values, draft: String }
+enum ConnectionTest {
+    Idle,
+    Testing(Receiver<RelayHealth>),
+    Answer(RelayHealth),
+}
+
+impl ConnectionTest {
+    fn sentence(&self) -> Cow<'static, str> {
+        use plx_os::i18n::msg;
+        match self {
+            Self::Idle => msg::settings_relay_test_copy().into(),
+            Self::Testing(_) => msg::settings_relay_testing().into(),
+            Self::Answer(RelayHealth::Reached(version)) => msg::settings_relay_reached(version).into(),
+            Self::Answer(RelayHealth::NotReady) => msg::settings_relay_not_ready().into(),
+            Self::Answer(RelayHealth::Refused) => msg::settings_relay_refused().into(),
+            Self::Answer(RelayHealth::NoAnswer) => msg::settings_relay_no_answer().into(),
+        }
+    }
+}
+
+struct State { selected: u32, editing: bool, test: ConnectionTest, notice: Option<Notice>, values: Values, draft: String }
 impl LogicalState for State {
     fn write(&self, c: &mut Canon) {
+        match &self.test {
+            ConnectionTest::Idle => { c.u8(0); }
+            ConnectionTest::Testing(_) => { c.u8(1); }
+            ConnectionTest::Answer(RelayHealth::Reached(version)) => { c.u8(2).str(version); }
+            ConnectionTest::Answer(RelayHealth::NotReady) => { c.u8(3); }
+            ConnectionTest::Answer(RelayHealth::Refused) => { c.u8(4); }
+            ConnectionTest::Answer(RelayHealth::NoAnswer) => { c.u8(5); }
+        }
         let v = &self.values;
         c.u32(self.selected).bool(self.editing).u8(Notice::code(self.notice))
             .u8(v.engine.index()).u8(v.cache.index()).u8(v.window.minutes()).u8(v.fallback.index())
@@ -274,14 +310,14 @@ impl RelayPage {
         let values = Self::read(inputs, directory, None, None);
         let mut s = Self {
             inputs: inputs.clone(), entry, form: FormTable::page(BAND),
-            state: State { selected: 0, editing: false, notice: None, values, draft: String::new() },
+            state: State { selected: 0, editing: false, test: ConnectionTest::Idle, notice: None, values, draft: String::new() },
             follow: plx_ui::follow_copy::FollowCopy::new(""),
             draft: TextBuffer::new(String::new(), 0),
             address_write: None, keep_draft: false, window_write: None, writes: Vec::new(),
             directory_gen: directory.source_list_gen(),
         };
         s.rebuild(None);
-        s.follow = plx_ui::follow_copy::FollowCopy::new(s.sentence());
+        s.follow = plx_ui::follow_copy::FollowCopy::new(&s.sentence());
         s
     }
     /// The values the page shows: the inputs, with an address write in flight shown as sent.
@@ -302,8 +338,11 @@ impl RelayPage {
             read_only: Whose::now(inputs).1.read_only(),
         }
     }
-    fn sentence(&self) -> &'static str {
-        row_sentence(self.form.selected_id(), self.state.notice.map(Notice::text), self.state.values.read_only)
+    fn sentence(&self) -> Cow<'static, str> {
+        if self.form.selected_id() == Some(&RowId::Test) && self.state.notice.is_none() {
+            return self.state.test.sentence();
+        }
+        row_sentence(self.form.selected_id(), self.state.notice.map(Notice::text), self.state.values.read_only).into()
     }
     fn view(&self) -> TableScreen<'_> {
         TableScreen::new(Header::new(RouteLayout::screen(), Some(plx_os::i18n::msg::settings_playback_title()),
@@ -313,11 +352,12 @@ impl RelayPage {
     fn rebuild(&mut self, keep: Option<RowId>) {
         self.form.table.list_focused = true;
         let draft = self.state.editing.then_some(&self.draft);
-        self.form.set(relay_form(&self.state.values, draft), keep.as_ref());
+        self.form.set(relay_form(&self.state.values, draft, self.address_write.is_some(),
+            matches!(self.state.test, ConnectionTest::Testing(_))), keep.as_ref());
         self.state.selected = self.form.key_at(self.form.table.sel.max(0) as usize).map_or(0, |k| k.0);
         self.state.draft = if self.state.editing { self.draft.text().to_owned() } else { String::new() };
         let sentence = self.sentence();
-        self.follow.follow(sentence);
+        self.follow.follow(&sentence);
     }
     fn rebuild_keeping(&mut self) {
         let keep = self.form.selected_id().copied();
@@ -330,6 +370,9 @@ impl RelayPage {
         if values == self.state.values {
             return false;
         }
+        if values.address != self.state.values.address || values.engine != self.state.values.engine {
+            self.state.test = ConnectionTest::Idle;
+        }
         self.state.values = values;
         self.rebuild_keeping();
         true
@@ -338,6 +381,17 @@ impl RelayPage {
     /// overriding the inputs.
     fn poll(&mut self) -> bool {
         let mut changed = false;
+        if let ConnectionTest::Testing(rx) = &self.state.test {
+            let answer = match rx.try_recv() {
+                Ok(answer) => Some(answer),
+                Err(mpsc::TryRecvError::Disconnected) => Some(RelayHealth::NoAnswer),
+                Err(mpsc::TryRecvError::Empty) => None,
+            };
+            if let Some(answer) = answer {
+                self.state.test = ConnectionTest::Answer(answer);
+                changed = true;
+            }
+        }
         if let Some((_, rx)) = &self.address_write {
             match rx.try_recv() {
                 Ok(saved) => {
@@ -372,6 +426,14 @@ impl RelayPage {
     }
     fn activate(&mut self, key: u32, fx: &mut Effects<'_, InnerHost>) {
         match form_activate(&self.form, key, fx) {
+            Some(Action::Test) => {
+                let Some(address) = self.inputs.relay_address() else { return };
+                let (reply, rx) = mpsc::channel();
+                fx.push(Fx::App(AppFx::Preferences(PreferenceCmd::TestRelay { address, reply })));
+                self.state.test = ConnectionTest::Testing(rx);
+                self.state.notice = None;
+                self.rebuild(Some(RowId::Test));
+            }
             Some(Action::Address) if !self.state.editing => {
                 self.state.editing = true;
                 self.state.notice = None;
@@ -419,6 +481,7 @@ impl RelayPage {
         };
         let (reply, rx) = mpsc::channel();
         fx.push(Fx::App(AppFx::Preferences(PreferenceCmd::RelayAddress { text, reply })));
+        self.state.test = ConnectionTest::Idle;
         self.address_write = Some((shown.clone(), rx));
         self.keep_draft = false;
         self.state.values.address = shown;
@@ -497,7 +560,7 @@ impl Machine<InnerHost> for RelayPage {
                 form_focus(&mut self.form, to.elem);
                 self.state.selected = self.form.key_at(self.form.table.sel.max(0) as usize).map_or(0, |k| k.0);
                 let sentence = self.sentence();
-                self.follow.follow(sentence);
+                self.follow.follow(&sentence);
                 Handled::Yes
             }
             ScreenEvent::Activate(key) => { self.activate(*key, fx); Handled::Yes }

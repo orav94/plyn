@@ -281,6 +281,41 @@ pub fn hs_range_start(hs: *const HttpStream) -> i64 {
     unsafe { (*hs).range_start }
 }
 
+/// Validate a single sized 206 immediately after open, while the response head is
+/// still in the receive buffer. Return the exclusive end. Ordinary range callers
+/// accept a looser start-only check and do not use this stricter framing rule.
+pub fn hs_sized_range_end(hs: *const HttpStream, start: i64, total: i64) -> Option<i64> {
+    let hs = unsafe { &*hs };
+    if hs.status != 206 || hs.range_start != start || hs.chunked != 0 || hs.consumed != 0 {
+        return None;
+    }
+    let head = hs.buf.get(..hs.bpos as usize)?;
+    let mut range = None;
+    let mut length = None;
+    for line in head.split(|&b| b == b'\n') {
+        let Some(colon) = line.iter().position(|&b| b == b':') else { continue };
+        let key = &line[..colon];
+        let value = line[colon + 1..].trim_ascii();
+        if key.eq_ignore_ascii_case(b"content-range") {
+            if range.replace(value).is_some() { return None; }
+        } else if key.eq_ignore_ascii_case(b"content-length") {
+            if length.replace(value).is_some() { return None; }
+        } else if key.eq_ignore_ascii_case(b"transfer-encoding") || key.eq_ignore_ascii_case(b"content-encoding") {
+            return None;
+        }
+    }
+    let decimal = |s: &str| s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse::<i64>().ok()).flatten();
+    let length = decimal(std::str::from_utf8(length?).ok()?)?;
+    let range = std::str::from_utf8(range?).ok()?;
+    let (unit, span) = range.split_once(' ')?;
+    let (bounds, size) = span.split_once('/')?;
+    let (first, last) = bounds.split_once('-')?;
+    let end = decimal(last)?.checked_add(1)?;
+    (unit.eq_ignore_ascii_case("bytes") && decimal(first)? == start && decimal(size)? == total
+        && length > 0 && length == hs.content_length && start.checked_add(length)? == end
+        && end <= total).then_some(end)
+}
+
 /// Internal read result reserved for a caller-owned wall-clock deadline. Ordinary callers never
 /// see it: [`http_read`] has no deadline and retains its historical `-1` error result.
 pub const HTTP_READ_DEADLINE: c_int = -2;
@@ -1494,6 +1529,7 @@ fn http_stream_plain_impl(
         &mut gate,
         None,
         still_valid,
+        None,
     );
     let end = match opened {
         Err(HttpOpenError::Status(status)) => StreamEnd::Status(u16::try_from(status).unwrap_or(0)),
@@ -1600,6 +1636,33 @@ fn http_open_with_timeouts_and_body(
         checkpoint,
         body,
         None,
+        None,
+    )
+}
+
+/// A credential-free plaintext range with no redirects. A stale kept socket
+/// can redial immediately. Once the peer has had its entire production window
+/// a close belongs to the reader's retry policy, even on a kept socket.
+pub fn http_open_fixed_range(
+    hs: *mut HttpStream,
+    origin: &crate::net::origin::Origin,
+    path: &str,
+    start: i64,
+    deadline: Instant,
+    redial_until: Instant,
+    gate: redirect::CredentialGate,
+) -> Result<(), HttpOpenError> {
+    use std::ffi::CString;
+    if origin.is_tls() || !gate(origin, path, &[]) {
+        return Err(HttpOpenError::Stopped);
+    }
+    let host = CString::new(origin.host()).map_err(|_| HttpOpenError::Transport)?;
+    let path = CString::new(path).map_err(|_| HttpOpenError::Transport)?;
+    let extra = CString::new(format!("Range: bytes={start}-\r\n")).map_err(|_| HttpOpenError::Transport)?;
+    http_open_with_timeouts_and_body_guarded(
+        hs, host.as_ptr(), origin.port() as c_int, path.as_ptr(), extra.as_ptr(), "GET",
+        CONNECT_TIMEOUT_MS, MEDIA_RECV_TIMEOUT_MS, MEDIA_SEND_TIMEOUT_MS, Some(deadline),
+        true, &mut NoCheckpoint, None, None, Some(redial_until),
     )
 }
 
@@ -1619,6 +1682,7 @@ fn http_open_with_timeouts_and_body_guarded(
     checkpoint: &mut dyn Checkpoint,
     body: Option<&[u8]>,
     pre_send_valid: Option<&(dyn Fn() -> bool + Sync)>,
+    redial_until: Option<Instant>,
 ) -> Result<(), HttpOpenError> {
     if pre_send_valid.is_some_and(|f| !f()) {
         if !hs.is_null() {
@@ -1704,6 +1768,9 @@ fn http_open_with_timeouts_and_body_guarded(
                     // Never consume the latch here: a teardown that lands after the reuse send
                     // would otherwise look like a later session and dial a socket it cannot reach.
                     close_owned(hs);
+                    if redial_until.is_some_and(|until| Instant::now() >= until) {
+                        return Err(HttpOpenError::Transport);
+                    }
                     hs.reset_request_fields();
                     if hs.interrupted() {
                         return Err(HttpOpenError::Aborted);

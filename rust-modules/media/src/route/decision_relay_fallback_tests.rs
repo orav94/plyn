@@ -18,6 +18,7 @@ fn relayed_plan() -> Plan {
     Plan {
         url: URL.into(),
         relay: Some(super::super::RelayOutcome::Relayed(super::super::RelayedPlay {
+            sparse: None,
             session: "s1".into(), preset: "a".into(), width: 3840, height: 2160,
         })),
         ..Default::default()

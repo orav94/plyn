@@ -30,7 +30,7 @@ pub use relay_env::{RelayEnv, RelayOn};
 mod relay_toggle;
 pub use relay_toggle::{relay_choice_key, RelayToggle};
 mod relay_open;
-pub use relay_open::{RelayHttp, RELAYED_VIDEO_KBPS, 
+pub use relay_open::{RelayHealth, RelayHttp, RELAYED_VIDEO_KBPS,
     parse_open_answer, RelayAccepted, RelayAnswer, RelayNotOffered, RelayOpenRequest, RelayOpener, RelayOutcome, RelayPort,
     RelayReason, RelayRefusal, RelayedPlay,
 };

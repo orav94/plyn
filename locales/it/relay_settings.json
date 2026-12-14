@@ -10,6 +10,13 @@
   "settings.relay.address.lan": "Usa un indirizzo privato della rete di casa.",
   "settings.relay.address.form": "Scrivi un indirizzo come 192.168.1.20.",
   "settings.relay.not_saved": "Non salvato. Riprova.",
+  "settings.relay.test": "Verifica connessione",
+  "settings.relay.test.copy": "Verifica se il relay all’indirizzo salvato è pronto.",
+  "settings.relay.testing": "Verifica…",
+  "settings.relay.reached": "Relay raggiunto. Versione {version}.",
+  "settings.relay.not_ready": "Il relay ha risposto ma non è pronto.",
+  "settings.relay.refused": "Il relay ha negato l’accesso a questa TV.",
+  "settings.relay.no_answer": "Il relay non risponde.",
   "settings.relay.libraries": "Librerie",
   "settings.relay.libraries.none": "Nessuna",
   "settings.relay.libraries.count": {
