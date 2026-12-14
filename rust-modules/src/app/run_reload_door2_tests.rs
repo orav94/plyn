@@ -155,28 +155,31 @@ mod reload_door2 {
             assert_eq!(route::relay_toggle(&rig.app.player.session), Some(false));
             relay.set_script(RelayScript::Declining(route::RelayReason::Unreachable));
             refuse.store(true, Ordering::Release);
-            assert!(route::request_viewer_reconfigure(
-                &mut rig.app.player.session,
-                rig.app.runtime.metadata_mut(),
-                route::ViewerReconfigure::Relay(true),
-                Some(AT),
-                Some(false),
-            ));
-            poll_until("unavailable relay did not settle", || {
+            // Each On press is a fresh request, even after a refused edit.
+            for presses in 1..=2 {
+                assert!(route::request_viewer_reconfigure(
+                    &mut rig.app.player.session,
+                    rig.app.runtime.metadata_mut(),
+                    route::ViewerReconfigure::Relay(true),
+                    Some(AT),
+                    Some(false),
+                ));
+                poll_until("unavailable relay did not settle", || {
+                    relay_step(&mut rig, &mut t);
+                    !route::play_pending()
+                });
                 relay_step(&mut rig, &mut t);
-                !route::play_pending()
-            });
-            relay_step(&mut rig, &mut t);
-            let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
-            assert_eq!(
-                log.matches("relay notice: player.relay.unavailable")
-                    .count(),
-                1
-            );
-            let ps = &rig.app.player.session;
-            assert_eq!(route::sess(ps), before);
-            assert_eq!(route::relay_toggle(ps), Some(false));
-            assert!(route::has_url(ps) && is_started(ps) == Some(true));
+                let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+                assert_eq!(
+                    log.matches("relay notice: player.relay.unavailable")
+                        .count(),
+                    presses
+                );
+                let ps = &rig.app.player.session;
+                assert_eq!(route::sess(ps), before);
+                assert_eq!(route::relay_toggle(ps), Some(false));
+                assert!(route::has_url(ps) && is_started(ps) == Some(true));
+            }
         });
     }
 
