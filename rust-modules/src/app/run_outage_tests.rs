@@ -3,29 +3,54 @@ mod outage {
     use plx_media::{player, route};
     use plx_plex::plex::session::RelayEngine;
 
+    #[derive(Clone, Copy, PartialEq)]
+    enum Case {
+        Direct,
+        Progressive,
+        Hls,
+        Long,
+        Auto,
+    }
+
     const AT: i64 = 17_000_000_000;
 
     #[test]
-    fn direct() { run(None, false, false); }
+    fn direct() {
+        run(Case::Direct);
+    }
 
     #[test]
-    fn progressive() { run(Some(false), false, false); }
+    fn progressive() {
+        run(Case::Progressive);
+    }
 
     #[test]
-    fn hls() { run(Some(true), false, false); }
+    fn hls() {
+        run(Case::Hls);
+    }
 
     #[test]
-    fn long_outage_and_retry() { run(None, true, false); }
+    fn long_outage_and_retry() {
+        run(Case::Long);
+    }
 
     #[test]
-    fn watched_original() { run(None, false, true); }
+    fn watched_original() {
+        run(Case::Auto);
+    }
 
-    fn run(transcode: Option<bool>, long: bool, auto: bool) {
+    fn run(case: Case) {
+        let transcode = matches!(case, Case::Hls | Case::Progressive);
+        let long = case == Case::Long;
+        let auto = case == Case::Auto;
+        let hls = case == Case::Hls;
         let _serial = plx_base::testlock::serial();
         plx_base::eventlog::with_private_log(|| {
             struct Decoder;
             impl Drop for Decoder {
-                fn drop(&mut self) { plx_media_codecs::ffi::force_speed_decoder_for_test(false); }
+                fn drop(&mut self) {
+                    plx_media_codecs::ffi::force_speed_decoder_for_test(false);
+                }
             }
             let _decoder = Decoder;
             plx_media_codecs::ffi::force_speed_decoder_for_test(true);
@@ -45,16 +70,23 @@ mod outage {
                 if req.contains("/decision?") && unavailable.load(Ordering::Acquire) {
                     return String::new();
                 }
-                reload_queue(req, transcode.is_some())
-            }).expect("fixture");
+                reload_queue(req, transcode)
+            })
+            .expect("fixture");
             origin = RelayRig::install(&mut rig, RelayScript::Accepting);
             route::restore_relay_engine(RelayEngine::Off);
             struct QualityGuard(route::Quality);
             impl Drop for QualityGuard {
-                fn drop(&mut self) { route::restore_quality(self.0); }
+                fn drop(&mut self) {
+                    route::restore_quality(self.0);
+                }
             }
             let _quality = QualityGuard(route::quality());
-            route::restore_quality(if transcode == Some(true) { route::Quality::Auto } else { route::Quality::Original });
+            route::restore_quality(if hls {
+                route::Quality::Auto
+            } else {
+                route::Quality::Original
+            });
             rig.request();
             rig.accept_start();
             rig.release.send(()).unwrap();
@@ -70,28 +102,41 @@ mod outage {
             });
             let ps = &mut rig.app.player.session;
             assert!(!route::is_relayed(ps));
-            assert_eq!(route::is_transcoding(ps), transcode.is_some());
+            assert_eq!(route::is_transcoding(ps), transcode);
             if auto {
                 route::restore_quality(route::Quality::Auto);
                 let url = route::url(ps);
                 route::arm_auto_fixture(ps, &url, 7400, "http://127.0.0.1:9", false, (1280, 720));
                 assert!(route::auto_original_watch(ps).is_some());
-            } else if let Some(hls) = transcode {
+            } else if transcode {
                 assert_eq!(route::uses_hls_transport(ps), hls);
                 if hls {
-                    assert!(player::transport::set_transport_paused(ps, &mut rig.app.adapters.player, true));
+                    assert!(player::transport::set_transport_paused(
+                        ps,
+                        &mut rig.app.adapters.player,
+                        true
+                    ));
                     relay_step(&mut rig, &mut t);
                 }
             } else if !long {
                 rig.pick_subtitle(3);
                 relay_step(&mut rig, &mut t);
-                assert!(player::transport::set_transport_paused(&mut rig.app.player.session,
-                    &mut rig.app.adapters.player, true));
+                assert!(player::transport::set_transport_paused(
+                    &mut rig.app.player.session,
+                    &mut rig.app.adapters.player,
+                    true
+                ));
                 relay_step(&mut rig, &mut t);
                 rig.app.player.session.accept_requested_rate(1250);
             }
             let ps = &rig.app.player.session;
-            consent::install(Consent { errors: true, asked_version: consent::POLICY_VERSION, ..Consent::default() });
+            consent::install(Consent {
+                errors: true,
+                asked_version: consent::POLICY_VERSION,
+                ..Consent::default()
+            });
+            // Seed a distinct trace entry. Reopening the same candidate must never
+            // record OriginalOpenRollback or change delivery on a watched Original.
             player::report::note_refusal_recovery_delivery(ps);
             let delivery = player::report::last_delivery_requested_for_test();
             assert!(delivery.is_some());
@@ -100,27 +145,41 @@ mod outage {
             let start = t;
             down.store(true, Ordering::Release);
             let ack = origin.disconnect();
-            let errors = || std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap()
-                .matches("open recovery: no rung left for").count();
+            let errors = || {
+                std::fs::read_to_string(plx_base::eventlog::events_log())
+                    .unwrap()
+                    .matches("open recovery: no rung left for")
+                    .count()
+            };
             let mut tries = Vec::new();
             while t - start < if long { 30_000 } else { 5_000 } {
                 relay_step(&mut rig, &mut t);
                 let ps = &rig.app.player.session;
-                assert_ne!(player::state(ps), player::PlaybackState::Error,
-                    "ShowError after {}ms, errors={}", t-start, errors());
+                assert_ne!(
+                    player::state(ps),
+                    player::PlaybackState::Error,
+                    "ShowError after {}ms, errors={}",
+                    t - start,
+                    errors()
+                );
                 assert!(route::failure(ps).is_none());
                 if let Some(next) = ps.attempt_view().attempt().filter(|&a| a != attempt) {
-                    tries.push(t-start);
+                    tries.push(t - start);
                     attempt = next;
                     origin.failed_connect();
                 }
-                if transcode.is_some() {
+                if transcode {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             }
             if long {
-                for _ in 0..10 { relay_step(&mut rig, &mut t); }
-                assert_eq!(player::state(&rig.app.player.session), player::PlaybackState::Error);
+                for _ in 0..10 {
+                    relay_step(&mut rig, &mut t);
+                }
+                assert_eq!(
+                    player::state(&rig.app.player.session),
+                    player::PlaybackState::Error
+                );
                 assert_eq!(errors(), 1);
                 assert_eq!(tries.len(), 5, "{tries:?}");
             }
@@ -128,50 +187,87 @@ mod outage {
             ack.recv_timeout(Duration::from_secs(2)).unwrap();
             down.store(false, Ordering::Release);
             if long {
-                player_requests(&mut rig.app.player, &mut rig.app.adapters.player,
+                player_requests(
+                    &mut rig.app.player,
+                    &mut rig.app.adapters.player,
                     &mut rig.app.repause_at,
-                    vec![plx_screens::registry::PlayerReq::Recover(player::Recovery::RetrySame)],
-                    t, &mut rig.app.refresh_hubs, &mut rig.app.pages,
-                    &mut rig.app.runtime.bridge(&mut rig.app.bridge));
+                    vec![plx_screens::registry::PlayerReq::Recover(
+                        player::Recovery::RetrySame,
+                    )],
+                    t,
+                    &mut rig.app.refresh_hubs,
+                    &mut rig.app.pages,
+                    &mut rig.app.runtime.bridge(&mut rig.app.bridge),
+                );
                 assert!(route::play_pending());
                 rig.accept_start();
             }
             poll_until("no replacement after recovery", || {
                 relay_step(&mut rig, &mut t);
                 let ps = &rig.app.player.session;
-                assert!(t-start < if long { 45_000 } else { 30_000 }, "{:?} {:?} {:?}",
-                    player::state(ps), is_started(ps),
-                    std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap().lines()
-                        .filter(|s| s.contains("recovery:") || s.contains("reload_transcode") || s.contains("refused") || s.contains("StartFailed"))
-                        .collect::<Vec<_>>());
-                ps.attempt_view().attempt().is_some_and(|a| a != attempt) && is_started(ps)==Some(true)
+                assert!(
+                    t - start < if long { 45_000 } else { 30_000 },
+                    "{:?} {:?} {:?}",
+                    player::state(ps),
+                    is_started(ps),
+                    std::fs::read_to_string(plx_base::eventlog::events_log())
+                        .unwrap()
+                        .lines()
+                        .filter(|s| s.contains("recovery:")
+                            || s.contains("reload_transcode")
+                            || s.contains("refused")
+                            || s.contains("StartFailed"))
+                        .collect::<Vec<_>>()
+                );
+                ps.attempt_view().attempt().is_some_and(|a| a != attempt)
+                    && is_started(ps) == Some(true)
             });
+            // The shared paused-reload preroll runs at the head of the next pump.
+            for _ in 0..2 {
+                relay_step(&mut rig, &mut t);
+            }
             assert_eq!(origin.read_stream(None, 4).len(), 4);
             let ps = &rig.app.player.session;
             if !long {
                 assert_eq!(errors(), 0);
                 assert_eq!(player::report::last_delivery_requested_for_test(), delivery);
-                assert!(plx_play_feed::shared::FEED_TX.feed_allowed(), "a paused replacement needs its first keyframe");
-                assert_eq!(route::is_transcoding(ps), transcode.is_some());
-                if let Some(hls) = transcode {
+                assert!(
+                    plx_play_feed::shared::FEED_TX.feed_allowed(),
+                    "a paused replacement needs its first keyframe"
+                );
+                assert_eq!(route::is_transcoding(ps), transcode);
+                if transcode {
                     assert_eq!(route::uses_hls_transport(ps), hls);
                     assert_ne!(route::transcode_session(ps), old_encoder);
-                    assert!(rig.requests.lock().unwrap().iter().filter(|r| r.contains("/decision?") && r.contains("offset=17")).count() >= 3);
+                    assert!(
+                        rig.requests
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .filter(|r| r.contains("/decision?") && r.contains("offset=17"))
+                            .count()
+                            >= 3
+                    );
                 } else {
                     assert_eq!(tries.len(), 2, "{tries:?}");
                     assert!(player::intended_pos_ns(ps).abs_diff(AT) < 2_000_000_000);
                 }
             }
-            show_picture_at(&mut rig, AT);
+            let mut t = show_picture_at(&mut rig, AT);
+            relay_step(&mut rig, &mut t);
             let ps = &rig.app.player.session;
             assert!(route::failure(ps).is_none());
-            if transcode == Some(true) {
+            if hls {
                 assert!(ps.readout().paused());
+                assert!(!player::seek_preroll_active(ps));
             }
-            if !long && !auto && transcode.is_none() {
+            if case == Case::Direct {
                 assert_eq!((route::cur_audio_sid(ps), route::cur_sub_sid(ps)), (2, 3));
                 assert!(ps.readout().paused());
+                // The clock sink cannot feed the direct seek's keyframe to clear
+                // rebase_pending. Its physical re-pause needs a real demuxer.
                 assert_eq!(ps.requested_rate_permille(), 1250);
+                assert_eq!(player::play_rate_permille(ps), 1250);
             }
         });
     }

@@ -246,8 +246,9 @@ fn finish_preview_open_failure(
 /// What the pump's failure branches got from [`recover_failed_open`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OpenRecoveryRun {
-    /// A flight owns the replacement route; [`land_recovery_flight`] reloads onto it, or fails the
-    /// Engine, when it lands. The frames in between wait ([`recovery_flight_outstanding`]).
+    ReloadSource { offset_ns: i64 },
+    /// Between source tries or while a flight owns the replacement route, keep connecting.
+    /// [`land_recovery_flight`] handles a replacement or feeds its refusal back to the ladder.
     Flying,
     /// The ladder's app-decode rung (the very last one for a surround source): the same direct play,
     /// reloaded at `offset_ns` with the app decoding its audio ([`decode_in_app`]). No flight: the
@@ -266,6 +267,8 @@ enum OpenRecoveryRun {
 /// are not a pipeline refusal pass `None`.
 fn open_facts(ps: &crate::route::PlaybackSession, native_audio: Option<plx_os::devcaps::Facet>) -> super::recovery::OpenFacts {
     super::recovery::OpenFacts {
+        now_ms: 0,
+        offset_ns: ps.readout().raw().seek_target_ns.unwrap_or_else(|| super::intended_pos_ns(ps)).max(0),
         pending_original: crate::route::original_recovery_pending(),
         auto_original: crate::route::auto_original_watch(ps).is_some(),
         no_frames: ps.readout().raw().frames == 0,
@@ -357,7 +360,13 @@ fn drive_open_recovery(ps: &mut crate::route::PlaybackSession, first: super::rec
     let mut ev = first;
     loop {
         let mut fx = Vec::new();
-        ps.open_recovery().step(&ev, &mut fx);
+        let handled = ps.open_recovery().step(&ev, &mut fx);
+        if fx.is_empty() && handled == plx_machine::machine::Handled::Yes
+            && matches!(ev, RecoveryEvent::Refused { .. } | RecoveryEvent::FlightRefused)
+        {
+            // A handled refusal without a dispatch is the wait between outage tries.
+            return OpenRecoveryRun::Flying;
+        }
         let mut answer = None;
         for effect in fx {
             let dispatched = match effect {
@@ -369,6 +378,16 @@ fn drive_open_recovery(ps: &mut crate::route::PlaybackSession, first: super::rec
                     };
                     confirm_refusal(ps, &facet, evidence, why, record);
                     continue;
+                }
+                RecoveryEffect::ReloadSource { offset_ns, direct } => {
+                    super::log(&format!("open recovery: retrying source at {}s", offset_ns / 1_000_000_000));
+                    if direct {
+                        run = OpenRecoveryRun::ReloadSource { offset_ns };
+                        continue;
+                    }
+                    // Same rebase worker as a seek, with recovery ownership so its landing
+                    // drains ahead of the old Engine's persistent failed-read flag.
+                    crate::route::dispatch_source_rebase(ps, offset_ns)
                 }
                 RecoveryEffect::Rollback => {
                     // Capture before the reload clears the engine-scoped HTTP mirror. This sticky
@@ -492,11 +511,12 @@ fn drive_open_recovery(ps: &mut crate::route::PlaybackSession, first: super::rec
 /// the spinner for good. The Engine fails, as it did before the machine; in the state the read-out
 /// is already up this re-asserts it (idempotent and silent), once a frame until the Engine is released.
 ///
-/// The one answer it hands back is [`OpenRecoveryRun::DecodeInApp`]: the reload needs the adapter,
-/// which the caller still holds the Engine's borrow of, so the caller runs [`decode_in_app`].
+/// Reloading a direct source, switching to app decode and releasing a relay need the adapter.
+/// The caller runs these answers through [`finish_open_recovery`].
 fn recover_failed_open(
     ps: &mut crate::route::PlaybackSession,
     loading: bool,
+    now: u32,
     refusal: super::recovery::LoadRefusal,
     native_audio: Option<plx_os::devcaps::Facet>,
     why: &str,
@@ -508,11 +528,12 @@ fn recover_failed_open(
         hold_connecting_state(ps, loading);
         return OpenRecoveryRun::Flying;
     }
-    let facts = open_facts(ps, native_audio);
+    let mut facts = open_facts(ps, native_audio);
+    facts.now_ms = now;
     let run = drive_open_recovery(ps, super::recovery::RecoveryEvent::Refused { refusal, facts }, why);
     match run {
         OpenRecoveryRun::Flying | OpenRecoveryRun::ReleaseRelay { .. } => hold_connecting_state(ps, loading),
-        OpenRecoveryRun::Failed | OpenRecoveryRun::DecodeInApp { .. } => {}
+        OpenRecoveryRun::Failed | OpenRecoveryRun::ReloadSource { .. } | OpenRecoveryRun::DecodeInApp { .. } => {}
         OpenRecoveryRun::Quiet => fail_engine_for_good(ps),
     }
     run
@@ -524,6 +545,9 @@ fn recover_failed_open(
 fn finish_open_recovery(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::PlayerAdapter,
     run: OpenRecoveryRun) {
     match run {
+        OpenRecoveryRun::ReloadSource { offset_ns } => {
+            settle_reload(super::engine::reload_at(ps, pa, offset_ns), "source outage", ps);
+        }
         OpenRecoveryRun::DecodeInApp { offset_ns } => decode_in_app(ps, pa, offset_ns),
         OpenRecoveryRun::ReleaseRelay { played } => release_failed_relay(ps, pa, played),
         OpenRecoveryRun::Flying | OpenRecoveryRun::Failed | OpenRecoveryRun::Quiet => {}
@@ -1274,7 +1298,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     if REFUSED_FOR.load(Acquire) != refused_before {
         pa.publish_feed_attempt_view(ps);
     }
-    // A failed open's recovery flight (the Original rollback's rebase, the unopened source's HLS
+    // A recovery flight (a source rebuild, the Original rollback's rebase, the unopened source's HLS
     // fallback, the refused native audio's conversion): land it, or wait for it. Ahead of every
     // failure branch below, whose flags stay up
     // for the whole flight and which would otherwise fail the Engine the landing replaces.
@@ -1285,6 +1309,10 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // Engine is the reload door's re-plan landing as a transcode (`route::request_viewer_reconfigure`):
     // this Engine still plays, so its failure branches wait as for any flight, and the app
     // loop's drain takes the landing.
+    if ps.open_recovery().outage_due(now) {
+        let _ = drive_open_recovery(ps, super::recovery::RecoveryEvent::OutageTick(now), "");
+        return;
+    }
     let landing = if crate::route::resume_flight_outstanding() {
         None
     } else {
@@ -1324,7 +1352,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         let loading = ps.readout().raw().load.loading();
         let refusal = load_refusal(ps);
         let native_audio = native_audio_fact(ps);
-        let run = recover_failed_open(ps, loading, refusal, native_audio, "Audio Codec Not Supported");
+        let run = recover_failed_open(ps, loading, now, refusal, native_audio, "Audio Codec Not Supported");
         finish_open_recovery(ps, pa, run);
         return;
     }
@@ -1390,7 +1418,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         if let Some(audio) = native_audio_fact(ps) {
             let why = "it swallowed the feed: no picture";
             let loading = ps.readout().raw().load.loading();
-            let run = recover_failed_open(ps, loading, super::recovery::LoadRefusal::Stalled, Some(audio), why);
+            let run = recover_failed_open(ps, loading, now, super::recovery::LoadRefusal::Stalled, Some(audio), why);
             finish_open_recovery(ps, pa, run);
             return;
         }
@@ -1417,7 +1445,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
             return;
         }
         let loading = ps.readout().raw().load.loading();
-        let run = recover_failed_open(ps, loading, super::recovery::LoadRefusal::Stalled, None, "");
+        let run = recover_failed_open(ps, loading, now, super::recovery::LoadRefusal::Stalled, None, "");
         finish_open_recovery(ps, pa, run);
         return;
     }
@@ -1491,7 +1519,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         }
         let loading = ps.readout().raw().load.loading();
         let refusal = if early { super::recovery::LoadRefusal::SourceFailed } else { source_refusal(ps) };
-        let run = recover_failed_open(ps, loading, refusal, None, "");
+        let run = recover_failed_open(ps, loading, now, refusal, None, "");
         finish_open_recovery(ps, pa, run);
         return;
     }
@@ -1544,7 +1572,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
             // mismatch to the ordinary failure read-out instead of a loop.
             let _ = settle_reload(super::engine::reload_at(ps, pa, retry_position), "probe retry reload", ps);
         } else {
-            let run = recover_failed_open(ps, loading, source_refusal(ps), None, "");
+            let run = recover_failed_open(ps, loading, now, source_refusal(ps), None, "");
             finish_open_recovery(ps, pa, run);
         }
         return;
@@ -3208,6 +3236,8 @@ mod flight_tests {
         FEED_SHARED.frames.store(10, Relaxed);
         FEED_SHARED.demux_io_failed.store(true, Release);
         rig.frame();
+        rig.now += crate::player::recovery::OUTAGE_BOUND_MS;
+        rig.frame();
         rig.frame();
         assert!(!rig.pa.is_live(), "premise: the interrupted engine was released");
         let attempt = crate::player::report::attempt_id();
@@ -3280,6 +3310,8 @@ mod flight_tests {
         rig.pa.publish_feed_attempt_view(&mut rig.ps);
         let cause_before = crate::player::error_for_test(&rig.ps).kind;
         rig.frame();
+        rig.now += crate::player::recovery::OUTAGE_BOUND_MS;
+        rig.frame();
         assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
         rig.frame();
         assert!(!rig.pa.is_live(), "the failed Engine and its pipeline are released");
@@ -3339,6 +3371,8 @@ mod flight_tests {
         let mut rig = Rig::new(120);
         FEED_SHARED.frames.store(10, Relaxed);
         FEED_SHARED.demux_io_failed.store(true, Release);
+        rig.frame();
+        rig.now += crate::player::recovery::OUTAGE_BOUND_MS;
         rig.frame();
         rig.frame();
         assert!(!rig.pa.is_live());

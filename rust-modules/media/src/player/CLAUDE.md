@@ -433,7 +433,8 @@ something.
     is claimed after the landing.
   - **FAILURE-path recoveries are `FlightOwner::Recovery` flights** owned by the failed start
     (`Preparing(serial)`): the rollback's rebase after a failed Original trial
-    (`route::dispatch_rollback_rebase`), the HLS fallback of an Auto Original that never opened
+    (`route::dispatch_rollback_rebase`), a pictured transcode’s same-route rebuild
+    (`route::dispatch_source_rebase`), the HLS fallback of an Auto Original that never opened
     (`route::dispatch_unopened_auto_hls`) and the facet conversion: the rebuild that has the server
     convert the facet of a pipeline refusal: the audio outside `aac`/`ac3`/`eac3` (not only native
     audio), else the source's video at a raster above 1080p, which an ENCODE with no video copy
@@ -448,7 +449,8 @@ something.
     source of at most two channels takes the app decode first; a surround source never does, the app being its
     last rung), else to the read-out; a refused both-facets flight (the HLS contingency or the manual
     encode) goes to the app-decode rung, which a surround source's ladder has kept for last, or the read-out,
-    a refused rollback is always the read-out.
+    a refused rollback is always the read-out. A refused same-route rebuild waits for the next
+    outage retry slot within the original 30-second bound.
     `route::recovery_flight_outstanding` is how the pump waits.
   - **Two rollbacks have no Engine for a pump to drive** (`route::dispatch_engineless_rollback_rebase`,
     marked `flight_engineless` beside the recovery marker): the foreground restore's
@@ -719,7 +721,12 @@ something.
   (`relay_handoff_pump_tests.rs`).
   **The ladder** (the order of `OpenRecovery::decide`): (1) a pending Original trial's
   rollback, which narrows the attempt first by the facet the refusal named, because its rebase, the next
-  retry and a quality change must plan from the narrowed value; (2) under Forced Direct Play, the
+  retry and a quality change must plan from the narrowed value. Next, a source failure after a
+  picture on a library play (including Forced Direct Play) retries the same route at the intended
+  playhead at 0, 2, 5, 10 and 20 seconds. Direct plays reload locally. Progressive and HLS server
+  sessions use the recovery flight to rebuild the same contract. The replacement's first picture
+  clears the budget. At 30 seconds the read-out wins even over an outstanding flight. The
+  relay, live channels and previews retain their own rules. Otherwise (2) under Forced Direct Play, the
   app-decode rung (6) for a track of at most two channels, else the read-out (a forced play is never converted, and the app never
   mixes a surround source down for it); (3) the **facet rung**, for a refusal that names the
   pipeline (`type=18` of ANY number, or the stall; not a Load timeout or a source failure) of an
@@ -772,7 +779,7 @@ something.
   after type=18 num=601`), whose Load declares the PCM and so is planned the audio stack's PCM lead like any other PCM Load
   (`plx_play_feed::native_executor::load_audio`); a surround track it takes is labelled "played in stereo" in the track menu. It never proves a facet, and a flight after an app-decoded refusal
   never does either (`unprovable`); it flies no flight and so has no rescue to report (`ReportRecovered` names a flight's
-  rung). A remux or transcode route and a refused app decode go on to (5) or the read-out. A rebuild rung for a refused remux or
+  rung). A remux or transcode route and a refused app decode go on to (5) or the read-out. A rebuild rung for a pre-picture refusal of a remux or
   transcode, and a resolve-time `PlayVerdict::Server` refusal, are not covered;
   (7) the read-out.
   The facet and both-facets rungs together are bounded by `MAX_RECOVERY_FLIGHTS` (2) per request, the facet rung runs once, and the
