@@ -986,3 +986,113 @@ fn retired_reserve_does_not_sample_successor_playhead() {
     assert!(reserve.clock_is_spent());
     assert!(reserve.active(false).is_some(), "retired reserve fails closed");
 }
+
+// A slow response head lets multiple projections of the same trial expire. Count even
+// requests abandoned by the client before this server gets to answer them.
+fn scripted_hls_response<T>(
+    reply: Vec<u8>,
+    on_first_get: fn(),
+    read: impl FnOnce(Origin, &mut AuQueue, &mut HlsNet) -> T,
+) -> (T, usize) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::time::{Duration, Instant};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = Origin::http("127.0.0.1", listener.local_addr().unwrap().port().into());
+    let (done, stop) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let mut count = 0;
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            let Ok((mut peer, _)) = listener.accept() else {
+                if stop.recv_timeout(Duration::from_millis(1)).is_ok() { break; }
+                continue;
+            };
+            peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            let mut reader = BufReader::new(&peer);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                if reader.read_line(&mut head).unwrap_or(0) == 0 { break; }
+            }
+            if !head.starts_with("GET ") { continue; }
+            count += 1;
+            if count == 1 { on_first_get(); }
+            let _ = peer.write_all(&reply);
+        }
+        count
+    });
+    let mut aq = plx_play_feed::aq::aq_new(1 << 20);
+    let mut hs = plx_net::stream::http_stream_boxed();
+    let mut net = HlsNet {
+        hs: &mut *hs, curl: None, range: crate::curlio::range_factory(),
+        credential_gate: crate::curlio::CREDENTIAL_GATE,
+        observer: demux_observer(), carry: None,
+    };
+    let result = read(origin, &mut aq, &mut net);
+    let _ = done.send(());
+    plx_net::stream::http_close(&mut *hs);
+    plx_play_feed::aq::aq_destroy(&mut *aq);
+    (result, server.join().unwrap())
+}
+
+#[test]
+fn pausing_during_a_trial_keeps_one_unanswered_playlist_get() {
+    let _guard = plx_base::testlock::serial();
+    let old = FEED_TX.paused.swap(false, Ordering::AcqRel);
+    let body = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nmedia.m3u8\n";
+    let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+    let (result, count) = scripted_hls_response(response.into_bytes(), || {
+        FEED_TX.paused.store(true, Ordering::Release);
+        std::thread::sleep(std::time::Duration::from_millis(160));
+    }, |origin, aq, net| {
+        let mut reserve = ReserveDeadlineState::from_playhead_at(
+            FEED_SHARED.playpos_ns.load(Ordering::Acquire), std::time::Duration::from_millis(30),
+            false, demux_observer());
+        hls_cursor_open(&origin, "/start.m3u8?X-Plex-Token=fixture", aq, net, false, Some(&mut reserve))
+            .map(|_| ())
+    });
+    FEED_TX.paused.store(old, Ordering::Release);
+    result.unwrap();
+    assert_eq!(count, 1, "pause projections must leave the original GET in flight");
+}
+
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI"]
+fn unsized_hls_segment_cut_inside_a_ts_packet_is_transport_failure() {
+    use plx_play_feed::hls::{InheritedAuth, Resource, Segment, SegmentTimeline};
+    let _guard = plx_base::testlock::serial();
+    let _ffmpeg = super::image_subtitle_tests::bind_host_ffmpeg();
+    let ts = std::process::Command::new("ffmpeg").args([
+        "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25",
+        "-t", "6", "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast",
+        "-g", "25", "-f", "mpegts", "pipe:1",
+    ]).output().unwrap();
+    assert!(ts.status.success(), "{}", String::from_utf8_lossy(&ts.stderr));
+    assert!(ts.stdout.len() > 188 * 1000);
+    assert_eq!(ts.stdout.len() % 188, 0);
+    for cut in [false, true] {
+        let mut response = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n",
+            ts.stdout.len()).into_bytes();
+        response.extend_from_slice(&ts.stdout);
+        if cut {
+            response.truncate(response.len() - 97);
+        } else {
+            response.extend_from_slice(b"\r\n0\r\n\r\n");
+        }
+        let (result, count) = scripted_hls_response(response, || {}, |origin, aq, net| {
+            let resource = Resource { origin, path: "/segment.ts?X-Plex-Token=fixture".into() };
+            let auth = InheritedAuth::capture(&resource).unwrap();
+            let segment = Segment { sequence: 0, duration: std::time::Duration::from_secs(6), resource };
+            let mut clock = SegmentTimeline::default().begin(segment.duration).unwrap();
+            let acquisition = SegmentAcquisition::for_test(None, false, false, demux_observer());
+            unsafe { hls_demux_segment(&segment, &auth, &mut clock, aq, net, "aac", acquisition) }
+                .map(|out| out.aus.len())
+        });
+        assert_eq!(count, 1);
+        if cut {
+            assert!(matches!(result, Err(HlsExit::Failed("segment body transport failed"))), "{result:?}");
+        } else {
+            assert!(result.unwrap() > 100);
+        }
+    }
+}
