@@ -8046,14 +8046,24 @@ fn a_late_fetch_cannot_shorten_its_own_history_at_the_hd_ceiling() {
 
 #[test]
 fn a_single_capacity_dip_at_the_hd_ceiling_does_not_switch() {
-    assert_single_hd_dip_stays(45_000, 11_600);
+    let trace = sim::Trace::new(&[(120.0, 45_000), (122.0, 11_600), (150.0, 45_000)]);
+    assert_single_hd_dip_stays(sim::Plant::default(), trace, 5_852);
 }
 
 #[test]
 fn a_deeper_hd_dip_stays_through_refill() {
-    // At 45 Mbps the 5.499 s dip already makes the late verdict unsustainable.
-    // Keep that verdict healthy so the next completion tests the refill alone.
-    assert_single_hd_dip_stays(100_000, 8_000);
+    // Set the measured HD ceiling to 5.4 s. The first healthy acquisition
+    // refills to 3971 ms, just below two segments. Keep the dip above the
+    // delivery estimator's capacity-collapse threshold so history survives.
+    let mut plant = sim::Plant::default();
+    plant.video_lead_ms -= 452;
+    let trace = sim::Trace::new(&[
+        (120.0, 45_000),
+        (122.0, 11_300),
+        (126.0, 37_000),
+        (150.0, 45_000),
+    ]);
+    assert_single_hd_dip_stays(plant, trace, 5_400);
 }
 
 #[test]
@@ -8072,14 +8082,8 @@ fn a_healthy_refill_after_one_late_hd_segment_stays() {
     }
 }
 
-fn assert_single_hd_dip_stays(healthy_kbps: u32, dip_kbps: u32) {
-    let plant = sim::Plant::default();
+fn assert_single_hd_dip_stays(plant: sim::Plant, trace: sim::Trace, ceiling_ms: i64) {
     let mut controller = controller_at(Rung::P1080High);
-    let trace = sim::Trace::new(&[
-        (120.0, healthy_kbps),
-        (122.0, dip_kbps),
-        (150.0, healthy_kbps),
-    ]);
     let report = sim::run(
         &plant,
         &trace,
@@ -8092,10 +8096,14 @@ fn assert_single_hd_dip_stays(healthy_kbps: u32, dip_kbps: u32) {
         .iter()
         .filter(|s| s.acquire_ms > plant.segment_ms);
     let dip = late.next().unwrap();
-    assert_eq!(dip.b_max_ms, 5_852);
+    assert_eq!(dip.b_max_ms, ceiling_ms);
     assert!(dip.buf_ms < 2 * plant.segment_ms);
     assert!(late.next().is_none());
-    let dip_index = report.samples.iter().position(|s| s.at_ms == dip.at_ms).unwrap();
+    let dip_index = report
+        .samples
+        .iter()
+        .position(|s| s.at_ms == dip.at_ms)
+        .unwrap();
     assert_eq!(report.decisions[dip_index], Decision::Stay);
     assert_eq!(report.decisions[dip_index + 1], Decision::Stay);
     assert!(report.commits.is_empty(), "{:?}", report.commits);
