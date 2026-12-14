@@ -76,6 +76,37 @@ fn finish(ps: &mut PlaybackSession) {
     assert!(wait_resolve_workers_for_test(std::time::Duration::from_secs(15)), "the resolve worker ended");
 }
 
+/// Supply the worker's outcome and then the engine's, with a drain on both sides
+/// of confirmation. A plan by itself has not played anything yet.
+fn land_flip(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore,
+    sid: ServerId, relayed: bool, result: RouteStartResult) {
+    let relay = relayed.then(|| super::super::RelayOutcome::Relayed(super::super::RelayedPlay {
+        session: "s2".into(), preset: "A".into(), width: 3840, height: 2160,
+    }));
+    let (playing, _) = plx_data::metadata::playing_version_from(sid, "rk-ep", None, None);
+    let plan = Plan { sid, url: "http://fixture.invalid/ep.mkv".into(), relay,
+        playing: Some(playing), ..Default::default() };
+    super::apply_plan(ps, meta, plan, "rk-ep", CandidatePurpose::NewCandidate).unwrap();
+    spend_confirmed_picks(ps, meta);
+    assert_eq!(choice_of(sid, SHOW), None, "the engine has not confirmed the start");
+    settle_pending_native_start(ps, result);
+    spend_confirmed_picks(ps, meta);
+}
+
+#[test]
+fn a_flip_that_is_cancelled_declined_or_fails_to_start_remembers_nothing() {
+    let (_g, _session, sid) = seated();
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    for landing in [None, Some((false, RouteStartResult::Started)), Some((true, RouteStartResult::StartFailed))] {
+        let mut ps = playing(sid, false);
+        assert!(request_viewer_reconfigure(&mut ps, &mut meta, ViewerReconfigure::Relay(true), Some(0), Some(false)));
+        if let Some((relayed, result)) = landing { land_flip(&mut ps, &mut meta, sid, relayed, result); }
+        finish(&mut ps);
+        assert_eq!(choice_of(sid, SHOW), None, "{landing:?}");
+    }
+    tidy();
+}
+
 /// **Turning the relay off on a relayed play** re-plans the same title at the viewer's position,
 /// paused if they were, at their speed, with their subtitle pick; it remembers "never" for the
 /// show, and the new request's catalog asks the relay afresh (nothing is spent by the flip).
@@ -92,6 +123,8 @@ fn turning_the_relay_off_reloads_where_the_viewer_was_and_remembers_never() {
     assert_eq!(ps.requested_rate_permille, 1500, "the speed is kept");
     assert_eq!(ps.carried_selection.map(|pick| pick.sub_sid), Some(7), "the subtitle pick rides the re-plan");
     assert!(!ps.backend_policy.as_ref().is_some_and(|p| p.relay_spent()), "the flip spends no relay offer");
+    assert_eq!(choice_of(sid, SHOW), None, "the press only changes the resolve snapshot");
+    land_flip(&mut ps, &mut meta, sid, false, RouteStartResult::Started);
     assert_eq!(choice_of(sid, SHOW), Some(RelayChoice::Never), "remembered for the show");
     finish(&mut ps);
     tidy();
@@ -123,6 +156,8 @@ fn turning_the_relay_on_after_it_failed_in_this_play_asks_it_afresh() {
     assert!(!ps.backend_policy.as_ref().is_some_and(|p| p.relay_spent()),
         "the flip's resolve was captured with the relay unspent: env.relay_refused is false, the relay is asked");
     assert_eq!(take_relay_notice(&mut ps), None, "the failed play's notice is not owed again by the flip");
+    assert_eq!(choice_of(sid, SHOW), None, "the press only changes the resolve snapshot");
+    land_flip(&mut ps, &mut meta, sid, true, RouteStartResult::Started);
     assert_eq!(choice_of(sid, SHOW), Some(RelayChoice::Relay));
     finish(&mut ps);
     tidy();
@@ -141,6 +176,8 @@ fn turning_the_relay_on_reloads_where_the_viewer_was_and_remembers_relay() {
     assert_eq!(ps.reconfigure_pause_goal(), Some(false));
     assert_eq!(ps.requested_rate_permille, 1500);
     assert_eq!(ps.carried_selection.map(|pick| pick.sub_sid), Some(7));
+    assert_eq!(choice_of(sid, SHOW), None, "the press only changes the resolve snapshot");
+    land_flip(&mut ps, &mut meta, sid, true, RouteStartResult::Started);
     assert_eq!(choice_of(sid, SHOW), Some(RelayChoice::Relay));
     finish(&mut ps);
     tidy();
