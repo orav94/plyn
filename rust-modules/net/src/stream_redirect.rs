@@ -242,7 +242,7 @@ fn token_pair(path: &str) -> Option<&str> {
     let (_, query) = path.split_once('?')?;
     query
         .split('&')
-        .find(|p| p.len() > 13 && p[..13].eq_ignore_ascii_case("X-Plex-Token="))
+        .find(|p| p.len() > 13 && p.as_bytes()[..13].eq_ignore_ascii_case(b"X-Plex-Token="))
 }
 
 /// `path` with `pair` appended to its query, unless a parameter of that name is already there.
