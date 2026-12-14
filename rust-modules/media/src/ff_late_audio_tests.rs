@@ -1402,3 +1402,69 @@ fn a_transport_streams_aac_gets_one_adts_header_not_two() {
     );
 }
 
+
+/// Change the PMT after eight seconds, beyond the stream-info probe. The original
+/// audio PID continues while a second AAC stream joins the program.
+fn growing_ts(dir: &Path) -> PathBuf {
+    let out = dir.join("growing.ts");
+    let mut bytes = Vec::new();
+    for version in ["0", "1"] {
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=320x180:r=25:d=8"])
+            .args(["-f", "lavfi", "-i", "sine=sample_rate=48000:duration=8"])
+            .args(["-map", "0:v", "-map", "1:a"]);
+        if version == "1" {
+            cmd.args(["-map", "1:a", "-output_ts_offset", "8.05"]);
+        }
+        let part = cmd.args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-c:a", "aac"])
+            .args(["-tables_version", version, "-f", "mpegts", "pipe:1"]).output().unwrap();
+        assert!(part.status.success(), "{}", String::from_utf8_lossy(&part.stderr));
+        bytes.extend(part.stdout);
+    }
+    std::fs::write(&out, bytes).unwrap();
+    let probe = Command::new("ffprobe").args(["-v", "error", "-select_streams", "a:1",
+        "-show_entries", "packet=pts_time", "-of", "csv=p=0"]).arg(&out).output().unwrap();
+    let first: f64 = String::from_utf8_lossy(&probe.stdout).split(',').next().unwrap().trim().parse().unwrap();
+    assert!(first > 8.0, "second audio stream appeared at {first}");
+    out
+}
+
+#[test]
+#[ignore = "needs host FFmpeg and the ffmpeg CLI"]
+fn audio_survives_a_growing_stream_array() {
+    let _g = plx_base::testlock::serial();
+    let Some(mut p) = prepare_with_audio("growing-ts", "aac", growing_ts) else { return };
+    let check = |pts: &[i64]| {
+        assert!(pts.first().is_some_and(|t| *t < 1_000_000_000));
+        assert!(pts.last().is_some_and(|t| *t > 15_000_000_000));
+        assert!(pts.windows(2).all(|pair| pair[0] < pair[1]));
+    };
+    let until = Instant::now() + FIRST_AUDIO_DEADLINE;
+    let mut pts = Vec::new();
+    while let Some((t, _)) = first_audio_au_bytes(&mut p.run, until.saturating_duration_since(Instant::now())) {
+        pts.push(t);
+        if t > 15_000_000_000 { break; }
+    }
+    check(&pts);
+
+    use plx_play_feed::hls::{InheritedAuth, Resource, Segment, SegmentTimeline};
+    let resource = Resource {
+        origin: plx_plex::plex::Origin::http("127.0.0.1", p._server.port as i32),
+        path: "/segment.ts?X-Plex-Token=test-token".into(),
+    };
+    let auth = InheritedAuth::capture(&resource).unwrap();
+    let segment = Segment { sequence: 0, duration: Duration::from_secs(16), resource };
+    let mut clock = SegmentTimeline::default().begin(segment.duration).unwrap();
+    let mut hs = plx_net::stream::http_stream_boxed();
+    let mut net = HlsNet {
+        hs: &mut *hs, curl: None, range: crate::curlio::range_factory(),
+        credential_gate: crate::curlio::CREDENTIAL_GATE,
+        observer: super::test_support::demux_observer(), carry: None,
+    };
+    let acquisition = SegmentAcquisition::for_cursor(None, super::test_support::demux_observer());
+    let result = unsafe {
+        hls_demux_segment(&segment, &auth, &mut clock, p.run.video_lane(), &mut net, "aac", acquisition)
+    };
+    plx_net::stream::http_close(&mut *hs);
+    check(&result.unwrap().aus.iter().filter(|au| au.es == 2).map(|au| au.pts_ns).collect::<Vec<_>>());
+}
