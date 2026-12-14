@@ -793,6 +793,8 @@ fn enqueue_seek(ps: &mut crate::route::PlaybackSession, pa: &mut adapter::Player
 /// were acquired, four rung commits landed, and the loop held 60 fps for another 84 seconds. The
 /// stream was fine; only the app's account of it was stuck.
 ///
+/// The pump also takes and abandons a pending seek whose metadata never arrived, unless a
+/// speed reload must go ahead. Taking it first clears the pending slot and the Feed gate.
 /// A flag set by the requester and cleared only on the success path is a wedge waiting to happen.
 /// This exists so every give-up path can say so in one word, rather than each remembering a store
 /// — which is the arrangement that failed. Since the move into the readout the flag is not stored

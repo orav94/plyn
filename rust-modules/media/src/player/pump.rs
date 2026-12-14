@@ -1865,15 +1865,31 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // only and seek by RESTARTING the transcode at a time &offset (below). Direct-play
     // seeks in place via av_seek.
     let is_transcode = crate::route::is_transcoding(ps);
-    if pa.pending_seek_ready(seek_reloads(seek_mode(ps)))
-        && t >= 0
+    // Coalesce until the engine can accept the seek. Neither a flight nor
+    // Original recovery may lose its target to the metadata timeout.
+    let ready = t >= 0
+        && pa.pending_seek_ready(seek_reloads(seek_mode(ps)))
         && !crate::route::original_recovery_pending()
-        && !crate::route::flight_outstanding() // see the SEEK_STUCK_MS branch's doc above
-        // coalesce: don't stack in-place seeks. Not in `Reload` mode: a refused native `Seek`
-        // leaves the engine flushed and re-posts the target for exactly this branch to reload at.
-        && super::duration_ns(ps).unwrap_or(0) > 0
-        && (is_transcode || ps.readout().raw().file_size > 0)
-    {
+        && !crate::route::flight_outstanding();
+    let blocked = ready && super::seek_blocker(ps).is_some();
+    let waiting = ps.attempt_view().attempt()
+        .filter(|_| blocked && super::is_started(ps) == Some(true))
+        .map(|attempt| (attempt.contract_id(), ps.readout().seek_epoch()));
+    if pa.blocked_seek_due(waiting, now, seek_stuck_budget_ms(crate::route::is_relayed(ps))) {
+        // Take both pending copies first. Abandonment settles the display
+        // epoch but does not itself reopen the Feed gate.
+        super::take_pending_seek(ps, pa);
+        if ps.readout().rate_reload() {
+            ps.step_readout(super::readout::ReadoutEvent::RateReloadTaken);
+            crate::route::commit_user_seek();
+            own_seek_under_pause(ps, pa, t);
+            settle_reload(super::engine::reload_at(ps, pa, t), "speed reload without seek metadata", ps);
+            return;
+        }
+        super::log("seek: metadata unavailable, abandoning pending seek");
+        super::abandon_seek(ps, pa);
+    }
+    if ready && !blocked {
         // Taken here so BOTH branches consume this seek's requests; the feed's copy goes with it.
         let coalesced = super::take_pending_seek(ps, pa).map_or(0, |taken| taken.coalesced);
         // Consumed by whichever branch lands this seek: a transcode seek is a fresh Load anyway.
