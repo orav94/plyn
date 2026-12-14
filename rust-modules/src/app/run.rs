@@ -9474,6 +9474,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
     include!("run_relay_cross_tests.rs");
     include!("run_reload_door_tests.rs");
     include!("run_reload_door2_tests.rs");
+    include!("run_reload_door_b_tests.rs");
     include!("run_round2_cross_tests.rs");
     mod watch_party_player_rig {
         include!("watch_party_player_rig_tests.rs");
