@@ -29,7 +29,7 @@ mod seek_door {
         FEED_SHARED.seen_frame.store(true, Ordering::Release);
         poll_until("stable", || {
             relay_step(&mut rig, &mut t);
-            route::control_phase_label() == "Stable"
+            route::control_phase_label() == "Stable" && !rig.app.player.session.readout().raw().load.loading()
         });
         let ps = &rig.app.player.session;
         assert!(!route::is_relayed(ps) && !route::is_transcoding(ps));
@@ -98,6 +98,70 @@ mod seek_door {
             let cmd = PlaybackCommand::SeekTo { offset_ms: END / 1_000_000 + 600_000 };
             unsafe { execute_companion_effects(app, &fr, vec![CompanionEffect::Playback(cmd)]) };
             assert_eq!(FEED_TX.seek_to_ns.load(Ordering::Relaxed), END);
+        });
+    }
+
+    fn before_start(rig: &mut Rig) {
+        // Present the pre-start snapshot at the door. Restore the real
+        // start fact before playback_tick checks whether to run the pump.
+        let ps = &mut rig.app.player.session;
+        publish_feed_fixture_facts(ps, |facts| facts.started = Some(false));
+        assert!(rig.app.adapters.player.request_seek(ps, TARGET));
+        assert_eq!(player::seek_pending(ps), Some(TARGET));
+        assert_eq!(FEED_TX.seek_to_ns.load(Ordering::Relaxed), TARGET);
+        player::publish_feed_sample_for_test(ps, &mut rig.app.adapters.player);
+        assert_eq!(is_started(ps), Some(true));
+    }
+
+    #[test]
+    fn before_start_waits_for_duration() {
+        direct(0, 100_000, |rig, mut t| {
+            before_start(rig);
+            relay_step(rig, &mut t);
+            assert_eq!(player::seek_pending(&rig.app.player.session), Some(TARGET));
+            FEED_SHARED.duration_ns.store(END, Ordering::Relaxed);
+            for _ in 0..20 {
+                relay_step(rig, &mut t);
+                if player::seek_pending(&rig.app.player.session).is_none() {
+                    break;
+                }
+            }
+            assert_eq!(player::seek_pending(&rig.app.player.session), None);
+            assert_eq!(FEED_TX.seek_to_ns.load(Ordering::Relaxed), -1);
+            assert_eq!(FEED_SHARED.seek_to_ns.load(Ordering::Relaxed), TARGET);
+        });
+    }
+
+    #[test]
+    fn missing_metadata_after_start_releases_both_seek_gates() {
+        direct(0, 100_000, |rig, mut t| {
+            before_start(rig);
+            for _ in 0..100 {
+                relay_step(rig, &mut t);
+            }
+            let ps = &rig.app.player.session;
+            assert_eq!(player::seek_pending(ps), None);
+            assert_eq!(FEED_TX.seek_to_ns.load(Ordering::Relaxed), -1);
+            assert!(!ps.readout().seeking());
+            assert_eq!(player::playpos_ns(ps), Some(AT));
+        });
+    }
+
+    #[test]
+    fn mandatory_speed_reload_survives_missing_metadata() {
+        direct(0, 100_000, |rig, mut t| {
+            let ps = &mut rig.app.player.session;
+            let old = ps.attempt_view().attempt().unwrap();
+            ps.step_readout(player::readout::ReadoutEvent::SpeedRefused);
+            before_start(rig);
+            for _ in 0..100 {
+                relay_step(rig, &mut t);
+            }
+            let ps = &rig.app.player.session;
+            assert_eq!(player::seek_pending(ps), None);
+            assert!(!ps.readout().rate_reload());
+            assert_eq!(player::play_rate_permille(ps), 1000);
+            assert_ne!(ps.attempt_view().attempt(), Some(old));
         });
     }
 }
