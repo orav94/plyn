@@ -798,11 +798,16 @@ mod tests {
         });
     }
 
-    /// **End to end through the bundled FFmpeg**: a generated 5 s MKV with one SRT cue at 1.0 s is
-    /// side-read over a local HTTP listener with the clock `offset 2 s`, `disp_base 1 s`, so the
-    /// assumed mapping gives `delta = +1 s` and the cue must land at 0.0 s in the store.
-    ///
-    fn side_movie(seconds: usize, gop: &str) -> Vec<u8> {
+    #[test]
+    fn scan_budget_allows_a_busy_gop_and_bounds_bad_rates() {
+        assert_eq!(scan_budget(0), 16 * 1024 * 1024);
+        assert_eq!(scan_budget(1), 16 * 1024 * 1024);
+        assert_eq!(scan_budget(1500), 45_000_000);
+        assert_eq!(scan_budget(u32::MAX), 256 * 1024 * 1024);
+    }
+
+    /// Generate a Part with one identifiable cue per second and a controlled keyframe interval.
+    fn side_movie(seconds: usize, gop: &str, size: &str, crf: &str) -> Vec<u8> {
         let dir = std::env::temp_dir().join(format!("plx-side-pauses-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut text = String::new();
@@ -813,8 +818,8 @@ mod tests {
         std::fs::write(dir.join("t.srt"), text).unwrap();
         let status = std::process::Command::new("ffmpeg")
             .current_dir(&dir)
-            .args(["-y", "-v", "error", "-f", "lavfi", "-i", &format!("testsrc2=s=320x180:r=10:d={seconds}")])
-            .args(["-i", "t.srt", "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-crf", "17"])
+            .args(["-y", "-v", "error", "-f", "lavfi", "-i", &format!("testsrc2=s={size}:r=10:d={seconds}")])
+            .args(["-i", "t.srt", "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-crf", crf])
             .args(["-g", gop, "-sc_threshold", "0", "-c:s", "srt", "out.mkv"])
             .status().unwrap();
         assert!(status.success());
@@ -833,7 +838,7 @@ mod tests {
 
         let _g = plx_base::testlock::serial();
         let _ffmpeg = plx_media_codecs::host_test_support::bind_host_ffmpeg();
-        let body = side_movie(100, "10");
+        let body = side_movie(100, "10", "320x180", "17");
         // Leave a few seconds buffered beyond each park, but never the next pause's cue.
         let ends = [16, 36, 56, 76].map(|t| {
             let tag = format!("cue-{t:03}");
@@ -897,7 +902,8 @@ mod tests {
     fn one_keyframe_scan_stops_well_before_the_end_of_the_movie() {
         let _g = plx_base::testlock::serial();
         let _ffmpeg = plx_media_codecs::host_test_support::bind_host_ffmpeg();
-        let body = side_movie(60, "100000");
+        // Lossless video puts more than the 16 MiB floor before the 25 s time boundary.
+        let body = side_movie(60, "100000", "1600x900", "0");
         let len = body.len();
         static STOP: AtomicBool = AtomicBool::new(false);
         STOP.store(false, Ordering::Release);
@@ -914,13 +920,18 @@ mod tests {
             log.split_whitespace().find_map(|s| s.strip_prefix("scan_bytes=")).unwrap().parse::<usize>().unwrap()
         });
         let bytes = scan(1);
-        let by_time = scan(0); // The unknown-rate budget exceeds the file. A non-key must stop it.
+        let by_time = scan(4000); // The budget exceeds the file. A non-key must stop it.
+        eprintln!("budget scan_bytes={bytes} timestamp scan_bytes={by_time} file={len}");
         STOP.store(true, Ordering::Release);
         server.join().unwrap();
-        assert!(by_time > bytes && by_time < len / 2, "scan_bytes={by_time} file={len}");
-        assert!(bytes > 0 && bytes <= 1024 * 1024 && bytes < len / 2, "scan_bytes={bytes} file={len}");
+        assert!(by_time > 16 * 1024 * 1024 && by_time < len / 2, "scan_bytes={by_time} file={len}");
+        assert!(bytes > 15 * 1024 * 1024 && bytes <= 16 * 1024 * 1024 && bytes < len / 2, "scan_bytes={bytes} file={len}");
     }
 
+    /// **End to end through the bundled FFmpeg**: a generated 5 s MKV with one SRT cue at 1.0 s is
+    /// side-read over a local HTTP listener with the clock `offset 2 s`, `disp_base 1 s`, so the
+    /// assumed mapping gives `delta = +1 s` and the cue must land at 0.0 s in the store.
+    ///
     /// Needs the host build of the bundled FFmpeg and a system `ffmpeg` to generate the fixture.
     /// `make check-ffmpeg` stages its libraries and runs this test.
     #[test]
