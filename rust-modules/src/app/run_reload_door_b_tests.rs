@@ -41,6 +41,10 @@ mod reload_door_b {
 
     fn key(rig: &mut Rig, t: &mut u32, code: u32) {
         use plx_machine::machine::{InputKind, Key};
+        // The screen reads the published playback, including the duration a jump requires.
+        let app = &mut rig.app;
+        publish_frame(&mut app.runtime.bridge(&mut app.bridge), &app.player.session, true,
+            app.adapters.player.backend_viewer_paused());
         let at = plx_ui::fixture::tick(*t + 16);
         let mut tap = [plx_ui::fixture::key(Key::Other, at), plx_ui::fixture::key_up(Key::Other, at)];
         for event in &mut tap {
@@ -61,9 +65,10 @@ mod reload_door_b {
         let mut t = picture(&mut rig);
         rig.hold_answers();
         flip(&mut rig);
-        for _ in 0..3 {
-            key(&mut rig, &mut t, 451); // Fast Forward
-        }
+        let before = route::skip_interval();
+        route::restore_skip_interval(route::SkipInterval::Seconds30);
+        key(&mut rig, &mut t, plx_ui::consts::WCODE_FASTFORWARD);
+        route::restore_skip_interval(before);
         key(&mut rig, &mut t, 72); // Pause
         let goal = AT + 30_000_000_000;
         let ps = &rig.app.player.session;
