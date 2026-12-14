@@ -253,12 +253,20 @@ static RETRANSCODE_CLAIM_LANDED: AtomicBool = AtomicBool::new(false);
 pub(super) fn post_claim_landing(landing: RetranscodeClaimLanding) {
     let replaced = {
         let mut slot = RETRANSCODE_CLAIM_SLOT.lock().unwrap_or_else(|e| e.into_inner());
-        let replaced = slot.replace(landing);
-        RETRANSCODE_CLAIM_LANDED.store(true, Ordering::Release);
-        replaced
+        // A suspended worker can finish AFTER its replacement. All owners draw
+        // from next_action. Compare their wrapping serials under the slot lock,
+        // without nesting the control lock or racing a check before publication.
+        if slot.as_ref().is_some_and(|posted| {
+            (landing.owner.serial().wrapping_sub(posted.owner.serial()) as i64) < 0
+        }) {
+            Some(landing)
+        } else {
+            let replaced = slot.replace(landing);
+            RETRANSCODE_CLAIM_LANDED.store(true, Ordering::Release);
+            replaced
+        }
     };
-    // A landing nobody drained (its pump stopped, or the Engine went away) is stale by now; the
-    // newest flight owns the slot, and what the old one registered must not run on unowned.
+    // Retire the older worker's resources outside the lock, in either order.
     if let Some(old) = replaced {
         old.result.discard();
     }
@@ -936,4 +944,34 @@ fn install_claim_landing(
         selection.settle(ps, !matches!(tail, ClaimTail::Rejected(_)));
     }
     (action, tail)
+}
+
+#[cfg(test)]
+#[test]
+fn app_switch_late_resume_cannot_displace_the_foreground_answer() {
+    let _serial = plx_base::testlock::serial();
+    let ps = PlaybackSession::default();
+    reset_player_control_for_test(&ps);
+    let resume = || {
+        let ticket = begin_route_start().unwrap();
+        begin_resume_flight(ticket.serial, 12_000_000_000);
+        RetranscodeClaimLanding {
+            owner: FlightOwner::Recovery(ticket),
+            pending_seek: -1,
+            user_target: 12_000_000_000,
+            result: RetranscodeClaimResult::Rejected("fixture"),
+            selection: None,
+        }
+    };
+    let old = resume();
+    begin_engine_teardown(true);
+    let foreground = resume();
+    let current = foreground.owner.serial();
+    assert!(flight_is_current(current));
+    assert!(!flight_is_current(old.owner.serial()));
+    post_claim_landing(foreground);
+    post_claim_landing(old);
+    let delivered = take_claim_landing().map(|l| l.owner.serial());
+    reset_player_control_for_test(&ps);
+    assert_eq!(delivered, Some(current), "the foreground would wait in Preparing forever");
 }

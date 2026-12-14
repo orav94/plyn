@@ -1500,7 +1500,7 @@ pub(crate) fn hold_return_to_home(
 }
 
 /// What the loop remembers about the return hold: the fence count the last refetch was issued
-/// against (an exit that announced no stop is not held for), the source of the item that was
+/// against (a park pause as well as a stop advances it), the source of the item that was
 /// played (the one read waited for), when the hold was armed (for the log line), and the input a
 /// key press that ended the hold kept out of the frame that released the dip.
 pub(crate) struct ReturnHold {
@@ -1522,7 +1522,7 @@ impl Default for ReturnHold {
 }
 
 impl ReturnHold {
-    /// The refetch the hold waits for has been issued: stops announced so far are accounted for.
+    /// The refetch the hold waits for has been issued: stops and park pauses so far are accounted for.
     pub(crate) fn refetch_issued(&mut self) {
         self.stops_seen = plx_media::route::timeline_stops_announced();
     }
@@ -1544,7 +1544,7 @@ fn acts_on_the_new_screen(event: &plx_machine::machine::InputEvent<u32>) -> bool
 }
 
 /// The input half of the return hold, once a frame before the container's frame: hand back the
-/// input a releasing press kept out, arm the hold for an exit that reported a stop, and release it
+/// input a releasing press kept out, arm the hold if a stop or park pause was announced, and release it
 /// on a fresh press. The press that releases it is held out of THIS frame whole: the dip crosses
 /// its floor in this frame's tick, after input was delivered, so the page that would take the batch
 /// is still the player. It is delivered on the next frame, when Home owns input.
@@ -2079,6 +2079,24 @@ pub(crate) fn key_pause(
         plx_screens::registry::AppMsg::PlayerExtendHud { now, duration_ms: HUD_LINGER_MS });
 }
 
+/// A foreground claim with no reusable route keeps its exact target. An
+/// already accepted successor owns the ordinary landing instead.
+pub(super) fn resolve_parked_request(
+    ps: &mut plx_media::route::PlaybackSession,
+    meta: &mut plx_data::stores::metadata::MetadataStore,
+    resume_ns: i64,
+    clock: super::lifecycle::ForegroundClock,
+) -> bool {
+    if plx_media::route::play_pending() {
+        return true;
+    }
+    let accepted = plx_media::route::reissue_parked_request(ps, meta, resume_ns);
+    if accepted {
+        ps.set_reconfigure_pause_goal(clock == super::lifecycle::ForegroundClock::Paused);
+    }
+    accepted
+}
+
 /// PLAY — off the player route it starts the buffer-feed and enters the player; on it, it un-pauses.
 pub(crate) unsafe fn key_play(
     ps: &mut plx_media::route::PlaybackSession,
@@ -2104,7 +2122,11 @@ pub(crate) unsafe fn key_play(
         input,
         &mut PlayerForegroundActuator { pa, repause_at },
     );
-    if matches!(activation, ForegroundActivation::Launched) {
+    if let ForegroundActivation::Resolve { resume_ns, clock } = activation {
+        if !resolve_parked_request(ps, bridge.metadata_mut(), resume_ns, clock) {
+            return_from_player(pages);
+        }
+    } else if matches!(activation, ForegroundActivation::Launched) {
         // **A suspended session keeps its ORIGIN, and now it keeps its ENTRY too.** The lifecycle
         // arm used to force the route to Home, which retired the player entry and the page under
         // it; a park moves no page at all, so the only thing left to do here is put the player

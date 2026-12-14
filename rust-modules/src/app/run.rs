@@ -2155,10 +2155,10 @@ unsafe fn ingest_wheel(app: &mut App, dy: i32) {
     }
 }
 
-/// Park the playing session for a later restore at the same spot: save its intended position and
-/// clock, drop the Engine, keep the session and the page stack. An app switch does this, and so
-/// does the pipeline taking the video decoder back ([`park_on_decoder_release`]); the restore is
-/// the foreground lifecycle's claim either way.
+/// Preserve the page stack and the intended position. A request interrupted
+/// before its first route gets a fresh resolve on return. For a started play
+/// the ordered worker reports the saved position as paused after the Engine
+/// releases its timeline lease. Both kinds of park use the foreground claim.
 fn park_playback(app: &mut App) {
     // INTENDED, not published: this snapshot is the only thing the foreground
     // restore has, and `suspend_bufferfeed` below drops the pending seek target
@@ -2168,10 +2168,25 @@ fn park_playback(app: &mut App) {
     let saved_ns = intended_pos(&mut app.player.session);
     // The transport is read HERE, as the viewer sees it (a claim's presentation hold keeps a pause
     // that is the hold's loan, not the viewer's): the machine reads no global.
-    let _ = app.player.lifecycle.step(
-        &ForegroundEvent::Park { saved_ns, viewer_paused: viewer_paused_for(&app.player.session, &app.adapters.player) },
-        &mut Vec::new(),
-    );
+    let ps = &app.player.session;
+    // A cancelled first resolve has no route to reload. The descriptor survives
+    // cancel_play, but its generation and pending resume do not. A re-plan over
+    // a live play still parks the outgoing route (including URL-less URI).
+    let park = if plx_media::route::play_pending() && !plx_media::route::has_url(ps)
+        && !app.adapters.player.playback_needs_teardown(ps) {
+        ForegroundEvent::ParkRequest {
+            resume_ns: plx_media::route::unpresented_resume_ns(ps),
+            viewer_paused: ps.reconfigure_pause_goal().unwrap_or(false),
+        }
+    } else {
+        let viewer_paused = viewer_paused_for(ps, &app.adapters.player);
+        match plx_media::route::park_report_duration_ns(ps) {
+            Some(duration_ns) => ForegroundEvent::ParkStarted { saved_ns, viewer_paused, duration_ns },
+            None => ForegroundEvent::Park { saved_ns, viewer_paused },
+        }
+    };
+    let mut fx = Vec::new();
+    let _ = app.player.lifecycle.step(&park, &mut fx);
     // The session is preserved for the foreground reload, so
     // this is the RELOAD half of the reset — the in-flight gesture goes, the transport's
     // timer and the countdown stay. It is spelled as a delivery to the owner because
@@ -2184,10 +2199,15 @@ fn park_playback(app: &mut App) {
     // Also retire the resolve generation: its worker may finish after backgrounding,
     // including before the accepted start's Player page has ever mounted.
     plx_media::route::cancel_play(&mut app.player.session);
+    for effect in fx {
+        if let plx_media::player::lifecycle::ForegroundEffect::ReportPaused { saved_ns, duration_ns } = effect {
+            plx_media::route::report_parked(&app.player.session, saved_ns, duration_ns);
+        }
+    }
 }
 
 /// **The pipeline took the video decoder back** (`player::take_decoder_revoked`): park the session
-/// as an app switch would, and leave the restore to the viewer's next press
+/// as an app switch would, including its paused report. Leave the restore to the viewer's next press
 /// ([`claim_press_after_decoder_release`]). Measured 2026-10-13 on the dev set: a paused direct play
 /// left until the screensaver came on lost its decoder with NO `LIFECYCLE: background`, and the
 /// dead pipeline refused every Play after it, so the only way back was closing the app. Not
@@ -2280,9 +2300,9 @@ fn claim_press_after_decoder_release(app: &mut App, press: WakePress) -> bool {
     true
 }
 
-/// Claim the parked session's foreground Load with `input` and, when it launches, mount the
-/// player ([`finish_foreground_launch`]). `true` when the Load launched.
-fn claim_parked_foreground(app: &mut App, input: ForegroundInput) -> bool {
+/// Launch links arbitrate before a DID claim. A fresh resolve hands the
+/// retained page to the usual landing arm, or exits if the door refuses.
+fn claim_foreground(app: &mut App, input: ForegroundInput) -> ForegroundActivation {
     let activation = drive_foreground(
         &mut app.player.lifecycle,
         &mut app.player.session,
@@ -2292,6 +2312,21 @@ fn claim_parked_foreground(app: &mut App, input: ForegroundInput) -> bool {
             repause_at: &mut app.repause_at,
         },
     );
+    if let ForegroundActivation::Resolve { resume_ns, clock } = activation {
+        if !super::playback::resolve_parked_request(&mut app.player.session,
+            app.runtime.metadata_mut(), resume_ns, clock) {
+            super::playback::exit_player(&mut app.player, &mut app.adapters.player,
+                &mut app.repause_at, &mut app.refresh_hubs, &mut app.pages);
+        }
+        return ForegroundActivation::Handled;
+    }
+    activation
+}
+
+/// Claim the parked session's foreground Load with `input` and, when it launches, mount the
+/// player ([`finish_foreground_launch`]). `true` when the Load launched.
+fn claim_parked_foreground(app: &mut App, input: ForegroundInput) -> bool {
+    let activation = claim_foreground(app, input);
     let launched = matches!(activation, ForegroundActivation::Launched);
     if launched {
         finish_foreground_launch(app);
@@ -2350,15 +2385,7 @@ fn did_foreground_with_link(app: &mut App) -> ForegroundActivation {
     } else {
         ForegroundInput::DidForeground
     };
-    let activation = drive_foreground(
-        &mut app.player.lifecycle,
-        &mut app.player.session,
-        input,
-        &mut PlayerForegroundActuator {
-            pa: &mut app.adapters.player,
-            repause_at: &mut app.repause_at,
-        },
-    );
+    let activation = claim_foreground(app, input);
     super::deeplink::perform_all(
         outs,
         &mut app.pages,
@@ -9490,6 +9517,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
     include!("run_relay_rig.rs");
     include!("run_stop_chain_tests.rs");
     include!("run_relay_close_tests.rs");
+    include!("run_app_switch_tests.rs");
     include!("run_outage_tests.rs");
     include!("run_seek_door_tests.rs");
     include!("run_relay_bounded_tests.rs");

@@ -1728,7 +1728,11 @@ every thin back-edge with `file:line` (the work list for breaking it up); `--dot
   events — `0x103`/`0x104` (will/did enter **background**) and `0x105`/`0x106` (will/did enter
   **foreground**). On background during playback the loop **suspends the buffer-feed** (preserving the
   session) and **PARKS the page stack**: `Dispatcher::suspend`, which sends `ScreenEvent::Suspend`
-  down every mounted body and moves nothing. **It used to drop to Home and that was a bug**, fixed
+  down every mounted body and moves nothing. A started play with a duration queues its saved
+  position as `paused` on the ordered stop worker. Home during a first resolve cancels the worker's
+  landing and keeps the request. The DID foreground claim resolves it again at its requested
+  offset or leaves Player if the request cannot start.
+  **It used to drop to Home and that was a bug**, fixed
   by restructure phase 12 (D1): writing `route = Home` turned into a `Root(Home)` that RETIRED the
   player entry and the page it was launched from, so `0x106` minted a fresh player over a stack
   that was now just Home. Nothing noticed while the two things that would have — the playback

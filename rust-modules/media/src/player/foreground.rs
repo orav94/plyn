@@ -20,6 +20,8 @@ use plx_machine::machine::Handled;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ForegroundActivation {
     Ordinary,
+    /// The app must reissue the parked request or leave the player.
+    Resolve { resume_ns: i64, clock: ForegroundClock },
     Handled,
     Launched,
 }
@@ -82,8 +84,8 @@ struct Run {
     /// Whether the machine consumed the FIRST event; the answers fed back after it are addressed
     /// by id to a state the machine itself just wrote.
     handled: Handled,
-    /// A `Launched` effect ran: an exact attempt is in flight, so the caller mounts Player.
-    launched: bool,
+    /// The synchronous work left for the app, if any.
+    activation: ForegroundActivation,
     /// `started` of the `AfterLoad` which ran, when a Load settled in this run.
     settled: Option<bool>,
 }
@@ -101,7 +103,7 @@ fn run_foreground<A: ForegroundActuator>(
 ) -> Run {
     let mut run = Run {
         handled: Handled::No,
-        launched: false,
+        activation: ForegroundActivation::Handled,
         settled: None,
     };
     let mut fx = Vec::new();
@@ -166,10 +168,12 @@ fn run_foreground<A: ForegroundActuator>(
                 ForegroundEffect::Retire { clock, .. } => {
                     actuator.after_load(ps, None, clock, false);
                 }
-                ForegroundEffect::Launched { .. } => run.launched = true,
-                // `park_pending_foreground_flight`'s: it holds the adapter this loop does not.
-                ForegroundEffect::DropFlight => {
-                    debug_assert!(false, "only the park driver executes DropFlight")
+                ForegroundEffect::Resolve { resume_ns, clock } => {
+                    run.activation = ForegroundActivation::Resolve { resume_ns, clock };
+                }
+                ForegroundEffect::Launched { .. } => run.activation = ForegroundActivation::Launched,
+                ForegroundEffect::DropFlight | ForegroundEffect::ReportPaused { .. } => {
+                    debug_assert!(false, "only the park drivers execute park effects")
                 }
             }
         }
@@ -193,8 +197,7 @@ pub fn drive_foreground<A: ForegroundActuator>(
     let run = run_foreground(lifecycle, ps, actuator, ForegroundEvent::Input(input));
     match run.handled {
         Handled::No => ForegroundActivation::Ordinary,
-        Handled::Yes if run.launched => ForegroundActivation::Launched,
-        Handled::Yes => ForegroundActivation::Handled,
+        Handled::Yes => run.activation,
     }
 }
 
@@ -239,11 +242,7 @@ pub fn poll_foreground_flight<A: ForegroundActuator>(
             FlightLanding::Landed(start) => ForegroundEvent::LoadAnswered { id, start },
         },
     };
-    if run_foreground(lifecycle, ps, actuator, landing).launched {
-        ForegroundActivation::Launched
-    } else {
-        ForegroundActivation::Handled
-    }
+    run_foreground(lifecycle, ps, actuator, landing).activation
 }
 
 /// The OS backgrounded the app again while the machine waits on a flight: drop the flight (its
