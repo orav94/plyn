@@ -59,12 +59,13 @@
 //! them, and an encode's own refusal reads out: it feeds an encoded video and no audio suspect. A Load
 //! the app decoded for never proves a facet, nor does a flight after one (`unprovable`).
 //!
-//! **What the ladder teaches.** A refusal of natively fed audio (`num=200` or the stall) names the
+//! **What the ladder teaches.** A pipeline refusal of natively fed audio (`num=200`) names the
 //! codec, so the same step asks the driver to record it ([`RecoveryEffect::ConfirmRefusal`] with
 //! [`Evidence::Named`]: the install's learner is IO) and then picks its rung; the write is
 //! fire-and-forget, so no answer ever selects a rung (the facet rung is selected by [`suspect`] and
 //! by the loop guard alone: a facet `start` already lacks narrows nothing and gets no flight, so a
-//! stored refusal is never converted twice). A refusal that names nothing (`601`) teaches only
+//! stored refusal is never converted twice). The watchdog's [`Evidence::Stall`] consumes the
+//! native audio edge without a write. Both a stall and a refusal that names nothing (`601`) teach only
 //! through a **proof**: the facet flight of an audio facet landed with PMS answering the converted
 //! lane `transcode` and the other lane `copy`/`directplay` ([`proves`]), and the reload then showed
 //! its first picture ([`State::Proving`], [`Evidence::Proof`]) of a request that had shown none and
@@ -107,6 +108,8 @@ pub enum LoadRefusal {
     Stalled,
     /// Not the pipeline: the demuxer or the transport died before a picture.
     SourceFailed,
+    /// The relay no longer has the session named by its stream URL (HTTP 410).
+    RelayGone,
     /// Not the pipeline and not the stream's bytes: a Live TV playlist brought nothing new for its
     /// whole no-progress allowance (`FeedRaw::live_stalled`). The recording has no input, so no
     /// route that reads that same recording can do better; it only reads out.
@@ -126,7 +129,7 @@ impl LoadRefusal {
     /// failure is the demuxer's or the transport's, and a stalled live playlist the recording's,
     /// not the television's refusal.
     pub fn reports(self) -> bool {
-        !matches!(self, Self::SourceFailed | Self::LiveStalled)
+        !matches!(self, Self::SourceFailed | Self::RelayGone | Self::LiveStalled)
     }
 }
 
@@ -137,6 +140,7 @@ impl std::fmt::Display for LoadRefusal {
             Self::TimedOut => f.write_str("Load timed out"),
             Self::Stalled => f.write_str("native audio stall"),
             Self::SourceFailed => f.write_str("source failed"),
+            Self::RelayGone => f.write_str("relay session gone (410)"),
             Self::LiveStalled => f.write_str("live playlist stalled"),
         }
     }
@@ -246,9 +250,9 @@ pub struct OpenFacts {
     pub auto_original: bool,
     /// No picture has decoded yet in this Engine (`frames == 0`).
     pub no_frames: bool,
-    /// The natively fed audio this failure names: the pipeline refused it (`type=18 num=200`) or
-    /// swallowed it (the stall). `None` when the failure does not name audio. It asks for the
-    /// learner's write ([`RecoveryEffect::ConfirmRefusal`], [`Evidence::Named`]) and selects no rung.
+    /// The native track identified by the pipeline (`type=18 num=200`) or suspected by the
+    /// watchdog. Both ask the driver to consume the edge via [`RecoveryEffect::ConfirmRefusal`].
+    /// Only [`Evidence::Named`] writes immediately. This fact selects no rung.
     pub native_audio: Option<Facet>,
     /// Forced Direct Play (`route::forced_direct_play`): the viewer asked not to convert.
     pub forced: bool,
@@ -269,8 +273,7 @@ pub struct OpenFacts {
     pub video: Option<StreamVideo>,
     /// The play is relayed (`route::is_relayed`): its bytes come from the PC shader relay. What failed
     /// is the relay, not the original, so no rung that asks the server to convert the original
-    /// applies: the play goes to the next player ([`RecoveryEffect::NextPlayer`]), before or after
-    /// its first picture.
+    /// applies. A lost session can be reopened once, before or after the first picture.
     pub relayed: bool,
 }
 
@@ -302,9 +305,9 @@ pub enum RecoveryEvent {
 /// What the driver executes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecoveryEffect {
-    /// Record `facet` as refused on this firmware (the install's learner, which is IO and so the
-    /// driver's): a refusal that named it ([`Evidence::Named`], applied at once) or a facet-clean
-    /// rescue ([`Evidence::Proof`], counted). Fire-and-forget: nothing answers.
+    /// Consume a named refusal or stall, or count a clean rescue. The driver records
+    /// [`Evidence::Named`] immediately and counts [`Evidence::Proof`]. [`Evidence::Stall`]
+    /// alone writes nothing. No answer is expected.
     ConfirmRefusal { facet: Facet, evidence: Evidence },
     /// Fly the HLS rollback of the failed Original trial (`dispatch_rollback_rebase`).
     Rollback,
@@ -344,7 +347,10 @@ pub enum RecoveryEffect {
     NameRefusedAudio { codec: String },
     /// Fail the Engine for good and show the failure read-out.
     ShowError { refusal: LoadRefusal },
-    /// **A relayed play failed** ([`OpenFacts::relayed`]): release it and continue the same play
+    /// Resolve the same request silently through the relay once after HTTP 410.
+    /// `played` selects the same position rule as [`Self::NextPlayer`].
+    ReopenRelay { played: bool },
+    /// **A relayed play failed without a reopen left or applicable** ([`OpenFacts::relayed`]): release it and continue the same play
     /// request on the next player (Experimental or Standard, as the request's backend policy and the
     /// viewer's fallback setting allow), at the position it reached. `played` says whether this Engine
     /// had shown a picture (the failure is then a runtime one, resumed at the playhead; otherwise the
@@ -376,8 +382,10 @@ pub struct Recovered {
 /// What a [`RecoveryEffect::ConfirmRefusal`] rests on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Evidence {
-    /// The refusal names the codec (`num=200` or the stall; `OpenFacts::native_audio`).
+    /// The pipeline names the codec (`num=200` with native audio).
     Named,
+    /// The watchdog suspects the native track. Consume the edge without learning.
+    Stall,
     /// A facet-clean rescue: the facet flight changed only that facet and its reload showed a picture.
     Proof,
 }
@@ -432,7 +440,16 @@ enum RecoveryDecision {
     Decode(Facet),
     Encode { audio: Option<Facet>, video: Option<Facet> },
     Error { codec: Option<String> },
+    ReopenRelay,
     NextPlayer,
+}
+
+/// The last relay decision travels with the request through Engine release.
+/// Only a request with no previous handoff can reopen a lost session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RelayHandoff {
+    Reopen,
+    Fallback,
 }
 
 /// The ladder for one play request. See the module doc.
@@ -459,6 +476,7 @@ pub struct OpenRecovery {
     /// The Live TV rung is spent: a channel is converted once per request, so a conversion that
     /// fails reads out instead of asking the server for another one.
     live_spent: bool,
+    relay_handoff: Option<RelayHandoff>,
     /// A refused attempt was an app decode: a later clean landing proves nothing about any facet.
     unprovable: bool,
     /// The request's first refusal that [`LoadRefusal::reports`], with the stream it named; kept for
@@ -499,6 +517,11 @@ fn attempt_for(start: &Caps, excluded: &Excluded, in_app: Option<&str>) -> Caps 
 }
 
 impl OpenRecovery {
+    /// Read by the released relay attempt's drain, after validating the attempt.
+    pub(crate) fn reopening_relay(&self) -> bool {
+        self.relay_handoff == Some(RelayHandoff::Reopen)
+    }
+
     /// A fresh request on `start`.
     pub fn new(start: Arc<Caps>) -> Self {
         Self {
@@ -509,6 +532,7 @@ impl OpenRecovery {
             pictured: false,
             in_app: None,
             live_spent: false,
+            relay_handoff: None,
             unprovable: false,
             refused: None,
             rescue: None,
@@ -527,7 +551,8 @@ impl OpenRecovery {
                     return Handled::No;
                 }
                 if let Some(facet) = &facts.native_audio {
-                    fx.push(RecoveryEffect::ConfirmRefusal { facet: facet.clone(), evidence: Evidence::Named });
+                    let evidence = if *refusal == LoadRefusal::Stalled { Evidence::Stall } else { Evidence::Named };
+                    fx.push(RecoveryEffect::ConfirmRefusal { facet: facet.clone(), evidence });
                 }
                 (*refusal, facts, self.decide(*refusal, facts), true)
             }
@@ -665,12 +690,19 @@ impl OpenRecovery {
                 self.state = State::Failed;
                 self.rescue = None;
             }
-            RecoveryDecision::NextPlayer => {
+            RecoveryDecision::ReopenRelay | RecoveryDecision::NextPlayer => {
                 // The next player's open is a new open of the same request, ruled on normally.
                 // `played` is the REQUEST's picture, not this Engine's: a seek or a reload zeroes
                 // the Engine's frames, and a relay that fails in that window still resumes where
                 // the viewer was, not at the request's start.
-                fx.push(RecoveryEffect::NextPlayer { refusal, played: self.pictured || !facts.no_frames });
+                let played = self.pictured || !facts.no_frames;
+                if matches!(decision, RecoveryDecision::ReopenRelay) {
+                    self.relay_handoff = Some(RelayHandoff::Reopen);
+                    fx.push(RecoveryEffect::ReopenRelay { played });
+                } else {
+                    self.relay_handoff = Some(RelayHandoff::Fallback);
+                    fx.push(RecoveryEffect::NextPlayer { refusal, played });
+                }
                 self.state = State::Opening;
                 self.rescue = None;
             }
@@ -782,7 +814,11 @@ impl OpenRecovery {
     fn decide(&self, refusal: LoadRefusal, facts: &OpenFacts) -> RecoveryDecision {
         if facts.relayed {
             // The relay failed, not the original: no conversion of the original is the answer.
-            return RecoveryDecision::NextPlayer;
+            return if refusal == LoadRefusal::RelayGone && self.relay_handoff.is_none() {
+                RecoveryDecision::ReopenRelay
+            } else {
+                RecoveryDecision::NextPlayer
+            };
         }
         if facts.live {
             // Conversion reads the same tuner session. A stalled playlist has no input to convert.
@@ -843,8 +879,10 @@ impl OpenRecovery {
     ///
     /// | state | event | effects, next state |
     /// |---|---|---|
-    /// | `Opening`, `Proving`, `Playing` | `Refused`, facts name native audio `f` | `ConfirmRefusal{f, Named}`, then the ladder's effect; the ladder's state |
-    /// | `Opening`, `Proving`, `Playing` | `Refused`, facts `relayed` | `NextPlayer{refusal, played: !no_frames}` (after any `ConfirmRefusal`); `Opening` |
+    /// | `Opening`, `Proving`, `Playing` | `Refused` with `Stalled`, native audio `f` | `ConfirmRefusal{f, Stall}` (no write), then the ladder's effect and state |
+    /// | `Opening`, `Proving`, `Playing` | `Refused`, pipeline names native audio `f` | `ConfirmRefusal{f, Named}`, then the ladder's effect; the ladder's state |
+    /// | `Opening`, `Proving`, `Playing` | `Refused`, facts `relayed`, first `RelayGone` | `ReopenRelay{played}`, spend the reopen; `Opening` |
+    /// | `Opening`, `Proving`, `Playing` | `Refused`, otherwise `relayed` | `NextPlayer{refusal, played}` (after any `ConfirmRefusal`); `Opening` |
     /// | `Opening`, `Proving`, `Playing` | `Refused`, otherwise | the ladder below (`Playing` and `Opening` rule alike: the facts say which Engine failed; a pending proof is dropped) |
     /// | `Flight{Facet}` | `FlightLanded{lanes}`, an excluded facet [`proves`] (an audio facet only), no picture yet in the request | none; `Proving{that facet}` |
     /// | `Flight{Facet}` | `FlightLanded{..}`, otherwise | none; `Opening` (the reload re-enters the open) |
@@ -858,7 +896,7 @@ impl OpenRecovery {
     /// | `Proving`, after its reload | `LoadStarted` | none; `Opening` (a foreign Load: the proof is dropped) |
     /// | `Flight`, `Failed` | `LoadStarted` | none; `Opening`, `flights` and the excluded facets kept, the rung forgotten |
     ///
-    /// The ladder: `relayed` -> `NextPlayer` (`Opening`; nothing spent, before or after a picture); else `pending_original` -> `Rollback`; else `forced` -> `DecodeInApp` (at most two channels) or `ShowError`; else a pipeline
+    /// The ladder: `relayed` -> `ReopenRelay` once for a lost session, otherwise `NextPlayer` (both use the request's picture history); else `pending_original` -> `Rollback`; else `forced` -> `DecodeInApp` (at most two channels) or `ShowError`; else a pipeline
     /// refusal, of an Engine with no picture (`no_frames`), of a [`suspect`] stream which narrows the
     /// attempt (the audio outside `aac`/`ac3`/`eac3`; else, for a numbered refusal of a play that is
     /// not a cold Auto Original, the source's video), with no flight spent -> `ConvertFacet`; else
@@ -1043,6 +1081,10 @@ mod tests {
 
     fn proof(facet: Facet) -> RecoveryEffect {
         RecoveryEffect::ConfirmRefusal { facet, evidence: Evidence::Proof }
+    }
+
+    fn stall(facet: Facet) -> RecoveryEffect {
+        RecoveryEffect::ConfirmRefusal { facet, evidence: Evidence::Stall }
     }
 
     fn named(facet: Facet) -> RecoveryEffect {
@@ -2111,8 +2153,8 @@ mod tests {
             run(&mut m, refused(LoadRefusal::Stalled, names_opus(facts(false, auto, true)))).1
         };
         let read_out = RecoveryEffect::ShowError { refusal: LoadRefusal::Stalled };
-        assert_eq!(stalled(false), [named(opus6()), read_out], "the write is asked for, the rung is the read-out");
-        assert_eq!(stalled(true), [named(opus6()), RecoveryEffect::StartAutoHls]);
+        assert_eq!(stalled(false), [stall(opus6()), read_out], "the stall edge is taken, the rung is the read-out");
+        assert_eq!(stalled(true), [stall(opus6()), RecoveryEffect::StartAutoHls]);
     }
 
     #[test]
@@ -2235,9 +2277,9 @@ mod tests {
             let mut m = OpenRecovery::new(Arc::new(opus_start().without(&opus6())));
             run(&mut m, refused(LoadRefusal::Stalled, names_opus(facts(pending, auto, true)))).1
         };
-        assert_eq!(stalled(false, false), [named(opus6()), RecoveryEffect::ShowError { refusal: LoadRefusal::Stalled }]);
-        assert_eq!(stalled(true, false), [named(opus6()), RecoveryEffect::Rollback]);
-        assert_eq!(stalled(false, true), [named(opus6()), RecoveryEffect::StartAutoHls]);
+        assert_eq!(stalled(false, false), [stall(opus6()), RecoveryEffect::ShowError { refusal: LoadRefusal::Stalled }]);
+        assert_eq!(stalled(true, false), [stall(opus6()), RecoveryEffect::Rollback]);
+        assert_eq!(stalled(false, true), [stall(opus6()), RecoveryEffect::StartAutoHls]);
     }
 
     /// A machine in each state, built through its own events: `Opening`, `Proving` (the facet flight
@@ -2566,7 +2608,7 @@ mod tests {
     fn a_named_native_audio_refusal_reports_that_audio() {
         let mut m = OpenRecovery::new(opus_start());
         let (_, fx) = run(&mut m, refused(LoadRefusal::Stalled, names_opus(facts(false, false, true))));
-        assert_eq!(fx, [named(opus6()), RecoveryEffect::ConvertFacet { facet: opus6(), flight: 1 }]);
+        assert_eq!(fx, [stall(opus6()), RecoveryEffect::ConvertFacet { facet: opus6(), flight: 1 }]);
         run(&mut m, landed());
         let (_, fx) = run(&mut m, RecoveryEvent::FirstPicture);
         assert_eq!(fx, [recovered(Rung::Facet, LoadRefusal::Stalled, Some(opus6()))]);
@@ -2616,7 +2658,26 @@ mod tests {
         OpenFacts { relayed: true, ..f }
     }
 
-    /// A relayed play's failure is the relay's, not the original's: every refusal, before or after
+    #[test]
+    fn lost_session_reopens_once_per_request() {
+        let gone = LoadRefusal::RelayGone;
+        assert!(!gone.names_pipeline() && !gone.reports());
+        for played in [false, true] {
+            let mut m = machine();
+            if played {
+                run(&mut m, RecoveryEvent::FirstPicture);
+            }
+            let event = refused(gone, relayed(facts(false, false, true)));
+            assert_eq!(run(&mut m, event.clone()).1, [RecoveryEffect::ReopenRelay { played }]);
+            assert!(m.reopening_relay());
+            assert_eq!(m.phase(), Phase::Opening);
+            run(&mut m, RecoveryEvent::LoadStarted);
+            assert_eq!(run(&mut m, event).1, [RecoveryEffect::NextPlayer { refusal: gone, played }]);
+            assert!(!m.reopening_relay());
+        }
+    }
+
+    /// A relayed play's failure is the relay's, not the original's: every other refusal, before or after
     /// the first picture, on any state that rules on a refusal, goes to the next player and spends
     /// no rung, where the same facts without the relay would have converted, decoded or read out.
     #[test]

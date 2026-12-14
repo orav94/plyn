@@ -49,6 +49,8 @@ enum Reopen {
     Silent,
     /// The request is read and the connection closed with no answer.
     Refused,
+    /// The relay has forgotten the session named by the stream URL.
+    Gone,
     /// Accept but send no response head until well past the reader's deadline.
     LateHead,
     /// The response head consumes most of the allowance, then no body follows.
@@ -133,12 +135,13 @@ impl ShortBody {
                     .and_then(|n| n.trim().parse::<usize>().ok())
                     .unwrap_or(0);
                 let rest = match reopen {
-                    Reopen::Stuck | Reopen::Refused => &[][..],
+                    Reopen::Stuck | Reopen::Refused | Reopen::Gone => &[][..],
                     Reopen::Silent | Reopen::SlowSilent => &BODY[from.min(BODY.len())..],
                     Reopen::Full200 | Reopen::WrongStart => BODY,
                     Reopen::Honest | Reopen::LateHead | Reopen::Fragment | Reopen::Pair => &BODY[from.min(BODY.len())..],
                 };
                 let (status, range_from) = match reopen {
+                    Reopen::Gone => ("410 Gone", None),
                     Reopen::Full200 => ("200 OK", None),
                     Reopen::WrongStart => ("206 Partial Content", Some(0)),
                     _ => ("206 Partial Content", Some(from)),
@@ -337,6 +340,25 @@ fn a_relayed_source_that_goes_silent_fails_after_one_reopen() {
     let (got, end, ordinary) = read_cut_body(true, Reopen::Silent, false);
     assert_eq!((got.as_slice(), end), (&b"ABCD"[..], AVERROR_IO));
     assert!(ordinary > relayed && ordinary <= BODY_HEAL_ATTEMPTS as usize, "ordinary={ordinary}");
+}
+
+#[test]
+fn range_reopen_publishes_the_http_status() {
+    let _serial = plx_base::testlock::serial();
+    let status = &plx_play_feed::shared::FEED_SHARED.dg_http_status;
+    for relayed in [true, false] {
+        status.store(0, Ordering::Relaxed);
+        let (got, end, reopens) = read_cut_body(false, Reopen::Gone, relayed);
+        assert_eq!((got.as_slice(), end), (&b"ABCD"[..], AVERROR_IO));
+        if relayed {
+            assert_eq!(reopens, 1);
+        }
+        assert_eq!(status.load(Ordering::Relaxed), 410, "relayed={relayed}");
+    }
+    // A subsequent successful Range request supersedes the refusal.
+    let (got, _, _) = read_cut_body(false, Reopen::Honest, false);
+    assert_eq!(got, BODY);
+    assert_eq!(status.load(Ordering::Relaxed), 206);
 }
 
 /// **A relay that refuses the reopen is a transport failure** with the relayed budget spent on that
