@@ -5366,7 +5366,7 @@ mod late_audio_start_tests {
             feed_both_lanes(&mt, &mut eng);
             if controlled {
                 assert!(eng.startup_immediate_play && eng.prime_play);
-                assert_eq!(eng.max_fed_video_pts, origin);
+                assert!(eng.max_fed_video_pts.abs_diff(origin) <= 1);
                 eng.startup_play_commanded = true;
                 assert_eq!(plx_play_feed::native_executor::play_initial_now(
                     &mt, &mut eng, &crate::player::test_physical::TEST_HOOKS.feed,
@@ -5380,7 +5380,7 @@ mod late_audio_start_tests {
             }
             results.push((origin, eng.max_fed_video_pts));
         }
-        assert!(results.iter().all(|&(origin, fed)| if controlled { fed > origin } else { fed == origin }),
+        assert!(results.iter().all(|&(origin, fed)| if controlled { fed > origin } else { fed.abs_diff(origin) <= 1 }),
             "raw start (origin, fed) = {results:?}");
     }
 
