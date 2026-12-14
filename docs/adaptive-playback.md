@@ -74,10 +74,11 @@ ordered stream is survivable. Keeping the two named prevents that adversarial ex
 from becoming the current-rung emergency trigger.
 
 All three formulas use the same recent stretch. Before appending a repeatable completion,
-keep the shortest suffix of its predecessors whose media durations cover the larger of
-the previous and current playable reserves. A late fetch cannot shorten its own history,
-and a refill can draw on the recovered reserve. Keep at least one predecessor if available.
-If either reserve is unknown, keep all retained predecessors that fit. The 64-entry ring
+scan its predecessors from newest to oldest. Stop once their media durations cover
+the highest playable reserve seen in that scan, including the incoming completion.
+This keeps the pre-dip reserve in view during refill until newer media covers its own
+reserve. Keep at least one predecessor if available. If the scan encounters an unknown
+reserve, keep all retained predecessors that fit. The 64-entry ring
 leaves room for at most 63 predecessors and the new completion. Evicted observations
 cannot return when the reserve grows. A
 committed switch or declared capacity collapse clears the history. The first object of a

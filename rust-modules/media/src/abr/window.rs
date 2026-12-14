@@ -527,11 +527,10 @@ pub fn candidate_worst_case_bytes(
 /// clears both, so a later refill cannot restore evidence from an earlier regime.
 #[derive(Clone, Copy, Debug)]
 pub struct AcquisitionWindow {
-    ring: [Acquisition; WINDOW_CAPACITY],
+    ring: [(Acquisition, Option<i64>); WINDOW_CAPACITY],
     len: usize,
     next: usize,
     summary: AdmissionSummary,
-    previous_reserve_ms: Option<i64>,
     /// How many times [`Self::reset`] has run, for the whole playback.
     ///
     /// A reset is otherwise visible only as a drop in `have`. Commit resets have a matching marker
@@ -545,34 +544,29 @@ pub struct AcquisitionWindow {
 impl Default for AcquisitionWindow {
     fn default() -> Self {
         Self {
-            ring: [Acquisition::default(); WINDOW_CAPACITY],
+            ring: [(Acquisition::default(), None); WINDOW_CAPACITY],
             len: 0,
             next: 0,
             summary: AdmissionSummary::default(),
-            previous_reserve_ms: None,
             resets: 0,
         }
     }
 }
 
 impl AcquisitionWindow {
-    /// Judge each completion against the shortest preceding suffix covering
-    /// the larger reserve at the two consecutive completions. A late fetch
-    /// cannot shrink its own history, and the next refill cannot be judged
-    /// against the drained level alone. Keep at least one predecessor
-    /// when available, and leave one slot for the incoming completion.
+    /// Scan backwards until the predecessors cover the highest playable reserve
+    /// seen in that suffix or at the incoming completion. A refill still sees
+    /// the pre-dip reserve while the suffix spans the dip. Once newer media
+    /// covers its own reserve the older high-water mark expires with its sample.
     pub(super) fn observe_live(&mut self, sample: super::SegmentSample) {
         let current = sample.buffer.buffered_ms();
-        let reserve = self
-            .previous_reserve_ms
-            .zip(current)
-            .map_or(i64::MAX, |(before, after)| before.max(after));
-        self.previous_reserve_ms = current;
+        let mut reserve = current.unwrap_or(i64::MAX);
         // Overflow remains a refusal until a real reset. Refill can extend
         // the previous suffix by one only, never revive evicted costs.
         if !self.summary.overflowed {
             let mut suffix = AdmissionSummary::default();
-            for item in self.recent(self.summary.n.min(WINDOW_CAPACITY - 1)) {
+            for (item, buffered_ms) in self.recent_entries(self.summary.n.min(WINDOW_CAPACITY - 1)) {
+                reserve = reserve.max(buffered_ms.unwrap_or(i64::MAX));
                 suffix = AdmissionSummary::from_sample(item).combine(suffix);
                 if suffix.sum_duration_us / 1_000 >= reserve {
                     break;
@@ -580,11 +574,12 @@ impl AcquisitionWindow {
             }
             self.summary = suffix;
         }
-        self.observe(
+        self.append(
             sample.bytes(),
             sample.total_fetch_us(),
             sample.active_fetch_us(),
             i64::from(sample.media_duration_ms()),
+            current,
         );
     }
 
@@ -601,6 +596,17 @@ impl AcquisitionWindow {
         active_us: u64,
         media_duration_ms: i64,
     ) {
+        self.append(bytes, acquisition_us, active_us, media_duration_ms, None);
+    }
+
+    fn append(
+        &mut self,
+        bytes: u64,
+        acquisition_us: u64,
+        active_us: u64,
+        media_duration_ms: i64,
+        buffered_ms: Option<i64>,
+    ) {
         if bytes == 0 || acquisition_us == 0 || media_duration_ms <= 0 {
             // A malformed observation must not enter the window: `bytes` is a divisor.
             return;
@@ -613,7 +619,7 @@ impl AcquisitionWindow {
             overhead_us,
         };
         self.summary = self.summary.combine(AdmissionSummary::from_sample(sample));
-        self.ring[self.next] = sample;
+        self.ring[self.next] = (sample, buffered_ms);
         self.next = (self.next + 1) % WINDOW_CAPACITY;
         self.len = (self.len + 1).min(WINDOW_CAPACITY);
     }
@@ -662,6 +668,10 @@ impl AcquisitionWindow {
 
     /// Most recent first.
     fn recent(&self, want: usize) -> impl Iterator<Item = Acquisition> + '_ {
+        self.recent_entries(want).map(|(sample, _)| sample)
+    }
+
+    fn recent_entries(&self, want: usize) -> impl Iterator<Item = (Acquisition, Option<i64>)> + '_ {
         let take = want.min(self.len);
         (0..take).map(move |back| {
             let idx = (self.next + WINDOW_CAPACITY - 1 - back) % WINDOW_CAPACITY;

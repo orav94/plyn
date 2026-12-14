@@ -197,7 +197,6 @@ def grade(rows):
     seen_resets = 0
     pending_commits = 0
     last_reserve_ms = 0
-    previous_completion_ms = None
     state_known = True
     for row in rows:
         if row[0] == "error":
@@ -210,7 +209,6 @@ def grade(rows):
             continue
         if row[0] == "seed":
             episode = []
-            previous_completion_ms = None
             seen_resets = 0
             pending_commits = 0
             last_reserve_ms = 0
@@ -221,7 +219,6 @@ def grade(rows):
             # `Controller::commit` retires the old operating point, then atomically seeds the new
             # episode with this completed candidate. A reject never reaches this event.
             episode = [row[1]]
-            previous_completion_ms = None
             pending_commits += 1
             candidates += 1
             state_known = True
@@ -264,21 +261,24 @@ def grade(rows):
             disagree += 1
             state_known = False
         elif completed and state_known:
-            # Keep enough predecessors to span both reserve readings. Censored
-            # samples update survival above but never change either trim endpoint.
-            # A commit seed is the only predecessor on its next observation.
-            current_ms = sample["buf_ms"]
+            # Replay the shortest suffix covering every reserve encountered.
+            # An unknown reserve keeps all that fits. A commit seed has no
+            # logged reserve and is always the oldest entry if reached.
+            reserve_ms = sample["buf_ms"]
             episode = episode[-63:]
-            if previous_completion_ms is not None and current_ms is not None:
-                remaining_us = max(previous_completion_ms, current_ms) * 1_000
-                for i in range(len(episode) - 1, -1, -1):
-                    remaining_us -= episode[i]["dur_us"]
-                    if remaining_us <= 0:
-                        episode = episode[i:]
-                        break
-            previous_completion_ms = current_ms
+            supply_us = 0
+            for i in range(len(episode) - 1, -1, -1):
+                buffered_ms = episode[i].get("buf_ms")
+                if reserve_ms is None or buffered_ms is None:
+                    break
+                reserve_ms = max(reserve_ms, buffered_ms)
+                supply_us += episode[i]["dur_us"]
+                if supply_us >= reserve_ms * 1_000:
+                    episode = episode[i:]
+                    break
             lo, hi = acquisition_interval(sample)
             episode.append({
+                "buf_ms": sample["buf_ms"],
                 "acq_lo_us": lo,
                 "acq_hi_us": hi,
                 # D comes from the independently paired sample. The window's own `dur` is checked
