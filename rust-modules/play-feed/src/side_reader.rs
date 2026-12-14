@@ -83,11 +83,14 @@ pub use plx_playback_contract::subtitle::{ReadCfg, RunEnd, SideReaderJobPort, Si
 
 // ---- the reader thread and its state ----------------------------------------------------------
 
-/// Reopens after a read error before the failure is raised.
+/// Reopens allowed in a row without advancing past the previous failure point.
 const MAX_REOPENS: u32 = 3;
-/// How long the reader waits between looks at the anchor, and between a failure and its reopen.
+/// How long the reader waits between looks at the anchor.
 const POLL: Duration = Duration::from_millis(50);
-const BACKOFF: Duration = Duration::from_millis(500);
+/// A short pause for a dropped socket, longer for consecutive failures.
+const BACKOFF: [Duration; MAX_REOPENS as usize] = [
+    Duration::from_millis(500), Duration::from_secs(2), Duration::from_secs(8),
+];
 /// How far before the playhead a reopen starts reading, so a cue already on screen comes back.
 const REOPEN_LEAD_NS: i64 = 15_000_000_000;
 
@@ -153,7 +156,7 @@ pub fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
 
-/// How many times the reader gave up (every reopen failed, or the Part has no such track, or it
+/// How many times the reader gave up (every reopen in a row failed, or the Part has no such track, or it
 /// could not start) that no stop has voided; `0` when none stands. A counter, not a level: the
 /// player's readout holds how many it has taken (`FeedRaw::side_failures`), so a failure is reported
 /// once. Each raise makes the count differ from every count taken before it; a stop voids what was
@@ -400,6 +403,7 @@ fn run(spec: Spec, stop: Arc<SideStop>, job: &dyn SideReaderJobPort) {
     let from_playhead = spec.from_playhead;
     let save = |d: Option<i64>| *LAST_DELTA.lock().unwrap_or_else(|e| e.into_inner()) = d;
     let mut reopens = 0;
+    let mut furthest_ns = None;
     loop {
         // First pass reads from the start offset (unless this reader began mid-play); a reopen
         // from the playhead, mapped to Part time.
@@ -431,14 +435,20 @@ fn run(spec: Spec, stop: Arc<SideStop>, job: &dyn SideReaderJobPort) {
                 failed_reading(clock_only, "subside: failed");
                 return;
             }
-            RunEnd::Failed => {
+            RunEnd::Failed { reached_ns } => {
+                // Reopens replay the lead-in. Only a new high timestamp breaks the row.
+                // None (no timestamp) never advances or erases the previous failure point.
+                if reached_ns > furthest_ns {
+                    furthest_ns = reached_ns;
+                    reopens = 0;
+                }
                 reopens += 1;
                 if reopens > MAX_REOPENS {
                     failed_reading(clock_only, "subside: failed");
                     return;
                 }
                 plx_base::eventlog::log(&format!("subside: reopen n={reopens}"));
-                nap(&stop, BACKOFF);
+                nap(&stop, BACKOFF[(reopens - 1) as usize]);
             }
         }
     }
@@ -578,6 +588,118 @@ mod tests {
             stop("test-handed");
         });
     }
+    struct ScriptedJob {
+        passes: AtomicU32,
+        reached_seconds: [Option<i64>; 4],
+    }
+    static SCRIPTED: ScriptedJob = ScriptedJob {
+        passes: AtomicU32::new(0),
+        reached_seconds: [Some(12), Some(32), Some(52), Some(72)],
+    };
+
+    impl SideReaderJobPort for ScriptedJob {
+        fn read_once(
+            &self, cfg: &ReadCfg, stop: &Arc<SideStop>, anchor: &Anchor, delta: &mut Option<i64>,
+            resume_part_ns: &dyn Fn(i64) -> i64, playpos: &dyn Fn() -> i64,
+            clock: &dyn Fn() -> (i64, i64), retention: &dyn Fn() -> CaptionRetention,
+            on_exact_delta: &dyn Fn(i64),
+        ) -> RunEnd {
+            if stop.is_set() { return RunEnd::Stopped; }
+            let pass = self.passes.fetch_add(1, Ordering::AcqRel) as usize;
+            if let Some(&seconds) = self.reached_seconds.get(pass) {
+                let reached_ns = seconds.map(|t| t * 1_000_000_000);
+                if reached_ns.is_some() { *delta = Some(0); }
+                return RunEnd::Failed { reached_ns };
+            }
+            JOB.read_once(cfg, stop, anchor, delta, resume_part_ns, playpos, clock, retention, on_exact_delta)
+        }
+        fn desired_sub_idx(&self) -> i32 { JOB.desired_sub_idx() }
+        fn request_subtitle(&self, ordinal: i32) { JOB.request_subtitle(ordinal); }
+        fn clear_bitmaps(&self) {}
+    }
+
+    #[test]
+    fn four_recovered_failures_do_not_raise_the_burn() {
+        let _g = plx_base::testlock::serial();
+        // with_private_log is thread-local. Capture the worker's lines via the process tap.
+        // This binary has only one tap slot. Any future tap users must share this registration.
+        static LINES: Mutex<Option<Vec<String>>> = Mutex::new(None);
+        plx_base::eventlog::set_tap(|line| {
+            if line.starts_with("subside:") {
+                if let Some(lines) = LINES.lock().unwrap().as_mut() {
+                    lines.push(line.to_owned());
+                }
+            }
+        }).unwrap();
+        *LINES.lock().unwrap() = Some(Vec::new());
+        *FEED_SHARED.side_anchor.lock().unwrap() = Some(Anchor::of(0, &[1, 2, 3]));
+        assert!(start(spec(1), &SCRIPTED));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while SCRIPTED.passes.load(Ordering::Acquire) < 5 && failures() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let raised = take_failure();
+        stop("test-recovered");
+        let lines = LINES.lock().unwrap().take().unwrap();
+        assert!(!raised, "failure raised after progress: {lines:?}");
+        assert_eq!(SCRIPTED.passes.load(Ordering::Acquire), 5);
+        assert_eq!(lines.iter().filter(|l| l.starts_with("subside: reopen")).count(), 4);
+        assert!(!lines.iter().any(|l| l == "subside: failed"));
+    }
+
+    #[test]
+    fn four_failures_in_a_row_raise_the_burn_once() {
+        let _g = plx_base::testlock::serial();
+        static STALLED: ScriptedJob = ScriptedJob { passes: AtomicU32::new(0), reached_seconds: [None; 4] };
+        *FEED_SHARED.side_anchor.lock().unwrap() = Some(Anchor::of(0, &[1, 2, 3]));
+        let started = Instant::now();
+        assert!(start(spec(1), &STALLED));
+        wait_until_the_reader_ends();
+        let raised = (take_failure(), take_failure());
+        stop("test-stalled");
+        assert_eq!(raised, (true, false));
+        assert_eq!(STALLED.passes.load(Ordering::Acquire), 4);
+        assert!(started.elapsed() >= Duration::from_secs(10));
+    }
+
+    #[test]
+    fn four_failures_at_the_same_packet_raise_the_burn_once() {
+        let _g = plx_base::testlock::serial();
+        static REPEATED: ScriptedJob = ScriptedJob {
+            passes: AtomicU32::new(0),
+            reached_seconds: [Some(12); 4],
+        };
+        *FEED_SHARED.side_anchor.lock().unwrap() = Some(Anchor::of(0, &[1, 2, 3]));
+        assert!(start(spec(1), &REPEATED));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while REPEATED.passes.load(Ordering::Acquire) < 5 && failures() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let raised = (take_failure(), take_failure());
+        stop("test-repeated");
+        let passes = REPEATED.passes.load(Ordering::Acquire);
+        assert_eq!(raised, (true, false), "same packet replayed, passes={passes}");
+        assert_eq!(passes, 4);
+    }
+
+    #[test]
+    fn stopping_the_reader_wakes_the_second_backoff() {
+        let _g = plx_base::testlock::serial();
+        static STALLED: ScriptedJob = ScriptedJob { passes: AtomicU32::new(0), reached_seconds: [None; 4] };
+        *FEED_SHARED.side_anchor.lock().unwrap() = Some(Anchor::of(0, &[1, 2, 3]));
+        assert!(start(spec(1), &STALLED));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while STALLED.passes.load(Ordering::Acquire) < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Give the second failure time to enter its two-second nap.
+        std::thread::sleep(Duration::from_millis(50));
+        let started = Instant::now();
+        stop("test-backoff");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(STALLED.passes.load(Ordering::Acquire), 2);
+    }
+
     struct MeasuredJob;
     static MEASURED_JOB: MeasuredJob = MeasuredJob;
     impl SideReaderJobPort for MeasuredJob {

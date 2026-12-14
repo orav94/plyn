@@ -504,3 +504,186 @@ fn a_read_after_the_drain_consumed_the_last_chunk_is_a_clean_end() {
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8\r\nABCDEFGH\r\n0\r\n\r\n",
     );
 }
+
+#[test]
+fn http_body_early_hints_are_followed_by_the_final_response() {
+    let (port, server) = one_shot_server(
+        b"HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec(),
+    );
+    let (mut hs, opened) = open_against(port);
+    let status = hs_status(&*hs);
+    let mut bytes = [0; 2];
+    let n = http_read(&mut *hs, bytes.as_mut_ptr(), 2);
+    http_close(&mut *hs);
+    server.join().unwrap();
+    assert_eq!((opened, status, n, bytes), (0, 200, 2, *b"ok"));
+}
+
+#[test]
+fn http_body_blocking_read_rejects_a_cut_at_a_chunk_boundary() {
+    let (port, server) = one_shot_server(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nABCD\r\n".to_vec(),
+    );
+    let (mut hs, opened) = open_against(port);
+    assert_eq!(opened, 0);
+    let mut bytes = [0; 4];
+    assert_eq!(http_read(&mut *hs, bytes.as_mut_ptr(), 4), 4);
+    assert_eq!(&bytes, b"ABCD");
+    let end = http_read(&mut *hs, bytes.as_mut_ptr(), 4);
+    http_close(&mut *hs);
+    server.join().unwrap();
+    assert!(end < 0, "missing final chunk returned {end}");
+}
+
+#[test]
+fn http_body_interim_responses_are_bounded_and_never_the_final_status() {
+    for (reply, expected) in [
+        ("HTTP/1.1 100 Continue\r\n\r\n".repeat(9) + "HTTP/1.1 200 OK\r\n\r\n", 0),
+        ("HTTP/1.1 103 Early Hints\r\n\r\n".to_owned(), 0),
+        ("HTTP/1.1 101 Switching Protocols\r\n\r\n".to_owned(), 101),
+    ] {
+        let (port, server) = one_shot_server(reply.into_bytes());
+        let (mut hs, opened) = open_against(port);
+        http_close(&mut *hs);
+        server.join().unwrap();
+        assert_eq!((opened, hs_status(&*hs)), (-1, expected));
+    }
+}
+
+#[test]
+fn http_body_chunk_size_requires_a_complete_bounded_line() {
+    let rejected = ["00000000000000000\r\n\r\n", "8000000000000000\r\n\r\n", "0", "0;ext"].map(|size| {
+        let (port, server) = one_shot_server(
+            format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{size}").into_bytes(),
+        );
+        let (mut hs, opened) = open_against(port);
+        assert_eq!(opened, 0);
+        let mut byte = 0;
+        let n = http_read(&mut *hs, &mut byte, 1);
+        http_close(&mut *hs);
+        server.join().unwrap();
+        n < 0
+    });
+    assert_eq!(rejected, [true; 4], "17 digits, overflow, cut zero, cut extension");
+}
+
+#[test]
+fn a_chunked_trailer_wait_survives_a_deadline_or_checkpoint_stop() {
+    use plx_base::checkpoint::TestCheckpoint;
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    for stop in [false, true] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (resume, wait) = std::sync::mpsc::channel();
+        let server = plx_base::testnet::serve_once(listener, CLIENT_WAIT, move |mut socket| {
+            socket.set_read_timeout(Some(CLIENT_WAIT)).unwrap();
+            let _ = socket.read(&mut [0; 2048]).unwrap();
+            socket.write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nABCD\r\n0\r\n",
+            ).unwrap();
+            // Hold the terminator until the client has actually interrupted its wait.
+            wait.recv_timeout(CLIENT_WAIT).unwrap();
+            socket.write_all(b"\r\n").unwrap();
+        });
+        let (mut hs, opened) = open_against(port);
+        assert_eq!(opened, 0);
+        let mut buf = [0; 4];
+        assert_eq!(http_read(&mut *hs, buf.as_mut_ptr(), 4), 4);
+        assert_eq!(&buf, b"ABCD");
+        let slice = Duration::from_millis(50);
+        if stop {
+            let mut checkpoint = TestCheckpoint::stopping_after(0, slice);
+            assert_eq!(http_read_until(&mut *hs, buf.as_mut_ptr(), 4, None, &mut checkpoint), HTTP_READ_STOPPED);
+        } else {
+            assert_eq!(
+                http_read_until(&mut *hs, buf.as_mut_ptr(), 4, Some(Instant::now() + slice), &mut NoCheckpoint),
+                HTTP_READ_DEADLINE,
+            );
+        }
+        assert!(!http_body_done(&*hs));
+        resume.send(()).unwrap();
+        let end = http_read(&mut *hs, buf.as_mut_ptr(), 4);
+        let done = http_body_done(&*hs);
+        http_close(&mut *hs);
+        server.join().unwrap();
+        assert_eq!((end, done), (0, true), "stop={stop}");
+    }
+}
+
+#[test]
+fn chunk_size_wait_preserves_digits_and_extensions_across_interruptions() {
+    use plx_base::checkpoint::TestCheckpoint;
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    for (prefix, suffix, stop) in [
+        ("1", "0\r\n", false),
+        ("1", "0\r\n", true),
+        ("10;name=", "abc\r\n", true),
+        ("10\r", "\n", false),
+    ] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (resume, wait) = std::sync::mpsc::channel();
+        let server = plx_base::testnet::serve_once(listener, CLIENT_WAIT, move |mut socket| {
+            socket.set_read_timeout(Some(CLIENT_WAIT)).unwrap();
+            let _ = socket.read(&mut [0; 2048]).unwrap();
+            let head = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{prefix}");
+            socket.write_all(head.as_bytes()).unwrap();
+            wait.recv_timeout(CLIENT_WAIT).unwrap();
+            let tail = format!("{suffix}0123456789ABCDEF\r\n0\r\n\r\n");
+            socket.write_all(tail.as_bytes()).unwrap();
+        });
+        let (mut hs, opened) = open_against(port);
+        assert_eq!(opened, 0);
+        let mut buf = [0; 16];
+        let slice = Duration::from_millis(50);
+        if stop {
+            let mut checkpoint = TestCheckpoint::stopping_after(0, slice);
+            assert_eq!(http_read_until(&mut *hs, buf.as_mut_ptr(), 16, None, &mut checkpoint), HTTP_READ_STOPPED);
+        } else {
+            let until = Some(Instant::now() + slice);
+            assert_eq!(http_read_until(&mut *hs, buf.as_mut_ptr(), 16, until, &mut NoCheckpoint), HTTP_READ_DEADLINE);
+        }
+        assert!(!http_body_done(&*hs));
+        resume.send(()).unwrap();
+        server.join().unwrap();
+        let n = http_read(&mut *hs, buf.as_mut_ptr(), 16);
+        let end = http_read(&mut *hs, buf.as_mut_ptr(), 16);
+        let done = http_body_done(&*hs);
+        http_close(&mut *hs);
+        assert_eq!(n, 16, "prefix={prefix:?} stop={stop}");
+        assert_eq!(&buf, b"0123456789ABCDEF");
+        assert_eq!((end, done), (0, true));
+    }
+}
+
+#[test]
+fn chunk_size_wait_can_resume_in_drain_with_only_line_endings_left() {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (resume, wait) = std::sync::mpsc::channel();
+    let server = plx_base::testnet::serve_once(listener, CLIENT_WAIT, move |mut socket| {
+        socket.set_read_timeout(Some(CLIENT_WAIT)).unwrap();
+        let _ = socket.read(&mut [0; 2048]).unwrap();
+        socket.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r").unwrap();
+        wait.recv_timeout(CLIENT_WAIT).unwrap();
+        socket.write_all(b"\n\r\n").unwrap();
+    });
+    let (mut hs, opened) = open_against(port);
+    assert_eq!(opened, 0);
+    let mut buf = [0; 1];
+    let until = Some(Instant::now() + Duration::from_millis(50));
+    assert_eq!(http_read_until(&mut *hs, buf.as_mut_ptr(), 1, until, &mut NoCheckpoint), HTTP_READ_DEADLINE);
+    resume.send(()).unwrap();
+    server.join().unwrap();
+    let n = http_drain_available(&mut *hs, &mut buf);
+    let done = http_body_done(&*hs);
+    http_close(&mut *hs);
+    assert_eq!((n, done), (0, true));
+}

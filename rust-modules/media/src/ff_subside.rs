@@ -223,7 +223,7 @@ fn open_side(cfg: &ReadCfg, stop: &Arc<SideStop>) -> Result<(Job, Option<SideTra
     let io = match SideIo::open(cfg.url, stop) {
         Ok(io) => io,
         Err(SideOpenErr::Stopped) => return Err(RunEnd::Stopped),
-        Err(SideOpenErr::Failed) => return Err(RunEnd::Failed),
+        Err(SideOpenErr::Failed) => return Err(RunEnd::Failed { reached_ns: None }),
     };
     // The main demuxer publishes the anchor only after the same bundled-FFmpeg ABI gate. Keep
     // the backstop here in case the gate was refused before this reader was admitted.
@@ -231,7 +231,7 @@ fn open_side(cfg: &ReadCfg, stop: &Arc<SideStop>) -> Result<(Job, Option<SideTra
     let mut job = Job::open(io, !cfg.clock_only).map_err(|error| match error {
         JobOpenError::NoVideo => RunEnd::Unusable,
         JobOpenError::Failed if stop.is_set() => RunEnd::Stopped,
-        JobOpenError::Failed => RunEnd::Failed,
+        JobOpenError::Failed => RunEnd::Failed { reached_ns: None },
     })?;
     if cfg.clock_only { return Ok((job, None, 0)); }
     let tracks = SideTracks::new(job.tracks());
@@ -368,6 +368,13 @@ fn measured_delta(matched: Option<i64>, k_le: Option<i64>, anchor_pts_ns: i64, c
     (chosen, assumed)
 }
 
+/// The scan spans twice SCAN_NS plus the lead-in GOP from the backward seek.
+/// Allow eight times the nominal 30-second payload for that lead-in and busy stretches
+/// above the whole-file average. Tiny and unknown rates both get the 16 MiB floor.
+fn scan_budget(kbps: u32) -> i64 {
+    (i64::from(kbps) * 125 * 30 * 8).clamp(16 * 1024 * 1024, 256 * 1024 * 1024)
+}
+
 /// One pass of the side reader: open the Part, map its clock onto the remux's (the first pass only:
 /// `delta` is kept across a reopen), then decode the drawn track's cues from `resume_part_ns()` on,
 /// staying [`plx_playback_contract::subtitle::WINDOW_NS`] ahead of the playhead. Returns when stopped or on failure; a Part that
@@ -395,9 +402,11 @@ pub(crate) fn read_once(
     };
     if delta.is_none() {
         let started = std::time::Instant::now();
-        let scan = match job.scan_keyframes(cfg.offset_ns, SCAN_NS, || stop.is_set(), |bytes| anchor.matches(bytes)) {
+        let scan = match job.scan_keyframes(
+            cfg.offset_ns, SCAN_NS, scan_budget(cfg.kbps), || stop.is_set(), |bytes| anchor.matches(bytes),
+        ) {
             Some(scan) => scan,
-            None => return if stop.is_set() { RunEnd::Stopped } else { RunEnd::Failed },
+            None => return if stop.is_set() { RunEnd::Stopped } else { RunEnd::Failed { reached_ns: None } },
         };
         let (pts_shift, disp_base) = clock();
         let (chosen, assumed) = measured_delta(scan.matched, scan.k_le, anchor.pts_ns, (pts_shift, disp_base));
@@ -415,10 +424,11 @@ pub(crate) fn read_once(
     if cfg.clock_only { return RunEnd::Measured; }
     let delta_ns = delta.unwrap_or(0);
     if !job.seek_video(resume_part_ns(delta_ns)) {
-        return if stop.is_set() { RunEnd::Stopped } else { RunEnd::Failed };
+        return if stop.is_set() { RunEnd::Stopped } else { RunEnd::Failed { reached_ns: None } };
     }
     let tracks = tracks.expect("embedded extractor has tracks");
     let mut delivery = Delivery::new();
+    let mut reached_ns = None;
     let judged = || {
         let (pts_shift, disp_base) = clock();
         let anchor_playhead = playhead_of(anchor_fed_pts(anchor.pts_ns, pts_shift), pts_shift, disp_base);
@@ -436,8 +446,10 @@ pub(crate) fn read_once(
                 }
                 return RunEnd::Stopped;
             }
-            Err(()) => return if stop.is_set() { RunEnd::Stopped } else { RunEnd::Failed },
+            Err(()) => return if stop.is_set() { RunEnd::Stopped } else { RunEnd::Failed { reached_ns } },
         };
+        // Interleaved packets can arrive out of timestamp order.
+        reached_ns = reached_ns.max(packet.time_ns);
         if let Some(raw) = packet.cue {
             delivery.deliver(tracks.decode(raw), delta_ns, judged(), generation, retention());
         }
@@ -785,6 +797,136 @@ mod tests {
             assert_eq!(FEED_SHARED.dg_http_status.load(Ordering::Relaxed), 999);
             stop.trigger();
         });
+    }
+
+    #[test]
+    fn scan_budget_allows_a_busy_gop_and_bounds_bad_rates() {
+        assert_eq!(scan_budget(0), 16 * 1024 * 1024);
+        assert_eq!(scan_budget(1), 16 * 1024 * 1024);
+        assert_eq!(scan_budget(1500), 45_000_000);
+        assert_eq!(scan_budget(u32::MAX), 256 * 1024 * 1024);
+    }
+
+    /// Generate a Part with one identifiable cue per second and a controlled keyframe interval.
+    fn side_movie(seconds: usize, gop: &str, size: &str, crf: &str) -> Vec<u8> {
+        let dir = std::env::temp_dir().join(format!("plx-side-pauses-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut text = String::new();
+        for t in 1..seconds {
+            let stamp = format!("00:{:02}:{:02}", t / 60, t % 60);
+            text.push_str(&format!("{t}\n{stamp},050 --> {stamp},950\ncue-{t:03}\n\n"));
+        }
+        std::fs::write(dir.join("t.srt"), text).unwrap();
+        let status = std::process::Command::new("ffmpeg")
+            .current_dir(&dir)
+            .args(["-y", "-v", "error", "-f", "lavfi", "-i", &format!("testsrc2=s={size}:r=10:d={seconds}")])
+            .args(["-i", "t.srt", "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-crf", crf])
+            .args(["-g", gop, "-sc_threshold", "0", "-c:s", "srt", "out.mkv"])
+            .status().unwrap();
+        assert!(status.success());
+        let body = std::fs::read(dir.join("out.mkv")).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        body
+    }
+
+    #[test]
+    #[ignore = "needs the bundled host FFmpeg and system ffmpeg"]
+    fn four_paused_socket_closes_still_deliver_the_next_cue() {
+        use plx_play_feed::side_reader;
+        use plx_playback_contract::subtitle::Spec;
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+
+        let _g = plx_base::testlock::serial();
+        let _ffmpeg = plx_media_codecs::host_test_support::bind_host_ffmpeg();
+        let body = side_movie(100, "10", "320x180", "17");
+        // Leave a few seconds buffered beyond each park, but never the next pause's cue.
+        let ends = [16, 36, 56, 76].map(|t| {
+            let tag = format!("cue-{t:03}");
+            body.windows(tag.len()).position(|w| w == tag.as_bytes()).unwrap()
+        });
+        static STOP: AtomicBool = AtomicBool::new(false);
+        STOP.store(false, Ordering::Release);
+        let sockets = Arc::new(Mutex::new(Vec::new()));
+        let clients = sockets.clone();
+        let old = FEED_SHARED.playpos_ns.swap(0, Ordering::Relaxed);
+        let (port, server) = crate::http_test_support::serve_file_until(body, &STOP, move |socket, len| {
+            let mut clients = clients.lock().unwrap();
+            clients.push(socket.try_clone().unwrap());
+            let pause = FEED_SHARED.playpos_ns.load(Ordering::Relaxed) / 20_000_000_000;
+            ends.get(pause as usize).copied().unwrap_or(len)
+        });
+
+        crate::player::ass_source::reset();
+        *FEED_SHARED.side_anchor.lock().unwrap() = Some(Anchor::of(0, &[0]));
+        let spec = Spec {
+            url: format!("http://127.0.0.1:{port}/movie.mkv"), offset_ns: 0,
+            ordinal: 0, part_kbps: 1000, from_playhead: false, delta: Some(0),
+        };
+        assert!(side_reader::start(spec, crate::player::subside::JOB));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut closes = 0;
+        let delivered = loop {
+            // The cue at 12.050 s is the first packet past the pacing window.
+            let wanted = 12_050 + closes * 20_000;
+            let parked = crate::player::ass_source::selected(0).is_some_and(|source| match &source.content {
+                crate::player::ass::Content::Embedded { events, .. } => events.iter().any(|e| e.start_ms == wanted),
+                _ => false,
+            });
+            if parked {
+                if closes == 4 { break true; }
+                let mut clients = sockets.lock().unwrap();
+                for socket in clients.drain(..) {
+                    let _ = socket.shutdown(std::net::Shutdown::Both);
+                }
+                closes += 1;
+                FEED_SHARED.playpos_ns.store(closes * 20_000_000_000, Ordering::Relaxed);
+            } else if side_reader::failures() != 0 || Instant::now() >= deadline {
+                break false;
+            } else {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let raised = side_reader::failures();
+        side_reader::stop("test-pauses");
+        STOP.store(true, Ordering::Release);
+        server.join().unwrap();
+        FEED_SHARED.playpos_ns.store(old, Ordering::Relaxed);
+        crate::player::ass_source::reset();
+        assert_eq!(closes, 4);
+        assert_eq!(raised, 0, "reader gave up after four paused socket closes");
+        assert!(delivered, "the cue after the fourth close never arrived");
+    }
+
+    #[test]
+    #[ignore = "needs the bundled host FFmpeg and system ffmpeg"]
+    fn one_keyframe_scan_stops_well_before_the_end_of_the_movie() {
+        let _g = plx_base::testlock::serial();
+        let _ffmpeg = plx_media_codecs::host_test_support::bind_host_ffmpeg();
+        // Lossless video puts more than the 16 MiB floor before the 25 s time boundary.
+        let body = side_movie(60, "100000", "1600x900", "0");
+        let len = body.len();
+        static STOP: AtomicBool = AtomicBool::new(false);
+        STOP.store(false, Ordering::Release);
+        let (port, server) = serve_file(body, &STOP);
+        let url = format!("http://127.0.0.1:{port}/movie.mkv");
+        let scan = |kbps| plx_base::eventlog::with_private_log(|| {
+            let cfg = ReadCfg { url: &url, offset_ns: 10_000_000_000, ordinal: 0, kbps, clock_only: true };
+            let end = read_once(
+                &cfg, &SideStop::new(), &Anchor::of(0, &[0]), &mut None, &|_| 0, &|| 0,
+                &|| (0, 0), &|| retention(0), &|_| panic!("no keyframe matches"),
+            );
+            assert_eq!(end, RunEnd::Measured);
+            let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+            log.split_whitespace().find_map(|s| s.strip_prefix("scan_bytes=")).unwrap().parse::<usize>().unwrap()
+        });
+        let bytes = scan(1);
+        let by_time = scan(4000); // The budget exceeds the file. A non-key must stop it.
+        eprintln!("budget scan_bytes={bytes} timestamp scan_bytes={by_time} file={len}");
+        STOP.store(true, Ordering::Release);
+        server.join().unwrap();
+        assert!(by_time > 16 * 1024 * 1024 && by_time < len / 2, "scan_bytes={by_time} file={len}");
+        assert!(bytes > 15 * 1024 * 1024 && bytes <= 16 * 1024 * 1024 && bytes < len / 2, "scan_bytes={bytes} file={len}");
     }
 
     /// **End to end through the bundled FFmpeg**: a generated 5 s MKV with one SRT cue at 1.0 s is

@@ -242,7 +242,7 @@ fn token_pair(path: &str) -> Option<&str> {
     let (_, query) = path.split_once('?')?;
     query
         .split('&')
-        .find(|p| p.len() > 13 && p[..13].eq_ignore_ascii_case("X-Plex-Token="))
+        .find(|p| p.len() > 13 && p.as_bytes()[..13].eq_ignore_ascii_case(b"X-Plex-Token="))
 }
 
 /// `path` with `pair` appended to its query, unless a parameter of that name is already there.
@@ -499,6 +499,24 @@ mod tests {
         ] {
             assert_eq!(resolve_location(&b, bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn http_body_unicode_query_before_token_survives_a_redirect() {
+        use super::super::test_support::one_shot_echo;
+        let (port, server) = one_shot_echo("127.0.0.1:0",
+            b"HTTP/1.1 302 Found\r\nLocation: https://example.org/video\r\nContent-Length: 0\r\n\r\n".to_vec()).unwrap();
+        let origin = Origin::http("127.0.0.1", port.into());
+        let mut hs = super::super::http_stream_boxed();
+        let req = Request {
+            origin: &origin, path: "/x?title=日本語のタイトル&X-Plex-Token=t", credentials: None,
+            range_from: None, deadline: None, same_origin_only: false, credential_gate: allow_all,
+        };
+        let outcome = open_following(&mut *hs, &req, &mut plx_base::checkpoint::NoCheckpoint);
+        super::super::http_close(&mut *hs);
+        server.join().unwrap();
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(token_pair(req.path), Some("X-Plex-Token=t"));
     }
 
     #[test]

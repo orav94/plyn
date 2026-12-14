@@ -261,7 +261,7 @@ pub struct ReadCfg<'a> {
     pub offset_ns: i64,
     /// The 0-based position of the drawn track among the Part's subtitle streams.
     pub ordinal: usize,
-    /// The Part's whole-file bitrate, for the log line.
+    /// The Part's whole-file bitrate for the scan budget and open log.
     pub kbps: u32,
     /// Measure the clock mapping only: open the Part, scan for the anchor's keyframe and return
     /// ([`RunEnd::Measured`]). No subtitle track is opened, enumerated or read (`ordinal` is unused),
@@ -275,8 +275,9 @@ pub struct ReadCfg<'a> {
 pub enum RunEnd {
     /// The stop was set (or the Part ended and the reader idled until it was).
     Stopped,
-    /// A transport or demux error: worth reopening.
-    Failed,
+    /// A transport or demux error. Report the furthest Part timestamp read after the seek,
+    /// or None if the pass reached no timestamped packet.
+    Failed { reached_ns: Option<i64> },
     /// Retrying cannot help: the Part has no such track, no video stream, or the open was refused.
     Unusable,
     /// A [`ReadCfg::clock_only`] pass finished its scan (matched or not): nothing is left to read.
@@ -291,7 +292,7 @@ pub struct Spec {
     pub url: String,
     /// Where the remux was started in the film, nanoseconds.
     pub offset_ns: i64,
-    /// The Part's whole-file bitrate, for the log line only.
+    /// The Part's whole-file bitrate for the scan budget and open log.
     pub part_kbps: u32,
     /// The 0-based position of the drawn track among the Part's subtitle streams, or
     /// [`SIDE_READER_CLOCK_ONLY`].

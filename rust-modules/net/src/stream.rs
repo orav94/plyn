@@ -13,9 +13,8 @@
 //! Failures the legacy `0`/`-1` return cannot carry are reported to the event log instead: a
 //! non-2xx response (where the code is known and the socket is about to close) and a body that came
 //! up short of its `Content-Length` ([`short_body_line`]). [`http_open_until_result`] additionally
-//! preserves the setup failure's typed cause for deadline-aware callers. A truncated body is still
-//! handed to its caller, and no line built here carries a query string, which is [`log_endpoint`]'s
-//! rule and the reason it exists.
+//! preserves the setup failure's typed cause for deadline-aware callers. The control plane rejects
+//! incomplete bodies after logging the short read. [`log_endpoint`] strips queries from every line.
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_uchar, c_void};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -81,6 +80,16 @@ pub struct HttpStream {
     /// after the open reports the status; the socket itself is already closed by then.
     location_len: c_int,
     location: [u8; LOCATION_CAP],
+    /// A wait can end between hex digits, in an extension, or just before LF.
+    chunk_size_line: ChunkSizeLine,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct ChunkSizeLine {
+    value: i64,
+    digits: u8,
+    in_suffix: bool,
 }
 
 /// Longest `Location` kept. Presigned CDN URLs run to a couple of KiB; one that does not fit is
@@ -160,6 +169,7 @@ impl HttpStream {
         self.status = 0;
         self.chunked = 0;
         self.chunk_left = 0;
+        self.chunk_size_line = ChunkSizeLine::default();
         self.keep_alive = 0;
         self.body_done = 0;
         self.trailer_line_has_content = 0;
@@ -191,12 +201,8 @@ pub fn log_endpoint(path: &str) -> &str {
 /// The event-log line for a response body that came up short, or `None` when there is nothing to
 /// report. Pure, so the decision can be graded on the host without a socket.
 ///
-/// [`http_read`] reports a clean end as 0 and a recv ERROR as -1 (a mid-body `SO_RCVTIMEO` firing,
-/// a reset), and the one-shot wrappers below hand back `Some(body)` for both — deliberately, since
-/// changing that would move every caller's behaviour. What the caller sees instead is a body short
-/// by however much never arrived: for `plex::client::get_json` that is a `serde_json` parse
-/// failure `.ok()`-folded to `None`, which is the same value a server that never answered
-/// produces. This line is the difference between those two.
+/// The control plane rejects incomplete replies. Keep the diagnostic so a broken body can be
+/// distinguished from a connection that never answered.
 ///
 /// `sized` is the whole subtlety, and it is why a chunked response cannot report a short body on
 /// length. Chunked framing carries no `Content-Length` to fall short of — the sizes are in the
@@ -242,9 +248,9 @@ fn short_body_line(
 /// the control plane needs both (a `401` is a token problem and a refusal is a reachability one;
 /// `plex::probe::Outcome` exists to keep those apart). Their replacement composes this module's
 /// primitives directly: [`crate::http`]'s plaintext arm, which is now this function's only caller
-/// and the reason it did not go with them. The three fields it reads are private, so the notice
-/// could not have been reproduced from outside.
-pub fn note_short_body(method: &str, path: &str, hs: &HttpStream, recv_err: bool) {
+/// and the reason it did not go with them. The three fields it reads are private.
+/// Returns true for a read error or a non-chunked transfer shorter than its declared length.
+pub fn note_short_body(method: &str, path: &str, hs: &HttpStream, recv_err: bool) -> bool {
     if let Some(line) = short_body_line(
         method,
         path,
@@ -254,7 +260,9 @@ pub fn note_short_body(method: &str, path: &str, hs: &HttpStream, recv_err: bool
         recv_err,
     ) {
         plx_base::eventlog::log(&line);
+        return true;
     }
+    recv_err
 }
 
 /// crate-internal accessors (fields are private) — the player engine reads these.
@@ -512,45 +520,35 @@ unsafe fn hs_getb(
     }
 }
 
-/// next chunk-size line (skips trailing CRLF + extensions). Some(0)=last chunk.
+/// Next chunk size after the previous CRLF. Only a complete zero line starts the trailers.
+/// A close between chunks is a cut for both the blocking reader and the nonblocking drain.
 unsafe fn hs_next_chunk(
     hs: &mut HttpStream,
     deadline: Option<Instant>,
     pacer: &mut Pacer,
-) -> Result<Option<i64>, c_int> {
-    let mut b;
+) -> Result<i64, c_int> {
     loop {
-        let Some(next) = hs_getb(hs, deadline, pacer)? else {
-            return Ok(None);
-        };
-        b = next;
-        if b != b'\r' && b != b'\n' {
-            break;
+        let b = hs_getb(hs, deadline, pacer)?.ok_or(-1)?;
+        let line = &mut hs.chunk_size_line;
+        if line.digits == 0 && matches!(b, b'\r' | b'\n') {
+            continue; // Previous chunk's trailing CRLF.
+        }
+        if !line.in_suffix {
+            if let Some(d) = char::from(b).to_digit(16) {
+                if line.digits == 16 { return Err(-1); }
+                line.value = line.value.checked_mul(16)
+                    .and_then(|v| v.checked_add(i64::from(d))).ok_or(-1)?;
+                line.digits += 1;
+                continue;
+            }
+            if line.digits == 0 { return Err(-1); }
+            line.in_suffix = true;
+        }
+        // Even a zero size needs its line ending before trailer processing can begin.
+        if b == b'\n' {
+            return Ok(std::mem::take(line).value);
         }
     }
-    let mut sz: i64 = 0;
-    let mut any = false;
-    loop {
-        let d = match b {
-            b'0'..=b'9' => (b - b'0') as i64,
-            b'a'..=b'f' => (b - b'a' + 10) as i64,
-            b'A'..=b'F' => (b - b'A' + 10) as i64,
-            _ => break,
-        };
-        sz = sz * 16 + d;
-        any = true;
-        match hs_getb(hs, deadline, pacer)? {
-            Some(x) => b = x,
-            None => return Ok(if any { Some(sz) } else { None }),
-        }
-    }
-    while b != b'\n' {
-        match hs_getb(hs, deadline, pacer)? {
-            Some(x) => b = x,
-            None => break,
-        }
-    }
-    Ok(if any { Some(sz) } else { None })
 }
 
 /// After the last-chunk size line, consume trailer fields and the terminating CRLF so the next
@@ -1192,6 +1190,22 @@ pub fn http_open_with_body_checkpoint(
     checkpoint: &mut dyn Checkpoint,
     body: &[u8],
 ) -> c_int {
+    http_open_control(hs, host, port, path, extra, method, checkpoint, Some(body), None)
+}
+
+/// A one-shot control request, including optional POST data, sharing the caller's body deadline.
+#[allow(clippy::too_many_arguments)]
+pub fn http_open_control(
+    hs: *mut HttpStream,
+    host: *const c_char,
+    port: c_int,
+    path: *const c_char,
+    extra: *const c_char,
+    method: &str,
+    checkpoint: &mut dyn Checkpoint,
+    body: Option<&[u8]>,
+    deadline: Option<Instant>,
+) -> c_int {
     if matches!(checkpoint.check(), Flow::Stop) {
         if !hs.is_null() {
             unsafe { close_owned(&*hs) };
@@ -1208,10 +1222,10 @@ pub fn http_open_with_body_checkpoint(
         CONNECT_TIMEOUT_MS,
         MEDIA_RECV_TIMEOUT_MS,
         MEDIA_SEND_TIMEOUT_MS,
-        None,
+        deadline,
         false,
         checkpoint,
-        Some(body),
+        body,
     ))
 }
 
@@ -1234,6 +1248,8 @@ pub fn http_open_with_body_cancellable(
 /// [`http_open`] with the whole-chain connect and stalled-I/O ceiling selected by the caller.
 /// Candidate discovery is the one caller that knows whether a connection is local or remote; the
 /// ordinary request path keeps [`CONNECT_TIMEOUT_MS`] and never infers a tier from an address.
+/// The probe carries the same absolute deadline through the open and subsequent body reads.
+#[allow(clippy::too_many_arguments)]
 pub fn http_open_probe(
     hs: *mut HttpStream,
     host: *const c_char,
@@ -1242,6 +1258,7 @@ pub fn http_open_probe(
     extra: *const c_char,
     method: &str,
     timeout_ms: c_int,
+    deadline: Instant,
 ) -> c_int {
     legacy_open_result(http_open_with_timeouts(
         hs,
@@ -1253,14 +1270,14 @@ pub fn http_open_probe(
         timeout_ms,
         timeout_ms,
         timeout_ms,
-        None,
+        Some(deadline),
         false,
         &mut NoCheckpoint,
     ))
 }
 
 /// Open a candidate media request inside one absolute setup snapshot. Unlike
-/// [`http_open_probe`], this bound applies to the whole connect/send/header chain and is removed
+/// a probe, this bound applies only to the connect/send/header chain and is removed
 /// after successful headers; body reads receive their own current projection from the caller.
 ///
 /// The result records the cause at the transport seam, before a higher layer can cross `deadline`
@@ -1498,8 +1515,8 @@ fn http_stream_plain_impl(
                         break StreamEnd::Consumer;
                     }
                 } else if n == 0 {
-                    // A 0 is a finished body only when the framing says so: a chunked stream the
-                    // peer dropped between chunks also reads 0, and is an abort.
+                    // A peer close on an unsized, unchunked keep-alive stream also returns
+                    // zero without marking the body complete. A cut between chunks returns -1.
                     break if http_body_done(&*hs) { StreamEnd::Closed } else { transport() };
                 } else if n == HTTP_READ_STOPPED {
                     break gate.why.unwrap_or(StreamEnd::Cancelled);
@@ -1906,11 +1923,46 @@ unsafe fn perform_http_request(
         }
     }
 
-    // read until end of headers (\r\n\r\n), keeping any body bytes that follow
+    // A receive can contain several interim heads and part of the final body. Keep every
+    // byte beyond each head and spend the same open deadline across the entire exchange.
     let cap = hs.buf.len();
-    let mut hdr_end: Option<usize> = None;
+    let mut interim = 0;
+    let mut search_from = 0;
     hs.blen = 0;
-    while hdr_end.is_none() && (hs.blen as usize) < cap - 1 {
+    let hdr_end = loop {
+        let len = hs.blen as usize;
+        if let Some(pos) = hs.buf[search_from..len].windows(4).position(|w| w == b"\r\n\r\n") {
+            let end = search_from + pos + 4;
+            // Header fields may contain non-UTF-8 octets. Only the status digits are ASCII
+            // here. A short line, a split multibyte character or a longer digit run is invalid.
+            let hdr = &hs.buf[..end];
+            let rest = hdr.get(9..).unwrap_or_default();
+            let status = if hdr.starts_with(b"HTTP/1.")
+                && rest.iter().take_while(|b| b.is_ascii_digit()).count() == 3
+            {
+                rest[..3].iter().fold(0 as c_int, |acc, &b| acc * 10 + (b - b'0') as c_int)
+            } else {
+                0
+            };
+            if !(100..200).contains(&status) || status == 101 {
+                hs.status = status;
+                break end;
+            }
+            interim += 1;
+            if interim > 8 {
+                close_owned(hs);
+                return Err(HttpOpenError::Transport);
+            }
+            hs.buf.copy_within(end..len, 0);
+            hs.blen -= end as c_int;
+            search_from = 0;
+            continue;
+        }
+        search_from = len.saturating_sub(3); // the delimiter can straddle two receives
+        if len >= cap - 1 {
+            close_owned(hs);
+            return Err(if hs.interrupted() { HttpOpenError::Aborted } else { HttpOpenError::Transport });
+        }
         let r = recv_until(
             fd,
             hs.buf.as_mut_ptr().add(hs.blen as usize) as *mut c_void,
@@ -1934,60 +1986,8 @@ unsafe fn perform_http_request(
             return Err(error);
         }
         hs.blen += r as c_int;
-        let blen = hs.blen as usize;
-        let mut i = 3;
-        while i < blen {
-            if hs.buf[i - 3] == b'\r'
-                && hs.buf[i - 2] == b'\n'
-                && hs.buf[i - 1] == b'\r'
-                && hs.buf[i] == b'\n'
-            {
-                hdr_end = Some(i + 1);
-                break;
-            }
-            i += 1;
-        }
-    }
-    let hdr_end = match hdr_end {
-        Some(e) => e,
-        None => {
-            close_owned(hs);
-            return Err(if hs.interrupted() {
-                HttpOpenError::Aborted
-            } else {
-                HttpOpenError::Transport
-            });
-        }
     };
-
-    // Parse status line + Content-Length + chunked. HEADERS ARE BYTES, not UTF-8 (RFC 9110
-    // §5.5: field values are octets, and a recipient must not reject the message for them).
-    // This used to run on `from_utf8(...).unwrap_or("")`, which meant ONE stray byte anywhere
-    // in the block — a Latin-1 character in a filename echoed back in a header, a mojibake
-    // title in an `X-Plex-*` round-trip — collapsed the WHOLE header block to "", left
-    // `status` at 0, and made the `status < 200` check below close a perfectly good 200 and
-    // report it as a transport failure. The bytes we actually care about are all ASCII, so
-    // reading them as bytes costs nothing and cannot be poisoned from a distance.
     let hdr = &hs.buf[..hdr_end];
-    if hdr.starts_with(b"HTTP/1.") {
-        // `hdr[9..]` (a fixed index straight after "HTTP/1.x ") was also a panic: on the old
-        // `&str` it split a multi-byte char whose bytes straddled index 9, and on a byte slice
-        // it would still be an out-of-range index on a truncated line. `get` makes it total.
-        let rest = hdr.get(9..).unwrap_or(&[]);
-        let ndig = rest.iter().take_while(|b| b.is_ascii_digit()).count();
-        // RFC 9110 §15: status-code is exactly 3DIGIT. Requiring that (rather than folding a
-        // digit run of any length) keeps the well-formed case bit-identical while making the
-        // accumulate below unable to overflow. Anything else stays 0 — which is what the old
-        // `parse().unwrap_or(0)` produced for a malformed line too, and 0 fails the check
-        // below exactly as before.
-        hs.status = if ndig == 3 {
-            rest[..3]
-                .iter()
-                .fold(0 as c_int, |acc, &b| acc * 10 + (b - b'0') as c_int)
-        } else {
-            0
-        };
-    }
     if let Some(p) = find_ci(hdr, b"\r\ncontent-length:") {
         let v = &hdr[p + 17..];
         // Only spaces/tabs are skipped (the OWS the grammar allows after the colon), NOT the
@@ -2046,8 +2046,7 @@ unsafe fn perform_http_request(
         close_owned(hs);
         return Err(error);
     }
-    let bodyless_status = (100..200).contains(&hs.status) || hs.status == 204 || hs.status == 304;
-    if bodyless_status
+    if hs.status == 204
         || method.eq_ignore_ascii_case("HEAD")
         || (hs.content_length == 0 && hs.chunked == 0)
     {
@@ -2130,6 +2129,20 @@ pub fn http_read_until(
             return 0;
         }
         if hs.chunked != 0 {
+            if hs.chunk_left == 0 {
+                match hs_next_chunk(hs, deadline, pacer) {
+                    // As in the drain, remember the zero line before waiting for trailers.
+                    Ok(0) => hs.chunk_left = -1,
+                    Ok(cs) => hs.chunk_left = cs,
+                    Err(e) => {
+                        if e == -1 {
+                            hs.keep_alive = 0;
+                            close_owned(hs);
+                        }
+                        return e;
+                    }
+                }
+            }
             if hs.chunk_left < 0 {
                 match hs_skip_chunked_trailers(hs, deadline, pacer) {
                     Ok(()) => {
@@ -2137,38 +2150,13 @@ pub fn http_read_until(
                         return 0;
                     }
                     Err(e) => {
-                        hs.keep_alive = 0;
-                        close_owned(hs);
+                        // A deadline or checkpoint ends only this wait. The next read resumes
+                        // the trailer line on the same socket.
+                        if e == -1 {
+                            hs.keep_alive = 0;
+                            close_owned(hs);
+                        }
                         return e;
-                    }
-                }
-            }
-            if hs.chunk_left <= 0 {
-                match hs_next_chunk(hs, deadline, pacer) {
-                    Ok(Some(0)) => match hs_skip_chunked_trailers(hs, deadline, pacer) {
-                        Ok(()) => {
-                            finish_body(hs);
-                            return 0;
-                        }
-                        Err(e) => {
-                            hs.keep_alive = 0;
-                            close_owned(hs);
-                            return e;
-                        }
-                    },
-                    Ok(Some(cs)) => {
-                        if cs < 0 {
-                            hs.keep_alive = 0;
-                            close_owned(hs);
-                            return -1;
-                        }
-                        hs.chunk_left = cs;
-                    }
-                    Err(e) => return e,
-                    Ok(None) => {
-                        hs.keep_alive = 0;
-                        close_owned(hs);
-                        return 0;
                     }
                 }
             }
@@ -2463,6 +2451,10 @@ fn hs_chunk_size_line_ready(hs: &HttpStream) -> bool {
         return false;
     }
     let buf = &hs.buf[start..end];
+    if hs.chunk_size_line.digits != 0 {
+        // A previous read consumed the size prefix. Even a lone LF ends that line.
+        return buf.contains(&b'\n');
+    }
     let Some(i) = buf.iter().position(|&b| b != b'\r' && b != b'\n') else {
         return false;
     };
@@ -2555,25 +2547,17 @@ pub fn http_drain_available(hs: *mut HttpStream, dst: &mut [u8]) -> c_int {
             }
             // Size line is in `buf`. Deadline-now keeps `hs_next_chunk` from `recv`.
             match hs_next_chunk(hs, Some(Instant::now()), &mut Pacer::new(&mut NoCheckpoint)) {
-                Ok(Some(0)) => {
+                Ok(0) => {
                     hs.chunk_left = -1;
                     return hs_finish_chunked_trailers_dontwait(hs);
                 }
-                Ok(Some(cs)) => {
-                    if cs < 0 {
-                        hs.keep_alive = 0;
-                        close_owned(hs);
-                        return -1;
-                    }
-                    hs.chunk_left = cs;
-                }
-                Ok(None) => {
+                Ok(cs) => hs.chunk_left = cs,
+                Err(e) if e == HTTP_READ_DEADLINE => return 0,
+                Err(e) => {
                     hs.keep_alive = 0;
                     close_owned(hs);
-                    return -1;
+                    return e;
                 }
-                Err(e) if e == HTTP_READ_DEADLINE => return 0,
-                Err(e) => return e,
             }
         }
         let remain = if hs.chunked != 0 {

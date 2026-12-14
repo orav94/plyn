@@ -15742,7 +15742,7 @@ pub struct SideReaderTarget {
     /// The LIVE transcode session's identifier, never logged. The reader's request carries a fresh
     /// identifier derived from it; the live one itself is refused by PMS while the remux runs.
     pub session: String,
-    /// The Part's whole-file bitrate, for the log line.
+    /// The Part's whole-file bitrate for the side reader's scan budget and open log.
     pub part_kbps: u32,
     /// The 0-based position of the track to draw among the Part's subtitle streams, or
     /// [`SIDE_READER_CLOCK_ONLY`] for a sidecar: the reader then reads no subtitle at all
