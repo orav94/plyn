@@ -745,9 +745,8 @@ fn live_publication_drawdown_ignores_download_speed_and_invalidates_late_anchors
     crate::aq::aq_destroy(&mut *aq);
 }
 
-#[test]
-fn hls_feed_segment_publishes_first_audio_pts_once_after_audioless_cuts() {
-    use plx_playback_contract::demux::{DemuxAdaptive, DemuxMedia, DemuxSubtitle};
+fn with_hls_feed_session(run: impl FnOnce(Box<dyn DemuxSession>)) {
+    use plx_playback_contract::demux::DemuxSubtitle;
     use plx_playback_contract::subtitle::{DecodeKind, Manifest, RawCue, TrackInfo};
     use plx_playback_contract::tracks::TrackNames;
 
@@ -761,31 +760,6 @@ fn hls_feed_segment_publishes_first_audio_pts_once_after_audioless_cuts() {
         fn bitmap_budget(&self) -> usize { 0 }
         fn emit(&mut self, _: u64, _: RawCue) {}
         fn seek(&mut self, _: u64) {}
-    }
-    struct RecordingMedia {
-        inner: Box<dyn DemuxSession>,
-        first_audio_pts: Vec<i64>,
-    }
-    impl DemuxMedia for RecordingMedia {
-        fn publish(&mut self, effect: DemuxEffect) {
-            if let DemuxEffect::FirstAudioPts(pts) = effect {
-                self.first_audio_pts.push(pts);
-            }
-            self.inner.media().publish(effect);
-        }
-        fn record(&self, _line: &str) {}
-    }
-    struct RecordingSession {
-        media: RecordingMedia,
-    }
-    impl DemuxSession for RecordingSession {
-        fn observer(&self) -> Arc<dyn DemuxObserver> { self.media.inner.observer() }
-        fn clock(&self) -> &dyn DemuxClock { self.media.inner.clock() }
-        fn clock_mut(&mut self) -> &mut dyn DemuxClock { self.media.inner.clock_mut() }
-        fn adaptive_ref(&self) -> &dyn DemuxAdaptive { self.media.inner.adaptive_ref() }
-        fn adaptive(&mut self) -> &mut dyn DemuxAdaptive { self.media.inner.adaptive() }
-        fn media(&mut self) -> &mut dyn DemuxMedia { &mut self.media }
-        fn subtitle(&mut self) -> &mut dyn DemuxSubtitle { self.media.inner.subtitle() }
     }
     struct ResetSession;
     impl Drop for ResetSession {
@@ -811,6 +785,77 @@ fn hls_feed_segment_publishes_first_audio_pts_once_after_audioless_cuts() {
         },
         |_| NoSubs,
     );
+    run(inner);
+}
+
+#[test]
+fn video_only_hls_segments_advance_reserve_without_fabricating_audio_packets() {
+    with_hls_feed_session(|mut session| {
+        let mut vq = crate::aq::aq_new(1024);
+        let mut aq = crate::aq::aq_new(1024);
+        let mut first = false;
+        let mut segment = decoded_segment();
+        segment.transfer.audio_expected = true;
+        segment.video_tail_ns = 2_000_000_000;
+        segment.audio_tail_ns = Some(2_000_000_000);
+        segment.aus = vec![
+            HlsAu { data: vec![0; 16], pts_ns: 1_920_000_000, key: 1, es: 1 },
+            HlsAu { data: vec![0; 16], pts_ns: 1_980_000_000, key: 1, es: 2 },
+        ];
+        hls_feed_segment(&segment, &mut *vq, &mut *aq, session.as_mut(), &mut first).unwrap();
+        let observer = session.observer();
+        let audio_bytes = crate::aq::aq_bytes(&mut *aq);
+        assert!(audio_bytes > 0);
+        for end in [4_000_000_000, 6_000_000_000] {
+            let mut silent = decoded_segment();
+            silent.video_tail_ns = end;
+            silent.aus = vec![HlsAu { data: vec![0; 16], pts_ns: end - 40_000_000, key: 1, es: 1 }];
+            let projected = hls_buffer_fact(observer.as_ref(), Some(&silent)).unwrap();
+            hls_feed_segment(&silent, &mut *vq, &mut *aq, session.as_mut(), &mut first).unwrap();
+            let clocks = observer.hls_buffer_clocks().unwrap();
+            assert_eq!(clocks.audio_tail_ns, end);
+            assert_eq!(projected.buffered_ms(), Some(end / 1_000_000));
+            assert_eq!(observer.hls_buffer_ms(), Some(Some(end / 1_000_000 - 40)));
+            assert_eq!(crate::feed_pump::hls_buffered_ms(), Some(end / 1_000_000 - 40));
+            assert_eq!(crate::aq::aq_bytes(&mut *aq), audio_bytes);
+        }
+        crate::aq::aq_destroy(&mut *vq);
+        crate::aq::aq_destroy(&mut *aq);
+    });
+}
+
+#[test]
+fn hls_feed_segment_publishes_first_audio_pts_once_after_audioless_cuts() {
+    with_hls_feed_session(check_first_audio_pts);
+}
+
+fn check_first_audio_pts(inner: Box<dyn DemuxSession>) {
+    use plx_playback_contract::demux::{DemuxAdaptive, DemuxMedia, DemuxSubtitle};
+    struct RecordingMedia {
+        inner: Box<dyn DemuxSession>,
+        first_audio_pts: Vec<i64>,
+    }
+    impl DemuxMedia for RecordingMedia {
+        fn publish(&mut self, effect: DemuxEffect) {
+            if let DemuxEffect::FirstAudioPts(pts) = effect {
+                self.first_audio_pts.push(pts);
+            }
+            self.inner.media().publish(effect);
+        }
+        fn record(&self, _line: &str) {}
+    }
+    struct RecordingSession {
+        media: RecordingMedia,
+    }
+    impl DemuxSession for RecordingSession {
+        fn observer(&self) -> Arc<dyn DemuxObserver> { self.media.inner.observer() }
+        fn clock(&self) -> &dyn DemuxClock { self.media.inner.clock() }
+        fn clock_mut(&mut self) -> &mut dyn DemuxClock { self.media.inner.clock_mut() }
+        fn adaptive_ref(&self) -> &dyn DemuxAdaptive { self.media.inner.adaptive_ref() }
+        fn adaptive(&mut self) -> &mut dyn DemuxAdaptive { self.media.inner.adaptive() }
+        fn media(&mut self) -> &mut dyn DemuxMedia { &mut self.media }
+        fn subtitle(&mut self) -> &mut dyn DemuxSubtitle { self.media.inner.subtitle() }
+    }
     let mut session = RecordingSession {
         media: RecordingMedia {
             inner,
