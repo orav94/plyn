@@ -20,8 +20,9 @@
 //!
 //! The speed members follow their writers. `play_rate_permille` is the OFFERED rate: what the next
 //! Load plays at, which `session_rate_for` lowers to 1x when this playback does not offer the
-//! viewer's pick. It is not the viewer's intent, which is the session's `requested_rate_permille`
-//! and survives that downgrade. `rate_reload` is the one-shot the pump takes with the seek that
+//! viewer's pick. That downgrade resets the session's `requested_rate_permille` and queues one
+//! Normal notice. A hero preview plays at 1x without changing or announcing the film's pick.
+//! `rate_reload` is the one-shot the pump takes with the seek that
 //! carries a speed change (read it, then step `RateReloadTaken`). `start_queued` is the release
 //! machine's answer, stepped by `PlayerAdapter::release_step` after every step of the machine.
 
@@ -46,6 +47,8 @@ pub struct PlayerReadout {
     start_queued: bool,
     /// This television did not take a speed session's PCM; latched until the app restarts.
     speed_unsupported: bool,
+    /// This route could not carry the chosen speed. The loop owes one Normal notice.
+    speed_reset_notice: bool,
     /// The next direct-play seek must be a full reload, because it carries a speed change.
     rate_reload: bool,
     /// The viewer's playback speed in thousandths (1000 = 1x).
@@ -238,6 +241,8 @@ pub enum ReadoutEvent {
     /// The television refused a speed session's PCM: speed is off for the life of the process, the
     /// viewer is back at 1x, and the reload that lands there is armed. One decision, one event.
     SpeedRefused,
+    /// One route-specific downgrade, independent of the television's PCM support.
+    SpeedResetNotice { pending: bool },
     /// The feed's raw observations, sampled for the live attempt.
     FactsIngested(FeedRaw),
     /// The pump presented a frame: derive the UI state, and the end of stream, from the facts last
@@ -303,6 +308,7 @@ impl PlayerReadout {
         end: StreamEnd::Running,
         start_queued: false,
         speed_unsupported: false,
+        speed_reset_notice: false,
         rate_reload: false,
         play_rate_permille: RATE_NORMAL,
         raw: FeedRaw::IDLE,
@@ -334,6 +340,7 @@ impl PlayerReadout {
     pub fn ended_early(&self) -> bool { matches!(self.end, StreamEnd::Early { .. }) }
     pub(super) fn early_end_pending(&self) -> bool { self.end == StreamEnd::Early { taken: false } }
     pub fn start_queued(&self) -> bool { self.start_queued }
+    pub(super) fn speed_reset_notice(&self) -> bool { self.speed_reset_notice }
     pub fn speed_unsupported(&self) -> bool { self.speed_unsupported }
     pub fn rate_reload(&self) -> bool { self.rate_reload }
     pub fn play_rate_permille(&self) -> i32 { self.play_rate_permille }
@@ -486,6 +493,7 @@ impl PlayerReadout {
             ReadoutEvent::RateSelected { permille } => self.play_rate_permille = permille,
             ReadoutEvent::RateReloadArmed => self.rate_reload = true,
             ReadoutEvent::RateReloadTaken => self.rate_reload = false,
+            ReadoutEvent::SpeedResetNotice { pending } => self.speed_reset_notice = pending,
             ReadoutEvent::SpeedRefused => {
                 self.speed_unsupported = true;
                 self.play_rate_permille = RATE_NORMAL;

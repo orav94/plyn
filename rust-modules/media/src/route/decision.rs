@@ -2400,7 +2400,10 @@ impl PlaybackSession {
             pick_spend_on_start: None,
             confirmed_pick_spends: Vec::new(),
             reconfigure_pause_goal: *reconfigure_pause_goal,
-            replaced_play: Replacement::EMPTY,
+            replaced_play: Replacement {
+                published_relay_pending: relay_toggle_pending(self),
+                ..Replacement::EMPTY
+            },
             backends: *backends,
             uri_preflight_port: None,
             side_link_port: None,
@@ -7741,9 +7744,16 @@ pub fn set_relayed_for_test(ps: &mut PlaybackSession, play: Option<super::Relaye
 }
 /// **The player menu's Relay row** (`docs/pc-shader-relay.md`, "The player menu's toggle"):
 /// `None` offers no row (the relay is off, or this title is one it could never play); `Some(on)`
-/// offers it, reading On while the play [`is_relayed`].
+/// offers it, reading On while the play [`is_relayed`]. [`relay_toggle_pending`] disables
+/// the switch while its own flip is resolving, without changing this reading.
 pub fn relay_toggle(ps: &PlaybackSession) -> Option<bool> {
     ps.relay_toggle.as_ref().map(|_| is_relayed(ps))
+}
+/// A second Relay press must not supersede the first. A screen publication
+/// carries only the answer, never the rollback state the live session owns.
+pub fn relay_toggle_pending(ps: &PlaybackSession) -> bool {
+    ps.replaced_play.published_relay_pending || ps.replaced_play.resolving.as_ref()
+        .is_some_and(|edit| matches!(edit.intent.0, ViewerReconfigure::Relay(_)))
 }
 /// Test-only: offer the Relay row for `rating_key` (or none) without resolving a play.
 #[cfg(any(test, feature = "test-support"))]
@@ -9907,12 +9917,14 @@ fn retire_unstarted_landing(ps: &mut PlaybackSession) {
 /// can supersede the first resolve, including over a still-unstarted landing.
 /// Neither may replace the original rollback point.
 struct Replacement {
+    /// Only set in a read-only screen publication.
+    published_relay_pending: bool,
     resolving: Option<Box<BeforeEdit>>,
     landed: Option<Box<BeforeStart>>,
 }
 
 impl Replacement {
-    const EMPTY: Self = Self { resolving: None, landed: None };
+    const EMPTY: Self = Self { published_relay_pending: false, resolving: None, landed: None };
 
     /// A physical stop or replacement commits the handover. Only a landed
     /// plan displaced resource identities, so only it owes a retirement.
@@ -12762,9 +12774,9 @@ pub enum ViewerReconfigure {
     /// rather than letting the first replacement erase the viewer's other selected source track.
     SourceTracks { audio_sid: i64, subtitle_sid: i64 },
     /// **The player menu's Relay row** (`docs/pc-shader-relay.md`): `true` asks the relay for the
-    /// title, `false` plays it without. The choice is remembered for the show (the movie) in the
-    /// seated profile's `relay_choices` once the request door accepts the re-plan, which then reads
-    /// it like any resolve.
+    /// title, `false` plays it without. The resolve sees the flip in its own snapshot.
+    /// The seated profile remembers it for the show (or movie) only when the replacement
+    /// starts in the requested direction.
     Relay(bool),
     /// **The player menu's Relay preset row** (`docs/pc-shader-relay.md`, "The forced preset"):
     /// re-ask the relay for the relayed title at the viewer's position under the preset now stored
@@ -12879,7 +12891,7 @@ pub fn request_viewer_reconfigure(ps: &mut PlaybackSession,
         // Offered only where the resolve offered the row, and a flip to what is already playing
         // is no edit.
         ViewerReconfigure::Relay(on) => {
-            if ps.relay_toggle.is_none() || *on == is_relayed(ps) { return false; }
+            if relay_toggle_pending(ps) || relay_toggle(ps) != Some(!*on) { return false; }
         }
         // Only a relayed play has a preset to change, and a fixed preset whose name is the one
         // the relay already plays is no edit (whole names: `A` is not `A+A`). Automatic always
@@ -12978,13 +12990,16 @@ fn request_play_with_queue(
         });
     }
     ps.metric_request = Some(metric_request);
-    // The Relay row's flip, for the snapshot below to honour whether or not the memory took it.
-    let relay_flip = match &viewer_reconfigure {
-        Some((ViewerReconfigure::Relay(on), _)) => ps.relay_toggle.as_ref().map(|toggle| (toggle.rating_key.clone(), *on)),
+    // Only this resolve should see the flip before its start is confirmed.
+    // A preset always re-asks the active relay, even if the confirmed On
+    // has not reached the loop's memory drain yet.
+    let relay_override = match &viewer_reconfigure {
+        Some((ViewerReconfigure::Relay(on), _)) => Some(*on),
+        Some((ViewerReconfigure::RelayPreset(_), _)) => Some(true),
         _ => None,
-    };
-    // Re-snapshot the flip on a contract retry, without repeating the press's
-    // preference write or overwriting the pause goal a second time.
+    }.and_then(|on| ps.relay_toggle.as_ref().map(|toggle| (toggle.rating_key.clone(), on)));
+    // A contract retry carries the override without reapplying the edit
+    // or overwriting the pause goal.
     if let Some((change, paused)) = viewer_reconfigure.filter(|_| !repeated_edit) {
         ps.set_reconfigure_pause_goal(paused);
         match change {
@@ -12999,14 +13014,7 @@ fn request_play_with_queue(
             ViewerReconfigure::SourceSubtitle { .. } => {}
             // Already stored through the door ([`set_relay_preset`]); the snapshot below reads it.
             ViewerReconfigure::RelayPreset(_) => {}
-            ViewerReconfigure::Relay(_) => {
-                if let Some((rating_key, on)) = relay_flip.as_ref() {
-                    let choice = if *on { plx_plex::plex::session::RelayChoice::Relay } else { plx_plex::plex::session::RelayChoice::Never };
-                    if !memory::remember_relay_choice(sid, rating_key, choice) {
-                        crate::player::log("relay: the Relay row's choice was not remembered (no seated profile or server id); it holds for this play only");
-                    }
-                }
-            }
+            ViewerReconfigure::Relay(_) => {}
         }
     }
     // **The playback funnel's denominator, minted HERE and not where the plan lands.** Every way
@@ -13108,9 +13116,9 @@ fn request_play_with_queue(
     let contract_revision = accepted_revision;
     // captured HERE, on the main thread, and moved into the worker — see ResolveEnv
     let mut env = request_env(ps, meta.view(), &request, retry);
-    // The Relay row's flip holds for its own re-plan even where the memory refused it (an unseated
-    // boot): the snapshot already holds it when the memory took it, and this is the same entry.
-    if let (Some((rating_key, on)), super::RelayEnv::On(relay)) = (relay_flip, &mut env.relay) {
+    // Override the snapshot alone, including on a contract retry. The durable
+    // choice still describes the previous successful flip.
+    if let (Some((rating_key, on)), super::RelayEnv::On(relay)) = (relay_override, &mut env.relay) {
         let choice = if on { plx_plex::plex::session::RelayChoice::Relay } else { plx_plex::plex::session::RelayChoice::Never };
         let machine_id = plx_plex::plex::client_for(request.sid).map(|c| c.machine_id().to_string()).unwrap_or_default();
         relay.choices.retain(|e| !(e.machine_id == machine_id && e.rating_key == rating_key));
@@ -13514,7 +13522,8 @@ fn retry_failed_relay_after_release(ps: &mut PlaybackSession,
 }
 
 /// The released-attempt retry's common tail: the same request again, as its recovery, at
-/// `resume_ns`, the viewer's pause goal, track picks and speed kept.
+/// `resume_ns`, carrying the viewer's pause goal, track picks and speed. A Feed that cannot
+/// play that speed starts at Normal and resets the pick.
 fn request_after_release(ps: &mut PlaybackSession,
     meta: &mut plx_data::stores::metadata::MetadataStore, resume_ns: i64, viewer_paused: bool,
     purpose: CandidatePurpose) -> bool {
@@ -13897,10 +13906,33 @@ pub fn pump_play(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata
         // session must not also install the encoder as an active stop owner.
         plan.tsession.clear();
     }
-    let resume_ns = {
+    let mut resume_ns = {
         let mut resume = PLAY_RESUME.lock().unwrap_or_else(|e| e.into_inner());
         take_resume_for(&mut resume, gen)
     };
+    if ps.replaced_play.resolving.is_some() && crate::player::is_started(ps) == Some(true) {
+        // The request's unpresented resume is the press, not evidence about the
+        // outgoing Engine. Its last sample and any newer seek belong to this frame.
+        use crate::player::{attempt_view::Backend, PlaybackState};
+        let (position, paused) = match ps.attempt_view().backend() {
+            Some(Backend::Feed) => (
+                ps.readout().unconfirmed_seek_target().or_else(|| crate::player::playpos_ns(ps)),
+                Some(ps.readout().paused()),
+            ),
+            Some(Backend::Uri) => (
+                crate::player::intended_pos_known_ns(ps),
+                match ps.attempt_view().facts().status {
+                    Some(PlaybackState::Paused) => Some(true),
+                    Some(PlaybackState::Playing) => Some(false),
+                    _ => None,
+                },
+            ),
+            None => (None, None),
+        };
+        if let Some(paused) = paused { ps.set_reconfigure_pause_goal(paused); }
+        resume_ns = position.filter(|ns| *ns >= 0).unwrap_or(resume_ns);
+        ps.requested_resume_ns = resume_ns;
+    }
     // A preview's trace_generation is the placeholder 0 (request_play_inner never asked
     // report::requested() for a real one), so it must not overwrite the funnel's active
     // generation here — doing so would misattribute whatever telemetry a genuinely active,
@@ -14012,14 +14044,21 @@ pub struct PickSpend {
     pub sid: plx_plex::plex::ServerId,
     pub rk: String,
     pub part_id: i64,
+    /// The show (or movie) whose flip this plan actually honoured.
+    relay_choice: Option<(String, plx_plex::plex::session::RelayChoice)>,
 }
 
 /// The loop's half of the hand-off: send each confirmed start's `SpendPick` to the metadata owner,
 /// the session having no handle on it. The ONE place a pick is spent (`metadata::pick_step`
 /// `PickEvent::Started` stays its only writer).
 pub fn spend_confirmed_picks(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore) {
-    for PickSpend { sid, rk, part_id } in ps.take_confirmed_pick_spends() {
+    for PickSpend { sid, rk, part_id, relay_choice } in ps.take_confirmed_pick_spends() {
         meta.run(plx_data::stores::metadata::MetadataCmd::SpendPick { sid, rk, part_id });
+        if let Some((key, choice)) = relay_choice {
+            if !memory::remember_relay_choice(sid, &key, choice) {
+                crate::player::log("relay: the Relay row's choice was not remembered (no seated profile or server id); it holds for this play only");
+            }
+        }
     }
 }
 
@@ -14102,9 +14141,20 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
     // [`settle_route_start`]'s `Started` edge releases it as one effect the loop drains
     // ([`spend_confirmed_picks`]). An engine that then fails to start spent nothing.
     let preview = ps.request.as_ref().is_some_and(|r| r.preview);
-    let pick_to_spend = plan.playing.as_ref().filter(|_| source_ready && !preview)
-        .map(|item| PickSpend { sid: item.sid, rk: item.rk.clone(), part_id: plan.part_id });
     let edit = ps.replaced_play.resolving.take();
+    let pick_to_spend = plan.playing.as_ref().filter(|_| source_ready && !preview).map(|item| {
+        // Use the pressed row's key even when the new plan no longer offers it.
+        // A refused On can start Standard, which must not change the show's choice.
+        let relay_choice = edit.as_ref().and_then(|edit| {
+            use plx_plex::plex::session::RelayChoice;
+            let ViewerReconfigure::Relay(on) = edit.intent.0 else { return None };
+            let relayed = plan.tsession.is_empty() && plan.relay.as_ref().and_then(|r| r.relayed()).is_some();
+            if on != relayed { return None; }
+            let key = ps.relay_toggle.as_ref()?.rating_key.clone();
+            Some((key, if on { RelayChoice::Relay } else { RelayChoice::Never }))
+        });
+        PickSpend { sid: item.sid, rk: item.rk.clone(), part_id: plan.part_id, relay_choice }
+    });
     let previous_item = edit.as_ref().filter(|_| !replaced_play_held(ps))
         .and_then(|_| meta.view().playing().cloned());
     if edit.is_some() {
