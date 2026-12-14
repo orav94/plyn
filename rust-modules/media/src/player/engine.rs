@@ -5374,6 +5374,10 @@ mod late_audio_start_tests {
                 // One more feed tick before the clock sink's first 200 ms report.
                 push(&mut eng, origin + V_STEP_NS);
                 feed_both_lanes(&mt, &mut eng);
+                // Missing callbacks must not let either queue drain without bound.
+                push(&mut eng, origin + 4_000_000_000);
+                feed_both_lanes(&mt, &mut eng);
+                assert!(eng.pending_video.is_some() && eng.pending_audio.is_some());
                 host::advance_clock_for_test(200);
                 host::tick_for_test();
                 assert!(FEED_SHARED.pres_fed.load(Ordering::Relaxed) >= 200_000_000);
