@@ -2271,6 +2271,7 @@ mod foreground_resume_tests {
         let clock_answered = |id, accepted| Ev::ClockAnswered { id, accepted };
 
         let events: Vec<Ev> = vec![
+            Ev::ParkRequest { resume_ns: NS },
             Ev::Park { saved_ns: 777, viewer_paused: true },
             Ev::Park { saved_ns: 777, viewer_paused: false },
             Ev::ParkFlight,
@@ -2471,7 +2472,23 @@ mod foreground_resume_tests {
         let claimed_clock = ForegroundState::Claimed { id: 1, claim: ForegroundClaim::PlayClock };
         let clock_pending = ForegroundState::ClockPending { id: 1 };
 
+        let request = ForegroundState::Request { resume_ns: NS, clock: paused };
         let rows: Vec<Row> = vec![
+            Row {
+                name: "Request",
+                state: request,
+                park: (paused, playing),
+                cells: join(vec![
+                    vec![
+                        yes(did, idle, vec![Fx::Resolve { resume_ns: NS, clock: paused }]),
+                        yes(did_superseded, request, vec![]),
+                        yes(Ev::Rejoin { resume_ns: REJOIN_NS }, ForegroundState::Request { resume_ns: REJOIN_NS, clock: paused }, vec![]),
+                        yes(play, idle, vec![Fx::Resolve { resume_ns: NS, clock: playing }]),
+                        yes(off_player, idle, vec![Fx::Resolve { resume_ns: NS, clock: playing }]),
+                    ],
+                    retired(),
+                ]),
+            },
             Row { name: "Idle", state: idle, park: (paused, playing), cells: vec![] },
             Row {
                 name: "Suspended Paused",
@@ -2647,6 +2664,7 @@ mod foreground_resume_tests {
             ForegroundState::PreparePending { .. } => 5,
             ForegroundState::RecoveryPending { .. } => 6,
             ForegroundState::ClockPending { .. } => 7,
+            ForegroundState::Request { .. } => 8,
         };
         let event_kind = |e: &Ev| match e {
             ForegroundEvent::Park { .. } => 0,
@@ -2658,15 +2676,16 @@ mod foreground_resume_tests {
             ForegroundEvent::FlightStale => 5,
             ForegroundEvent::LoadStatus { .. } => 6,
             ForegroundEvent::ClockAnswered { .. } => 7,
+            ForegroundEvent::ParkRequest { .. } => 9,
         };
         let mut states: Vec<_> = rows.iter().map(|row| state_kind(&row.state)).collect();
         states.sort_unstable();
         states.dedup();
-        assert_eq!(states.len(), 8, "a row for every ForegroundState");
+        assert_eq!(states.len(), 9, "a row for every ForegroundState");
         let mut kinds: Vec<_> = events.iter().map(event_kind).collect();
         kinds.sort_unstable();
         kinds.dedup();
-        assert_eq!(kinds.len(), 9, "an event for every ForegroundEvent");
+        assert_eq!(kinds.len(), 10, "an event for every ForegroundEvent");
 
         for row in &rows {
             for (i, cell) in row.cells.iter().enumerate() {
@@ -2681,6 +2700,9 @@ mod foreground_resume_tests {
             for ev in &events {
                 let parks = matches!(ev, ForegroundEvent::Park { .. });
                 let (next, fx, handled) = match *ev {
+                    ForegroundEvent::ParkRequest { resume_ns } => (
+                        ForegroundState::Request { resume_ns, clock: playing }, vec![], Handled::Yes,
+                    ),
                     ForegroundEvent::Park { saved_ns, viewer_paused } => (
                         ForegroundState::Suspended {
                             id: 2,
