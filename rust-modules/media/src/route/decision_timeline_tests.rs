@@ -2997,6 +2997,7 @@ fn stop_chain_preserves_reporter_and_order_when_the_worker_is_refused() {
     assert!(lines[0].contains("state=playing"));
     assert!(lines[1].contains("continuing=1") && lines[1].contains("logical-1236-abr-1"));
     assert!(lines[2].contains("state=stopped") && lines[2].contains("time=20000&"));
-    assert!(lines[3].contains("/transcode/universal/stop") && lines[4].contains("/stop?"));
+    assert!(lines[3].contains("/transcode/universal/stop") && lines[3].contains("session=logical-1236-abr-2"));
+    assert!(lines[4].contains("/status/sessions/close?X-Plex-Session-Identifier=logical-1236"));
     assert!(lines[5].contains("state=stopped") && lines[5].contains("time=30000&"));
 }
