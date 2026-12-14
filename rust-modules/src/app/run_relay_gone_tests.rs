@@ -17,12 +17,34 @@ mod relay_gone {
         ));
     }
 
-    fn run(restore: bool) {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Case {
+        Play,
+        Restore,
+        GoneTwice,
+        Busy,
+    }
+
+    fn replacement(rig: &mut Rig, t: &mut u32) {
+        let old = rig.app.player.session.attempt_view().attempt();
+        poll_until("replacement did not land", || {
+            relay_step(rig, t);
+            let ps = &rig.app.player.session;
+            ps.attempt_view().attempt() != old
+                && is_started(ps) == Some(true)
+                && !route::play_pending()
+        });
+    }
+
+    fn run(case: Case) {
+        let restore = case == Case::Restore;
         let _serial = plx_base::testlock::serial();
         let _transport = TransportPaused::keep();
         plx_base::eventlog::with_private_log(|| {
             let relay;
-            let Some(mut rig) = Rig::serving_with(|req| reload_queue(req, false)) else { return };
+            let Some(mut rig) = Rig::serving_with(|req| reload_queue(req, false)) else {
+                return;
+            };
             relay = RelayRig::install(&mut rig, RelayScript::Accepting);
             play_relayed(&mut rig, &mut 0);
             let mut t = show_picture_at(&mut rig, AT);
@@ -30,7 +52,10 @@ mod relay_gone {
                 relay_step(&mut rig, &mut t);
                 route::control_phase_label() == "Stable"
             });
+            rig.pick_subtitle(3);
+            relay_step(&mut rig, &mut t);
             let picks = tracks(&rig);
+            assert_eq!(picks, (2, 3));
             paused(&mut rig, true);
             relay_step(&mut rig, &mut t);
             assert!(rig.app.player.session.readout().paused());
@@ -39,7 +64,10 @@ mod relay_gone {
                 relay_step(&mut rig, &mut t);
                 assert!(rig.app.player.lifecycle.awaiting_load());
                 relay.set_script(RelayScript::Gone);
-                assert!(claim_press_after_decoder_release(&mut rig.app, WakePress::Play));
+                assert!(claim_press_after_decoder_release(
+                    &mut rig.app,
+                    WakePress::Play
+                ));
                 poll_until("restore did not start", || {
                     relay_step(&mut rig, &mut t);
                     rig.app.adapters.player.is_live()
@@ -48,22 +76,47 @@ mod relay_gone {
             } else {
                 paused(&mut rig, false);
             }
-            let old = rig.app.player.session.attempt_view().attempt();
             relay.gone((!restore).then_some(128));
-            relay.set_script(RelayScript::Accepting);
-            poll_until("replacement did not land", || {
-                relay_step(&mut rig, &mut t);
-                let ps = &rig.app.player.session;
-                ps.attempt_view().attempt() != old && is_started(ps) == Some(true)
-                    && !route::play_pending()
+            relay.set_script(if case == Case::Busy {
+                RelayScript::Declining(route::RelayReason::Busy)
+            } else {
+                RelayScript::Accepting
             });
+            replacement(&mut rig, &mut t);
+            if case == Case::Busy {
+                assert_eq!(relay.opens().len(), 2);
+                assert!(!route::is_relayed(&rig.app.player.session));
+                assert_eq!(route::unpresented_resume_ns(&rig.app.player.session), AT);
+                return;
+            }
             let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
-            let evidence: Vec<_> = log.lines().filter(|s| s.contains("open recovery:") || s.contains("relay notice:")).collect();
-            assert!(!log.contains("relay notice: player.relay.failed"), "RelayNotice::Failed: {evidence:?}");
+            let evidence: Vec<_> = log
+                .lines()
+                .filter(|s| s.contains("open recovery:") || s.contains("relay notice:"))
+                .collect();
+            assert!(
+                !log.contains("relay notice: player.relay.failed"),
+                "RelayNotice::Failed: {evidence:?}"
+            );
             let opens = relay.opens();
             assert_eq!(opens.len(), 2);
-            assert!(opens[1].start_ms.abs_diff(17_000) <= 1000, "start_ms={}", opens[1].start_ms);
+            assert!(
+                opens[1].start_ms.abs_diff(17_000) <= 1000,
+                "start_ms={}",
+                opens[1].start_ms
+            );
             assert!(route::is_relayed(&rig.app.player.session));
+            if case == Case::GoneTwice {
+                relay.gone(None);
+                replacement(&mut rig, &mut t);
+                assert_eq!(relay.opens().len(), 2);
+                assert!(!route::is_relayed(&rig.app.player.session));
+                assert_eq!(route::unpresented_resume_ns(&rig.app.player.session), AT);
+                let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
+                assert_eq!(log.matches("relay notice: player.relay.failed").count(), 1);
+                assert_eq!(route::take_relay_notice(&mut rig.app.player.session), None);
+                return;
+            }
             assert_eq!(relay.read_stream(None, 4).len(), 4);
             show_picture_at(&mut rig, AT);
             assert_eq!(route::take_relay_notice(&mut rig.app.player.session), None);
@@ -73,11 +126,21 @@ mod relay_gone {
 
     #[test]
     fn mid_play() {
-        run(false);
+        run(Case::Play);
     }
 
     #[test]
     fn decoder_restore() {
-        run(true);
+        run(Case::Restore);
+    }
+
+    #[test]
+    fn second_gone_falls_back_once() {
+        run(Case::GoneTwice);
+    }
+
+    #[test]
+    fn busy_reopen_falls_back() {
+        run(Case::Busy);
     }
 }
