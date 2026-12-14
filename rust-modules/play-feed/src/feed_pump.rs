@@ -746,20 +746,13 @@ pub fn apply_inplace_seek_post(feed: &mut FeedResources, t: i64, now: u32) {
         eng.max_fed_audio_pts = 0;
         eng.audio_start_fp = None;
         eng.audio_stale_dropped = 0;
-        // Drop any AU held from BEFORE the seek (the per-lane BufferFull retry). drain_aq cleared the
-        // QUEUES but not these pending AUs; feeding a stale pre-seek AU after the seek re-bases it to
-        // the NEW pts_shift → a big A/V desync — the stale audio pts advances max_fed_audio_pts, then
-        // the STALE_BACKJUMP guard drops the fresh post-seek audio as "too far back" → no sound. The
-        // reopened stream supplies fresh post-seek AUs.
-        eng.pending_video = None;
-        eng.pending_audio = None;
+        // The pre-seek drain already discarded pending AUs and staged splice data.
         eng.dv_start.rearm(Some(t)); // a fresh landing for the Dolby Vision guard (`crate::dv_start`)
         eng.prime_play = true; // paused above; Play once PRIME_NS is buffered (no fast-forward)
                                // "no post-seek frame presented yet" — the feed-ahead throttle feeds freely until the first
                                // real presented pts lands, instead of comparing the new fed pts against the STALE pre-seek
                                // presented position (which would wrongly break feeding on a forward in-place seek).
         FEED_SHARED.pres_fed.store(PRES_NONE, Relaxed);
-        eng.splice = Default::default();
         eng.feed_pace = FeedPace::default(); // the run-on belongs to the pre-seek report
         FEED_SHARED.frames.store(0, Relaxed); // count only POST-seek frames (rebind + resume re-pause gate)
                                          // …and forget the last presentation stamp with it. The plane goes dark across a seek by

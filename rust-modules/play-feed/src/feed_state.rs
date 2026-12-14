@@ -126,7 +126,9 @@ pub struct Splice {
     pub(crate) video: std::collections::VecDeque<AuBox>,
     pub(crate) bytes: usize,
     pub(crate) key_pts: Option<i64>,
-    pub(crate) old_audio_from: Option<i64>,
+    /// (old timeline cutoff, bytes already queued at confirmation).
+    pub(crate) audio_tail: Option<(i64, usize)>,
+    pub(crate) parked_audio_drops: u32,
 }
 
 /// A Segment seek remains unresolved after Play until the sink and clock both follow its AUs.

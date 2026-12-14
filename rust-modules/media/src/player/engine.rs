@@ -6944,6 +6944,58 @@ mod discontinuity_tests {
     }
 
     #[test]
+    fn audio_tail_filter_ends_even_if_the_restart_is_delayed() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        host::reset_seek_probe_for_test(None);
+        let au = [0u8; 64];
+        let push_audio = |rig: &mut Rig, pts| {
+            let mut eng = rig.pa.engine().unwrap();
+            let q = eng.aq_audio.as_deref_mut().unwrap();
+            assert_eq!(aq::aq_push(q, au.as_ptr(), 64, pts, 1, 2), 0);
+        };
+        push_audio(&mut rig, 10 * S + STEP);
+        for i in 0..=6 {
+            rig.push(7 * S + i * STEP, i == 0, false);
+        }
+        rig.tick(false);
+        assert!(host::feed_log_for_test(2).is_empty());
+        // Both old and new timestamps exceed the 8 s cutoff. Only the
+        // packet in the queue at confirmation belongs to the old tail.
+        push_audio(&mut rig, 9 * S);
+        rig.tick(false);
+        assert_eq!(host::feed_log_for_test(2), [9 * S + FEED_SHARED.pts_shift.load(Relaxed)]);
+    }
+
+    #[test]
+    fn parked_audio_releases_reader_and_logs_the_lost_unit() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        {
+            let mut eng = rig.pa.engine().unwrap();
+            aq::aq_destroy(eng.aq_audio.as_deref_mut().unwrap());
+            eng.aq_audio = Some(aq::aq_new(64));
+        }
+        for i in 0..3 {
+            {
+                let mut eng = rig.pa.engine().unwrap();
+                let q = eng.aq_audio.as_deref_mut().unwrap();
+                assert_eq!(aq::aq_push(q, [0u8; 64].as_ptr(), 64, i * STEP, 1, 2), 0);
+            }
+            if i == 0 {
+                rig.tick(false); // first stale AU is now pending
+            }
+        }
+        assert!(aq::aq_would_park(rig.pa.engine().unwrap().aq_audio.as_deref_mut().unwrap()));
+        let text = plx_base::eventlog::with_private_log(|| {
+            rig.tick(false);
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert!(!aq::aq_would_park(rig.pa.engine().unwrap().aq_audio.as_deref_mut().unwrap()));
+        assert_eq!(text.matches("feed: dropped stale audio to unblock video").count(), 1);
+    }
+
+    #[test]
     fn isolated_old_key_does_not_move_the_clock() {
         let _serial = plx_base::testlock::serial();
         let mut rig = Rig::playing();
