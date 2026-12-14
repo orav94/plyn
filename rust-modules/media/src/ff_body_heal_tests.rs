@@ -695,3 +695,26 @@ fn unsized_reopen_refuses_a_restart_at_byte_zero() {
         });
     });
 }
+
+#[test]
+#[ignore = "waits through the production socket receive timeout"]
+fn paused_unsized_transcode_survives_receive_timeout() {
+    use plx_play_feed::shared::FEED_TX;
+    let _serial = plx_base::testlock::serial();
+    let srv = ShortBody::start(UNSIZED_HEAD, true, false);
+    let release = srv.release.clone();
+    let (got, end, failed) = with_sized_source(srv.port, -1, |op| {
+        let paused = FEED_TX.paused.swap(true, Ordering::AcqRel);
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(plx_net::stream::media_stall_budget() + std::time::Duration::from_secs(2));
+            release.store(true, Ordering::Release);
+        });
+        let (got, end) = read_to_end(op);
+        FEED_TX.paused.store(paused, Ordering::Release);
+        releaser.join().unwrap();
+        (got, end, unsafe { (*(op as *mut AvioState)).io_failed })
+    });
+    assert!(!failed, "receive timeout while paused became io_failed");
+    assert_eq!((got.as_slice(), end), (BODY, AVERROR_EOF));
+    assert_eq!(srv.heads().len(), 1);
+}
