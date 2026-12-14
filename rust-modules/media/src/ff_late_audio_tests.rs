@@ -291,7 +291,7 @@ struct Observed {
 struct DemuxRun {
     video: Box<AuQueue>,
     audio: Box<AuQueue>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    thread: Option<std::thread::JoinHandle<String>>,
     hs: Box<HttpStream>,
 }
 
@@ -308,13 +308,14 @@ impl DemuxRun {
             SendPtr(&mut *hs as *mut HttpStream),
         );
         let origin = plx_plex::plex::Origin::http("127.0.0.1", port as i32);
-        let thread = std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || plx_base::eventlog::with_private_log(|| {
             let off = plx_base::task::OffFrame::for_test();
             // `acodec` is the Load payload's audio codec: the demuxer feeds the track that matches.
             super::test_support::with_demux_session(|session| {
                 demux(&off, origin, "/library/parts/1/file.mkv".into(), acodec.into(), DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE), session, None, None, vp, ap, hp)
-            })
-        });
+            });
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        }));
         DemuxRun { video, audio, thread: Some(thread), hs }
     }
 
@@ -1467,4 +1468,41 @@ fn audio_survives_a_growing_stream_array() {
     };
     plx_net::stream::http_close(&mut *hs);
     check(&result.unwrap().aus.iter().filter(|au| au.es == 2).map(|au| au.pts_ns).collect::<Vec<_>>());
+}
+
+#[test]
+#[ignore = "needs host FFmpeg and the ffmpeg CLI"]
+fn matroska_clock_starts_at_zero_and_seeks_back_to_the_first_keyframe() {
+    let _g = plx_base::testlock::serial();
+    for offset in [3600, 10] {
+        let mut first = None;
+        for seek in [-1, 0] {
+            let Some(mut p) = prepare_at("mkv-clock", "eac3", seek, |dir| {
+                let out = dir.join("offset.mkv");
+                assert!(Command::new("ffmpeg").args(["-nostdin", "-v", "error", "-i"])
+                    .arg(generate_ordinary(dir)).args(["-c", "copy", "-output_ts_offset", &offset.to_string()])
+                    .arg(&out).status().unwrap().success());
+                out
+            }) else { return };
+            assert!((p.first_audio_s - f64::from(offset)).abs() < 0.3);
+            let (pts, key, bytes) = first_video_au_bytes(&mut p.run, FIRST_AUDIO_DEADLINE).unwrap();
+            assert_eq!(key, 1);
+            let (audio, _) = first_audio_au_bytes(&mut p.run, FIRST_AUDIO_DEADLINE).unwrap();
+            assert_eq!(audio, FEED_SHARED.first_audio_pts.load(Ordering::Relaxed));
+            assert_eq!(pts, 0, "offset={offset}, seek={seek}, first audio={audio}");
+            assert!((150_000_000..250_000_000).contains(&audio));
+            assert_eq!(&bytes, first.get_or_insert_with(|| bytes.clone()));
+            let until = Instant::now() + FIRST_AUDIO_DEADLINE;
+            while !p.run.finished() {
+                assert!(Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let events = p.run.thread.take().unwrap().join().unwrap();
+            assert!(events.contains("the stream's clock starts at"), "{events}");
+            if seek == 0 {
+                assert!(events.contains("ff: seek 0s rv=0"), "{events}");
+                assert!(!events.contains("rebase: dropping stale kf"));
+            }
+        }
+    }
 }

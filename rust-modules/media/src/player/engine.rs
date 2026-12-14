@@ -5316,6 +5316,84 @@ mod late_audio_start_tests {
         Restore
     }
 
+    fn raw_start(controlled: bool) {
+        use plx_play_feed::ffi_host as host;
+        let _serial = plx_base::testlock::serial();
+        struct Cleanup;
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                host::reset_native_lifecycle_for_test();
+                host::force_clocksink_for_test(false);
+                FEED_SHARED.test_force_native_idle();
+                crate::player::reset_session_for_test();
+            }
+        }
+        let mut results = Vec::new();
+        for origin in [10_000_000_000, 3_600_000_000_000] {
+            let _cleanup = Cleanup;
+            crate::player::reset_session_for_test();
+            host::reset_native_lifecycle_for_test();
+            host::force_clocksink_for_test(true);
+            host::hush_ticker_for_test(true);
+            let mt = unsafe { plx_base::task::MainThread::assume() };
+            let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+                plx_base::task::MainThread::assume()
+            });
+            let epoch = FEED_SHARED.begin_native_session().unwrap();
+            let mut eng = super::streaming_engine_for_test(epoch);
+            eng.startup_controlled = controlled;
+            eng.prime_play = false;
+            assert!(FEED_SHARED.seek_to_ns.load(Ordering::Relaxed) < 0);
+            assert_eq!(FEED_SHARED.playpos_ns.load(Ordering::Relaxed), 0);
+            if controlled {
+                eng.stage = Stage::Loading;
+                assert_eq!(unsafe { crate::player::test_physical::sink().load(c"{}".as_ptr(), epoch) }, 1);
+                assert!(FEED_SHARED.mark_native_load_returned(epoch, None).is_some());
+            }
+            pa.install(eng);
+            if controlled {
+                pa.tick_feed_load(100, false, 0);
+            }
+            let mut eng = pa.engine().unwrap();
+            let push = |eng: &mut Engine, pts| {
+                let au = [0u8; 64];
+                for (queue, es) in [(&mut eng.aq_video, 1), (&mut eng.aq_audio, 2)] {
+                    plx_play_feed::aq::aq_push(&mut **queue.as_mut().unwrap(), au.as_ptr(), 64, pts, 1, es);
+                }
+            };
+            FEED_SHARED.first_audio_pts.store(origin, Ordering::Relaxed);
+            push(&mut eng, origin);
+            feed_both_lanes(&mt, &mut eng);
+            if controlled {
+                assert!(eng.startup_immediate_play && eng.prime_play);
+                assert_eq!(eng.max_fed_video_pts, origin);
+                eng.startup_play_commanded = true;
+                assert_eq!(plx_play_feed::native_executor::play_initial_now(
+                    &mt, &mut eng, &crate::player::test_physical::TEST_HOOKS.feed,
+                ), Some(true));
+                // One more feed tick before the clock sink's first 200 ms report.
+                push(&mut eng, origin + V_STEP_NS);
+                feed_both_lanes(&mt, &mut eng);
+                host::advance_clock_for_test(200);
+                host::tick_for_test();
+                assert!(FEED_SHARED.pres_fed.load(Ordering::Relaxed) >= 200_000_000);
+            }
+            results.push((origin, eng.max_fed_video_pts));
+        }
+        assert!(results.iter().all(|&(origin, fed)| if controlled { fed > origin } else { fed == origin }),
+            "raw start (origin, fed) = {results:?}");
+    }
+
+    #[test]
+    fn raw_start_before_a_position_report() {
+        raw_start(false);
+    }
+
+    #[test]
+    fn raw_start_keeps_feeding_after_load_completed_and_play() {
+        raw_start(true);
+    }
+
     #[test]
     fn a_track_whose_audio_starts_late_reaches_the_sink() {
         let _serial = plx_base::testlock::serial();

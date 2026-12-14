@@ -190,10 +190,10 @@ fn a_start_code_stream_is_rebased_by_its_start_time() {
     assert_eq!(stream_origin_ns(1_400_000, NalInput::StartCodes), 1_400_000_000, "an ffmpeg-made TS starts at 1.4 s");
 }
 
-/// Only a stream with no config record changes: Matroska and MP4 keep the clock they have always had.
+/// Preserve small encoder offsets but remove a distant container clock.
 #[test]
-fn a_length_prefixed_stream_keeps_its_clock() {
-    assert_eq!(stream_origin_ns(45_171_690_000, NalInput::LengthPrefixed), 0);
+fn a_length_prefixed_stream_keeps_only_small_offsets() {
+    assert_eq!(stream_origin_ns(45_171_690_000, NalInput::LengthPrefixed), 45_171_690_000_000);
     assert_eq!(stream_origin_ns(7_000, NalInput::LengthPrefixed), 0, "an MKV whose first block is at 7 ms");
 }
 
