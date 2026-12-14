@@ -29,7 +29,8 @@
 //! and `attempt` is derived from `start` on each rung's entry, never narrowed in place.
 //!
 //! **The ladder** is the order of [`decide`](OpenRecovery::decide): a pending HLS->Original
-//! rollback first (its HLS route is the one a failed open owes the viewer); under Forced Direct
+//! rollback first. A pictured library source that fails gets a bounded same-route reload
+//! ([`RecoveryEffect::ReloadSource`]), including under Force. Otherwise under Forced Direct
 //! Play the app-decode rung (a track of at most two channels only) or the read-out (a forced play is never
 //! converted, and the app never mixes a surround source down to stereo for it); else, for a refusal that names the
 //! pipeline, the conversion of the stream the pipeline was fed when [`suspect`] names it (the facet
@@ -53,9 +54,8 @@
 //! planner): a stereo track's app decode comes before the encode because it keeps the direct play, asks the
 //! server nothing and loses nothing; a surround track's comes after it, because the encode keeps the
 //! channels; and a Forced play takes the app decode only for a stereo track, else the read-out, and is never
-//! converted. The rungs which
-//! start a flight (the facet rung and the both-facets rungs) are bounded by [`MAX_RECOVERY_FLIGHTS`] per
-//! request. A timeout and a source failure name no stream, so a manual pick keeps main's read-out for
+//! converted. The facet rung and the both-facets rungs are bounded by [`MAX_RECOVERY_FLIGHTS`] per
+//! request. A timeout and a pre-picture source failure name no stream, so a manual pick keeps main's read-out for
 //! them, and an encode's own refusal reads out: it feeds an encoded video and no audio suspect. A Load
 //! the app decoded for never proves a facet, nor does a flight after one (`unprovable`).
 //!
@@ -106,7 +106,7 @@ pub enum LoadRefusal {
     /// of a watched native track (surround Opus or native DTS), then swallowed the feed with no
     /// picture (`plx_play_feed::native_stall`).
     Stalled,
-    /// Not the pipeline: the demuxer or the transport died before a picture.
+    /// The demuxer or transport failed. After a picture the same source may recover.
     SourceFailed,
     /// The relay no longer has the session named by its stream URL (HTTP 410).
     RelayGone,
@@ -243,6 +243,9 @@ pub fn suspect(audio: Option<&StreamAudio>, video: Option<&StreamVideo>) -> Opti
 /// What the driver read, at the moment of a failure, that the ladder decides on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OpenFacts {
+    /// Pump tick and intended playhead sampled together at the failed read.
+    pub now_ms: u32,
+    pub offset_ns: i64,
     /// An HLS->Original trial holds a live encoder for exactly this outcome
     /// (`route::original_recovery_pending`).
     pub pending_original: bool,
@@ -280,9 +283,10 @@ pub struct OpenFacts {
 /// What moves the ladder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecoveryEvent {
-    /// The open failed. Consumed in `Opening`, `Proving` and `Playing` (a failure after a picture
-    /// runs the same ladder, whose `no_frames` fact then stops it at the failure read-out); a failure
-    /// while a flight or the read-out is already outstanding is not.
+    /// The outage budget also covers a pending server answer and a silent new Load.
+    OutageTick(u32),
+    /// Consumed in Opening, Proving, Playing and Outage. A repeated source
+    /// failure rechecks the retry schedule.
     Refused { refusal: LoadRefusal, facts: OpenFacts },
     /// The recovery flight installed its replacement route; the driver reloads onto it. `lanes` are
     /// the verdicts of the `/decision` that built it (`None` for a landing which carries none: a
@@ -305,6 +309,8 @@ pub enum RecoveryEvent {
 /// What the driver executes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecoveryEffect {
+    /// Keep the delivery contract. Only the server-backed route needs a flight.
+    ReloadSource { offset_ns: i64, direct: bool },
     /// Consume a named refusal or stall, or count a clean rescue. The driver records
     /// [`Evidence::Named`] immediately and counts [`Evidence::Proof`]. [`Evidence::Stall`]
     /// alone writes nothing. No answer is expected.
@@ -410,8 +416,33 @@ pub enum Rung {
     Live,
 }
 
+// Allow for the server rebuild's whole-second offset and keyframe rounding.
+const OUTAGE_PROGRESS_NS: i64 = 1_000_000_000;
+const OUTAGE_TRIES_MS: [u32; 5] = [0, 2_000, 5_000, 10_000, 20_000];
+pub(super) const OUTAGE_BOUND_MS: u32 = 30_000;
+
+/// Only a picture from the replacement Load can stop the active timer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SourceStage {
+    Waiting,
+    Flying,
+    Loading,
+    AwaitPicture,
+}
+
+/// One failure location and the time and retry slots already spent there.
+#[derive(Clone, Copy, Debug)]
+struct Outage {
+    since: u32,
+    offset_ns: i64,
+    next: usize,
+    stage: SourceStage,
+}
+
 #[derive(Clone, Debug)]
 enum State {
+    /// An active bounded retry, including time spent awaiting a worker or a picture.
+    Outage(Outage),
     /// The open is under way (the initial state, and the state a landed flight's reload re-enters,
     /// or `Proving` for a clean facet landing).
     Opening,
@@ -426,13 +457,17 @@ enum State {
     Flight { rung: Rung, cause: LoadRefusal, facts: OpenFacts },
     /// A picture decoded in this request. The ladder is not over: a reload starts a new Engine
     /// whose own open has no picture, and the facts (`no_frames`) say which Engine a refusal is of.
-    Playing,
+    /// Remember the spent slots while playing so a repeated cut at the same
+    /// position cannot buy a fresh budget. No deadline runs in this state.
+    Playing(Option<Outage>),
     /// The ladder is exhausted and the read-out was asked for.
     Failed,
 }
 
 /// A rung's minimal decision data; the event reducer alone applies its entry obligations.
 enum RecoveryDecision {
+    /// Retry the current delivery without changing the admitted recipe.
+    RetrySource(Outage),
     LiveTranscode,
     Rollback { audio: Option<Facet> },
     Facet(Facet),
@@ -541,13 +576,30 @@ impl OpenRecovery {
         }
     }
 
-    /// Apply the event and all state-entry, state-exit and bookkeeping obligations in place.
+    /// The pump checks this before draining even a late successful rebuild.
+    pub(super) fn outage_due(&self, now: u32) -> bool {
+        let State::Outage(o) = &self.state else { return false };
+        now.wrapping_sub(o.since) >= OUTAGE_BOUND_MS
+    }
+
+    /// Apply one event and its bookkeeping and emit only the effects it needs.
     fn transition(&mut self, ev: &RecoveryEvent, fx: &mut Vec<RecoveryEffect>) -> Handled {
         // Only a refused flight needs to transfer its state-owned facts out of the old variant.
         let failed_flight;
         let (refusal, facts, decision, remember) = match ev {
+            RecoveryEvent::OutageTick(now) => {
+                if !self.outage_due(*now) {
+                    return Handled::No;
+                }
+                self.state = State::Failed;
+                fx.push(RecoveryEffect::ShowError { refusal: LoadRefusal::SourceFailed });
+                return Handled::Yes;
+            }
             RecoveryEvent::Refused { refusal, facts } => {
-                if !matches!(self.state, State::Opening | State::Proving { .. } | State::Playing) {
+                if matches!(self.state, State::Outage(_)) && *refusal != LoadRefusal::SourceFailed {
+                    self.state = State::Opening;
+                }
+                if !matches!(self.state, State::Opening | State::Proving { .. } | State::Playing(_) | State::Outage(_)) {
                     return Handled::No;
                 }
                 if let Some(facet) = &facts.native_audio {
@@ -557,6 +609,13 @@ impl OpenRecovery {
                 (*refusal, facts, self.decide(*refusal, facts), true)
             }
             RecoveryEvent::FlightRefused => {
+                if let State::Outage(o) = self.state {
+                    if o.stage != SourceStage::Flying {
+                        return Handled::No;
+                    }
+                    self.state = State::Outage(Outage { stage: SourceStage::Waiting, ..o });
+                    return Handled::Yes;
+                }
                 if !matches!(self.state, State::Flight { .. }) {
                     return Handled::No;
                 }
@@ -570,6 +629,13 @@ impl OpenRecovery {
                 (*cause, facts, decision, *rung == Rung::Facet)
             }
             RecoveryEvent::FlightLanded { lanes } => {
+                if let State::Outage(o) = self.state {
+                    if o.stage != SourceStage::Flying {
+                        return Handled::No;
+                    }
+                    self.state = State::Outage(Outage { stage: SourceStage::Loading, ..o });
+                    return Handled::Yes;
+                }
                 let State::Flight { rung, .. } = &self.state else {
                     return Handled::No;
                 };
@@ -584,14 +650,17 @@ impl OpenRecovery {
             }
             RecoveryEvent::FirstPicture => {
                 match &self.state {
-                    State::Opening => {}
+                    // The failed Engine keeps publishing its old frames until replacement.
+                    State::Outage(o) if o.stage != SourceStage::AwaitPicture => return Handled::No,
+                    State::Outage(_) | State::Opening => {}
                     State::Proving { facet, .. } => {
                         fx.push(RecoveryEffect::ConfirmRefusal { facet: facet.clone(), evidence: Evidence::Proof });
                     }
-                    State::Flight { .. } | State::Playing | State::Failed => return Handled::No,
+                    State::Flight { .. } | State::Playing(_) | State::Failed => return Handled::No,
                 }
                 self.pictured = true;
-                self.state = State::Playing;
+                let prior = if let State::Outage(o) = self.state { Some(o) } else { None };
+                self.state = State::Playing(prior);
                 let rung = self.rescue.take();
                 if !self.reported {
                     if let (Some(rung), Some((refusal, facet))) = (rung, &self.refused) {
@@ -602,15 +671,21 @@ impl OpenRecovery {
                 return Handled::Yes;
             }
             RecoveryEvent::LoadStarted => {
+                if let State::Outage(o) = self.state {
+                    if o.stage == SourceStage::Loading {
+                        self.state = State::Outage(Outage { stage: SourceStage::AwaitPicture, ..o });
+                        return Handled::Yes;
+                    }
+                }
                 match &mut self.state {
                     // The landing's own reload keeps its proof, without copying the payload.
                     State::Proving { loaded: loaded @ false, .. } => *loaded = true,
-                    State::Proving { .. } => self.state = State::Opening,
+                    State::Proving { .. } | State::Outage(_) | State::Playing(Some(_)) => self.state = State::Opening,
                     State::Flight { .. } | State::Failed => {
                         self.rescue = None;
                         self.state = State::Opening;
                     }
-                    State::Opening | State::Playing => return Handled::No,
+                    State::Opening | State::Playing(None) => return Handled::No,
                 }
                 return Handled::Yes;
             }
@@ -625,6 +700,18 @@ impl OpenRecovery {
         }
         let hls = matches!(&decision, RecoveryDecision::AutoHls { .. });
         match decision {
+            RecoveryDecision::RetrySource(mut o) => {
+                let elapsed = facts.now_ms.wrapping_sub(o.since);
+                o.stage = SourceStage::Waiting;
+                if OUTAGE_TRIES_MS.get(o.next).is_some_and(|&due| elapsed >= due) {
+                    // A slow flight may have missed multiple slots. Never replay them in a burst.
+                    o.next = OUTAGE_TRIES_MS.partition_point(|&due| due <= elapsed);
+                    o.stage = if facts.direct { SourceStage::Loading } else { SourceStage::Flying };
+                    fx.push(RecoveryEffect::ReloadSource { offset_ns: o.offset_ns, direct: facts.direct });
+                }
+                self.rescue = None;
+                self.state = State::Outage(o);
+            }
             RecoveryDecision::LiveTranscode => {
                 self.live_spent = true;
                 self.flights += 1;
@@ -804,7 +891,7 @@ impl OpenRecovery {
     /// The rung `facts` select. The order is the proof that no rung of main is reordered: a Live TV
     /// channel's own conversion (its only rung: the session is already recording, so there is
     /// nothing to re-plan from `/decision`; a stalled playlist is not converted and spends nothing),
-    /// pending rollback, Forced's app decode (a track of at most
+    /// pending rollback, pictured source outage, Forced's app decode (a track of at most
     /// two channels) or read-out, the facet rung, a cold
     /// Auto Original's HLS rung, then for a track of at most two channels the app decode and a manual
     /// pick's encode, or for a surround track the encode and then the app decode (the owner's rule: the
@@ -832,6 +919,21 @@ impl OpenRecovery {
             let audio = facts.native_audio.as_ref()
                 .filter(|f| self.start.without(f) != *self.start).cloned();
             return RecoveryDecision::Rollback { audio };
+        }
+        if refusal == LoadRefusal::SourceFailed && (!facts.no_frames || matches!(self.state, State::Outage(_))) {
+            let outage = match &self.state {
+                State::Outage(o) => *o,
+                State::Playing(Some(o)) if facts.offset_ns.saturating_sub(o.offset_ns) <= OUTAGE_PROGRESS_NS => *o,
+                State::Opening | State::Proving { .. } | State::Playing(_) => Outage {
+                    since: facts.now_ms, offset_ns: facts.offset_ns, next: 0, stage: SourceStage::Waiting,
+                },
+                State::Flight { .. } | State::Failed => unreachable!("refusals are gated before decide"),
+            };
+            return if facts.now_ms.wrapping_sub(outage.since) >= OUTAGE_BOUND_MS {
+                RecoveryDecision::Error { codec: None }
+            } else {
+                RecoveryDecision::RetrySource(outage)
+            };
         }
         if facts.forced {
             if let Some(audio) = self.app_decode_for(refusal, facts) {
@@ -884,6 +986,10 @@ impl OpenRecovery {
     /// | `Opening`, `Proving`, `Playing` | `Refused`, facts `relayed`, first `RelayGone` | `ReopenRelay{played}`, spend the reopen; `Opening` |
     /// | `Opening`, `Proving`, `Playing` | `Refused`, otherwise `relayed` | `NextPlayer{refusal, played}` (after any `ConfirmRefusal`); `Opening` |
     /// | `Opening`, `Proving`, `Playing` | `Refused`, otherwise | the ladder below (`Playing` and `Opening` rule alike: the facts say which Engine failed; a pending proof is dropped) |
+    /// | `Playing`, `Opening`, `Outage` | pictured library source failed or its retry failed | `ReloadSource` when due, otherwise wait in `Outage` |
+    /// | `Outage` | `FlightRefused` or `FlightLanded` | wait for the next slot or the replacement Load, respectively |
+    /// | `Outage` | own `LoadStarted`, then `FirstPicture` | stop timer, enter `Playing` retaining spent slots at this position. A foreign Load returns to `Opening` |
+    /// | `Outage` | `OutageTick` at the bound | `ShowError`, enter `Failed` |
     /// | `Flight{Facet}` | `FlightLanded{lanes}`, an excluded facet [`proves`] (an audio facet only), no picture yet in the request | none; `Proving{that facet}` |
     /// | `Flight{Facet}` | `FlightLanded{..}`, otherwise | none; `Opening` (the reload re-enters the open) |
     /// | `Flight{Rollback, Both, Encode}` | `FlightLanded{..}` | none; `Opening` (lanes ignored: only the facet rung proves) |
@@ -896,7 +1002,7 @@ impl OpenRecovery {
     /// | `Proving`, after its reload | `LoadStarted` | none; `Opening` (a foreign Load: the proof is dropped) |
     /// | `Flight`, `Failed` | `LoadStarted` | none; `Opening`, `flights` and the excluded facets kept, the rung forgotten |
     ///
-    /// The ladder: `relayed` -> `ReopenRelay` once for a lost session, otherwise `NextPlayer` (both use the request's picture history); else `pending_original` -> `Rollback`; else `forced` -> `DecodeInApp` (at most two channels) or `ShowError`; else a pipeline
+    /// The ladder: `relayed` -> `ReopenRelay` once for a lost session, otherwise `NextPlayer` (both use the request's picture history); else live channel rules, then `pending_original` -> `Rollback`, then a pictured `SourceFailed` -> `ReloadSource`, else `forced` -> `DecodeInApp` (at most two channels) or `ShowError`; else a pipeline
     /// refusal, of an Engine with no picture (`no_frames`), of a [`suspect`] stream which narrows the
     /// attempt (the audio outside `aac`/`ac3`/`eac3`; else, for a numbered refusal of a play that is
     /// not a cold Auto Original, the source's video), with no flight spent -> `ConvertFacet`; else
@@ -925,7 +1031,7 @@ impl OpenRecovery {
     /// `Refused` is not handled in `Flight` or `Failed`: a flight is outstanding (the pump runs no
     /// failure arm while one is), or the read-out is already up (the pump meets the same Engine's
     /// failed flags every frame until the Engine is released, and re-asserts the read-out itself).
-    /// `LoadStarted` is not handled in `Opening` or `Playing`: the landing's own reload fires it after
+    /// `LoadStarted` clears a remembered outage. Otherwise it is not handled in `Opening` or `Playing`: the landing's own reload fires it after
     /// `FlightLanded` has moved the machine, which is `Opening` there, and it is the first one in
     /// `Proving` (kept, with the pending proof). The driver treats an unhandled `Refused` as the
     /// Engine failing for good, never as silence.
@@ -937,10 +1043,11 @@ impl OpenRecovery {
     #[cfg(any(test, feature = "test-support"))]
     pub fn phase(&self) -> Phase {
         match self.state {
-            State::Opening => Phase::Opening,
+            State::Outage(o) if o.stage == SourceStage::Flying => Phase::Flight,
+            State::Outage(_) | State::Opening => Phase::Opening,
             State::Proving { .. } => Phase::Proving,
             State::Flight { .. } => Phase::Flight,
-            State::Playing => Phase::Playing,
+            State::Playing(_) => Phase::Playing,
             State::Failed => Phase::Failed,
         }
     }
@@ -2225,15 +2332,60 @@ mod tests {
     }
 
     #[test]
+    fn outage_replaying_the_same_picture_keeps_the_original_deadline() {
+        let mut m = machine();
+        let read = |now_ms| refused(LoadRefusal::SourceFailed, OpenFacts {
+            now_ms, offset_ns: 17_000_000_000, direct: true, ..facts(false, false, false)
+        });
+        run(&mut m, RecoveryEvent::FirstPicture);
+        for now in OUTAGE_TRIES_MS {
+            assert!(matches!(run(&mut m, read(now)).1.as_slice(), [RecoveryEffect::ReloadSource { .. }]));
+            run(&mut m, RecoveryEvent::LoadStarted);
+            run(&mut m, RecoveryEvent::FirstPicture);
+            assert_eq!(run(&mut m, read(now + 1)), (Handled::Yes, vec![]));
+        }
+        assert_eq!(run(&mut m, read(OUTAGE_BOUND_MS)).1,
+            [RecoveryEffect::ShowError { refusal: LoadRefusal::SourceFailed }]);
+        assert_eq!(run(&mut m, read(OUTAGE_BOUND_MS + 1)), (Handled::No, vec![]));
+    }
+
+    #[test]
+    fn outage_slots_wrap_and_only_the_new_picture_restarts_the_budget() {
+        let mut m = machine();
+        let start = u32::MAX - 1_000;
+        let read = |elapsed, no_frames, offset_ns| refused(LoadRefusal::SourceFailed, OpenFacts {
+            now_ms: start.wrapping_add(elapsed), direct: true, forced: true, offset_ns,
+            ..facts(false, false, no_frames)
+        });
+        run(&mut m, RecoveryEvent::FirstPicture);
+        let reload = RecoveryEffect::ReloadSource { offset_ns: 17, direct: true };
+        assert_eq!(run(&mut m, read(0, false, 17)).1, [reload.clone()]);
+        for (before, due) in [(1_999, 2_000), (4_999, 5_000), (9_999, 10_000), (19_999, 20_000)] {
+            run(&mut m, RecoveryEvent::LoadStarted);
+            assert_eq!(run(&mut m, read(before, true, 0)), (Handled::Yes, vec![]));
+            assert_eq!(run(&mut m, RecoveryEvent::FirstPicture).0, Handled::No);
+            assert_eq!(run(&mut m, read(due, true, 0)).1, [reload.clone()]);
+        }
+        run(&mut m, RecoveryEvent::LoadStarted);
+        assert_eq!(run(&mut m, RecoveryEvent::FirstPicture), (Handled::Yes, vec![]));
+        assert!(!m.outage_due(start.wrapping_add(40_000)));
+        assert_eq!(run(&mut m, read(40_000, false, 45_000_000_000)).1,
+            [RecoveryEffect::ReloadSource { offset_ns: 45_000_000_000, direct: true }]);
+    }
+
+    #[test]
     fn the_first_picture_ends_the_ladder_once() {
         let mut m = machine();
         assert_eq!(run(&mut m, RecoveryEvent::FirstPicture), (Handled::Yes, vec![]));
         assert_eq!(m.phase(), Phase::Playing);
         assert_eq!(run(&mut m, RecoveryEvent::FirstPicture), (Handled::No, vec![]), "idempotent");
-        // A failure of an Engine that HAS a picture (`no_frames` false) runs the same ladder, whose
-        // facts stop it at the read-out: neither the facet rung nor the HLS contingency applies to a
-        // stream that was playing (the suspect is not the reason a playing stream failed).
-        let (handled, fx) = run(&mut m, refused(LoadRefusal::SourceFailed, facts(false, true, false)));
+        // A pictured source tries the same route first, including on a watched Original.
+        let mut source = facts(false, true, false);
+        let (handled, fx) = run(&mut m, refused(LoadRefusal::SourceFailed, source.clone()));
+        assert_eq!((handled, fx), (Handled::Yes, vec![RecoveryEffect::ReloadSource { offset_ns: 0, direct: false }]));
+        run(&mut m, RecoveryEvent::FlightRefused);
+        source.now_ms = OUTAGE_BOUND_MS;
+        let (handled, fx) = run(&mut m, refused(LoadRefusal::SourceFailed, source));
         assert_eq!((handled, m.phase()), (Handled::Yes, Phase::Failed));
         assert_eq!(fx, [RecoveryEffect::ShowError { refusal: LoadRefusal::SourceFailed }]);
         let mut m = machine();

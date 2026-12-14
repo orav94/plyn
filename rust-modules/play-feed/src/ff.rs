@@ -1671,7 +1671,7 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
             // closing would block it forever. Silence this long is answered like a cut: a reopen.
             // Sized bodies only: a progressive transcode (`start.mkv`) has no length, may be
             // silent that long while the PMS catches up, and cannot be reopened at a byte (its
-            // restart would answer 200 from the head). It keeps the pre-heal behaviour.
+            // restart would answer 200 from the head). The unsized arm below can wait through Pause.
             let direct_play = s.acquisition.is_none();
             let silence_deadline = reopen_deadline.or_else(|| {
                 (s.may_heal_at_offset() && blocking_deadline.is_none())
@@ -1690,13 +1690,29 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
                 // Parked at the end by `seek_cb`: the clean end, without asking a transport whose
                 // stream sits elsewhere.
                 _ if s.parked_at_end => 0,
-                Src::Socket { hs, .. } => plx_net::stream::http_read_until(
-                    *hs,
-                    dst as *mut c_uchar,
-                    n,
-                    live_deadline,
-                    checkpoint,
-                ),
+                Src::Socket { hs, .. } => {
+                    // Give only an unsized progressive body the socket's ordinary timeout
+                    // as an explicit deadline. This distinguishes silence from a reset
+                    // without relying on errno surviving the transport wrapper.
+                    let unsized_body = direct_play && s.size < 0 && live_deadline.is_none();
+                    let before = if unsized_body { s.observer.playpos_ns() } else { None };
+                    let deadline = live_deadline.or_else(|| unsized_body.then(||
+                        read_started + plx_net::stream::media_stall_budget()));
+                    let result = plx_net::stream::http_read_until(
+                        *hs, dst as *mut c_uchar, n, deadline, checkpoint,
+                    );
+                    if unsized_body && result == plx_net::stream::HTTP_READ_DEADLINE {
+                        // A stale last position can leave a positive tail forever after
+                        // underrun. Require progress during this wait unless the viewer paused.
+                        if s.observer.paused() == Some(true)
+                            || (before.zip(s.observer.playpos_ns()).is_some_and(|(a, b)| b > a)
+                                && s.observer.hls_buffer_ms().flatten().is_some_and(|ms| ms > 0))
+                        {
+                            continue;
+                        }
+                    }
+                    result
+                }
                 // The null/length guard `stream::http_read` does for itself.
                 Src::Curl(_) if dst.is_null() || n <= 0 => 0,
                 Src::Curl(cs) => cs.read_until(

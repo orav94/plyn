@@ -695,3 +695,79 @@ fn unsized_reopen_refuses_a_restart_at_byte_zero() {
         });
     });
 }
+
+#[test]
+#[ignore = "waits through the production socket receive timeout"]
+fn paused_unsized_transcode_survives_receive_timeout() {
+    use plx_play_feed::shared::FEED_TX;
+    let _serial = plx_base::testlock::serial();
+    let srv = ShortBody::start(UNSIZED_HEAD, true, false);
+    let release = srv.release.clone();
+    let (got, end, failed) = with_sized_source(srv.port, -1, |op| {
+        let paused = FEED_TX.paused.swap(true, Ordering::AcqRel);
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(plx_net::stream::media_stall_budget() + std::time::Duration::from_secs(2));
+            release.store(true, Ordering::Release);
+        });
+        let (got, end) = read_to_end(op);
+        FEED_TX.paused.store(paused, Ordering::Release);
+        releaser.join().unwrap();
+        (got, end, unsafe { (*(op as *mut AvioState)).io_failed })
+    });
+    assert!(!failed, "receive timeout while paused became io_failed");
+    assert_eq!((got.as_slice(), end), (BODY, AVERROR_EOF));
+    assert_eq!(srv.heads().len(), 1);
+}
+
+/// A fixed positive tail can outlive the last clock callback. Only reserve
+/// actually being consumed can extend a playing stream's socket wait.
+fn quiet_playing_body(reserve_ns: i64, advance_ns: i64) -> bool {
+    use plx_play_feed::shared::{FEED_SHARED, FEED_TX};
+    let _serial = plx_base::testlock::serial();
+    let srv = ShortBody::start(UNSIZED_HEAD, true, false);
+    let release = srv.release.clone();
+    with_sized_source(srv.port, -1, |op| {
+        let paused = FEED_TX.paused.swap(false, Ordering::AcqRel);
+        let shared = &FEED_SHARED;
+        let old = [
+            (&shared.playpos_ns, 0), (&shared.disp_base, 0),
+            (&shared.hls_video_tail_ns, reserve_ns), (&shared.hls_audio_tail_ns, reserve_ns),
+        ].map(|(slot, value)| (slot, slot.swap(value, Ordering::AcqRel)));
+        let worker = std::thread::spawn(move || {
+            let half = plx_net::stream::media_stall_budget() / 2;
+            std::thread::sleep(half);
+            FEED_SHARED.playpos_ns.store(advance_ns, Ordering::Release);
+            std::thread::sleep(half + std::time::Duration::from_secs(2));
+            release.store(true, Ordering::Release);
+        });
+        let (got, end) = read_to_end(op);
+        worker.join().unwrap();
+        for (slot, value) in old { slot.store(value, Ordering::Release); }
+        FEED_TX.paused.store(paused, Ordering::Release);
+        let failed = unsafe { (*(op as *mut AvioState)).io_failed };
+        if failed {
+            assert_eq!((got.as_slice(), end), (&BODY[..4], AVERROR_IO));
+        } else {
+            assert_eq!((got.as_slice(), end), (BODY, AVERROR_EOF));
+        }
+        failed
+    })
+}
+
+#[test]
+#[ignore = "waits through the production socket receive timeout"]
+fn unsized_moving_reserve_keeps_the_socket() {
+    assert!(!quiet_playing_body(20_000_000_000, 8_000_000_000));
+}
+
+#[test]
+#[ignore = "waits through the production socket receive timeout"]
+fn unsized_stale_reserve_cannot_renew_the_timeout() {
+    assert!(quiet_playing_body(1_000_000, 0));
+}
+
+#[test]
+#[ignore = "waits through the production socket receive timeout"]
+fn unsized_empty_reserve_cannot_renew_the_timeout() {
+    assert!(quiet_playing_body(0, 0));
+}

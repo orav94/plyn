@@ -6130,6 +6130,12 @@ pub fn dispatch_rollback_rebase(ps: &mut PlaybackSession, offset_ns: i64) -> Rec
     dispatch_rebase_recovery(ps, offset_ns, RebaseFor::Rollback, ROLLBACK_REBASE_REFUSED, false)
 }
 
+/// Rebuild a pictured server stream under its existing contract. The landing
+/// reopens the admitted candidate and records no Original trial rollback.
+pub(crate) fn dispatch_source_rebase(ps: &mut PlaybackSession, offset_ns: i64) -> RecoveryDispatch {
+    dispatch_rebase_recovery(ps, offset_ns, RebaseFor::Source, "source rebuild refused", false)
+}
+
 /// [`dispatch_rollback_rebase`] for a rollback NO ENGINE waits on: the Original trial's Load failed
 /// while it was being constructed (the foreground restore's, or the pump's
 /// `start_original_trial_reload`), so there is no Engine whose pump could drain the landing. The
@@ -10499,6 +10505,8 @@ pub(super) enum RebaseFor {
     /// over an Original trial's own transaction, it flies on [`OriginalTrialPhase::Preparing`] and
     /// leaves the trial's snapshot armed.)
     Rollback,
+    /// Same-route recovery after a pictured source failed.
+    Source,
     /// A cold resume: the plan a resolve just landed is a transcode at offset 0 and the viewer is
     /// owed the saved position, so it is rebased there before its first Load. Takes over the
     /// `Prepared` start transaction the landing left ([`begin_recovery_flight_start`]); a refusal
@@ -10673,7 +10681,7 @@ pub(super) fn plan_rebase(
         #[cfg(any(test, feature = "test-support"))]
         RebaseFor::Inline if flight_phase_open() => return Err(Refused),
         RebaseFor::Seek if flight_phase_open() => return Err(Busy),
-        RebaseFor::Rollback | RebaseFor::Resume if flight_phase_open() => return Err(Refused),
+        RebaseFor::Source | RebaseFor::Rollback | RebaseFor::Resume if flight_phase_open() => return Err(Refused),
         RebaseFor::Claim(serial) if !flight_phase_is(serial) => return Err(Refused),
         _ => {}
     }
@@ -10689,7 +10697,7 @@ pub(super) fn plan_rebase(
         #[cfg(any(test, feature = "test-support"))]
         RebaseFor::Inline => begin_route_start(),
         RebaseFor::Seek => Some(begin_flight_start().ok_or(Busy)?),
-        RebaseFor::Rollback | RebaseFor::Resume => Some(begin_recovery_flight_start().ok_or(Refused)?),
+        RebaseFor::Source | RebaseFor::Rollback | RebaseFor::Resume => Some(begin_recovery_flight_start().ok_or(Refused)?),
         RebaseFor::Claim(_) => None,
     };
     let release = |route_start: Option<RouteStartTransaction>| {

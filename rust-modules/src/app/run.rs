@@ -9474,6 +9474,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
     include!("run_uri_boot_tests.rs");
     include!("run_livetv_tests.rs");
     include!("run_relay_rig.rs");
+    include!("run_outage_tests.rs");
     include!("run_relay_bounded_tests.rs");
     include!("run_relay_gone_tests.rs");
     include!("run_relay_carried_tests.rs");
