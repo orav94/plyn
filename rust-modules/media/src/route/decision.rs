@@ -12983,10 +12983,13 @@ fn request_play_with_queue(
     }
     ps.metric_request = Some(metric_request);
     // Only this resolve should see the flip before its start is confirmed.
-    let relay_flip = match &viewer_reconfigure {
-        Some((ViewerReconfigure::Relay(on), _)) => ps.relay_toggle.as_ref().map(|toggle| (toggle.rating_key.clone(), *on)),
+    // A preset always re-asks the active relay, even if the confirmed On
+    // has not reached the loop's memory drain yet.
+    let relay_override = match &viewer_reconfigure {
+        Some((ViewerReconfigure::Relay(on), _)) => Some(*on),
+        Some((ViewerReconfigure::RelayPreset(_), _)) => Some(true),
         _ => None,
-    };
+    }.and_then(|on| ps.relay_toggle.as_ref().map(|toggle| (toggle.rating_key.clone(), on)));
     // Re-snapshot the flip on a contract retry, without repeating the press's
     // preference write or overwriting the pause goal a second time.
     if let Some((change, paused)) = viewer_reconfigure.filter(|_| !repeated_edit) {
@@ -13107,7 +13110,7 @@ fn request_play_with_queue(
     let mut env = request_env(ps, meta.view(), &request, retry);
     // Override the snapshot alone, including on a contract retry. The durable
     // choice still describes the previous successful flip.
-    if let (Some((rating_key, on)), super::RelayEnv::On(relay)) = (relay_flip, &mut env.relay) {
+    if let (Some((rating_key, on)), super::RelayEnv::On(relay)) = (relay_override, &mut env.relay) {
         let choice = if on { plx_plex::plex::session::RelayChoice::Relay } else { plx_plex::plex::session::RelayChoice::Never };
         let machine_id = plx_plex::plex::client_for(request.sid).map(|c| c.machine_id().to_string()).unwrap_or_default();
         relay.choices.retain(|e| !(e.machine_id == machine_id && e.rating_key == rating_key));
