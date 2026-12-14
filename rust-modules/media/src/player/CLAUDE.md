@@ -742,6 +742,9 @@ something.
   stops the timer. A repeat failure before the playhead advances more than one second past the
   original failure keeps the original deadline and spent tries. A later failure or a new
   in-place seek on the recovered Engine gets a fresh budget.
+  During the outage the pump defers a subtitle reader failure. Replacing the Engine
+  retires the old reader and its failure without forcing a server burn. A new reader's
+  failure is actionable after the replacement picture.
   At 30 seconds the read-out wins even over an outstanding flight. The
   relay, live channels and previews retain their own rules. Otherwise (2) under Forced Direct Play, the
   app-decode rung (6) for a track of at most two channels, else the read-out (a forced play is never converted, and the app never
@@ -1097,7 +1100,9 @@ something.
   Unmarked producers retain the bounded 6 s ahead / 30 s behind check (240 drops).
   A missing landing gets two timed retries. A negative in-place `av_seek_frame` result
   skips those retries and the watchdog requests a fresh Load at the next eligible tick.
-  For a pictured direct library play, that watchdog reload uses the source retry ladder.
+  For a pictured direct library play, that watchdog reload uses the source retry ladder,
+  including when a healthy source merely ran out of timed retries. The retry log alone
+  does not establish a network outage.
   The in-place flush cleared the frame count, but the Engine's `seen_frame` still proves the
   earlier picture. A failed replacement can retry even before its own first picture.
   HTTP 410 still goes through session recovery. Initial Load and resume use epoch zero.

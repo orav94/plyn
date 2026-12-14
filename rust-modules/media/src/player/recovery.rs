@@ -246,7 +246,7 @@ pub struct OpenFacts {
     /// Pump tick and intended playhead sampled together at the failed read.
     pub now_ms: u32,
     pub offset_ns: i64,
-    /// A seek on this pictured Engine reset its post-seek frame counter.
+    /// This Engine has a seek in flight after picture, or an in-place seek already landed.
     pub pictured_seek: bool,
     /// An HLS->Original trial holds a live encoder for exactly this outcome
     /// (`route::original_recovery_pending`).

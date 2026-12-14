@@ -292,7 +292,9 @@ fn open_facts(ps: &crate::route::PlaybackSession, native_audio: Option<plx_os::d
     super::recovery::OpenFacts {
         now_ms: 0,
         offset_ns: recovery_position(ps).unwrap_or(0).max(0),
-        pictured_seek: pictured_seek(ps),
+        // A recovered Load resets the landing epoch. A nonzero one here
+        // means the viewer has since moved, possibly behind the old outage.
+        pictured_seek: pictured_seek(ps) || ps.readout().raw().seek_landed_epoch != 0,
         pending_original: crate::route::original_recovery_pending(),
         auto_original: crate::route::auto_original_watch(ps).is_some(),
         no_frames: ps.readout().raw().frames == 0,
@@ -1291,7 +1293,10 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // Preserve the old per-frame ordering: diagnostic mirror, side-reader failure, then Load
     // settlement. Borrowing the Engine only for each step lets the adapter land its owned inbox.
     pa.publish_feed_diag(now, &LAST_FRAMES);
-    if ps.readout().side_reader_failed() {
+    // The reader can exhaust its own retries while the main source is
+    // offline. Teardown voids that reader's failure. A replacement reader
+    // that fails before picture can still report it once recovery ends.
+    if ps.readout().side_reader_failed() && !ps.open_recovery().in_outage() {
         ps.step_readout(super::readout::ReadoutEvent::Taken { edge: super::readout::Edge::SideReaderFailed });
         crate::route::side_subtitles_failed(ps);
     }
