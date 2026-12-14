@@ -2305,7 +2305,7 @@ impl NalInput {
 }
 
 /// Progressive origin in ns from the earliest of the container start_time,
-/// first packet and first selected video timestamp, in microseconds.
+/// first timestamped audio or video packet and first selected video timestamp, in microseconds.
 /// Preserve small encoder delays and reorder offsets in configured streams.
 /// Start-code captures retain their existing rule of removing any positive
 /// origin. Unknown or negative start times never move a stream forward.
@@ -2337,10 +2337,11 @@ struct OriginProbe {
 
 impl OriginProbe {
     /// The bundled Matroska probe can report the start of delayed audio as
-    /// start_time. Check the first packet and first video before serving even
-    /// an armed resume. A minimum below threshold can only decrease further.
+    /// start_time. Check the first timestamped audio or video packet and the
+    /// selected video before a resume. A minimum below threshold can only decrease.
     unsafe fn origin(&mut self, fmt: *mut AVFormatContext, vi: c_int, input: NalInput) -> i64 {
         let mut start_us = fmt_start_time(fmt);
+        let mut found_media_time = false;
         // Bound the prefix before video by one audio lane, including packet
         // headers for empty packets. On exhaustion keep the source clock
         // rather than risk moving an unseen first picture below zero.
@@ -2357,15 +2358,25 @@ impl OriginProbe {
                 return 0;
             }
             let si = (*pkt).stream_index;
-            let first = self.prefix.is_empty();
             self.prefix.push_back(owned);
-            if first || si == vi {
-                let Some(ns) = subs::live_stream(fmt, si).and_then(|st| pts_ns_opt(pkt, st)) else {
-                    return 0;
-                };
-                start_us = start_us.min(ns / 1_000);
-                if si == vi {
-                    return stream_origin_ns(start_us, input);
+            // Keep attachments and subtitles for replay without letting
+            // their clocks (or an untimed cover) decide the media origin.
+            if !found_media_time || si == vi {
+                let time = subs::live_stream(fmt, si).and_then(|st| {
+                    let kind = stream_codecpar(st).as_ref()?.codec_type;
+                    match kind {
+                        AVMEDIA_TYPE_AUDIO | AVMEDIA_TYPE_VIDEO => pts_ns_opt(pkt, st),
+                        _ => None,
+                    }
+                });
+                if let Some(ns) = time {
+                    start_us = start_us.min(ns / 1_000);
+                    found_media_time = true;
+                    if si == vi {
+                        return stream_origin_ns(start_us, input);
+                    }
+                } else if si == vi {
+                    return 0; // cannot safely move an untimed first picture
                 }
             }
             remaining = remaining.saturating_sub(std::mem::size_of::<AVPacket>() + (*pkt).size.max(0) as usize);
