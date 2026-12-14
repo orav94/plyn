@@ -6733,3 +6733,162 @@ mod explicit_source_start_tests {
         });
     }
 }
+
+#[cfg(test)]
+mod discontinuity_tests {
+    use super::*;
+    use crate::player::{adapter::PlayerAdapter, attempt_view::Backend, pump::pump, test_physical};
+    use plx_play_feed::{aq, ffi_host as host, shared::FEED_TX};
+    use std::sync::atomic::Ordering::Relaxed;
+
+    const S: i64 = 1_000_000_000;
+    const STEP: i64 = S / 10;
+
+    struct Rig {
+        ps: crate::route::PlaybackSession,
+        pa: PlayerAdapter,
+        now: u32,
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            host::reset_native_lifecycle_for_test();
+            host::force_clocksink_for_test(false);
+            FEED_SHARED.test_force_native_idle();
+            crate::player::reset_session_for_test();
+            FEED_TX.reset();
+            crate::route::reset_player_control_for_test(crate::route::idle_session_for_test());
+        }
+    }
+
+    impl Rig {
+        // Like pump's end_of_film_tests, with a cap small enough to park the next push.
+        fn playing() -> Self {
+            crate::player::reset_session_for_test();
+            FEED_TX.reset();
+            crate::player::claim_hold::clear();
+            host::reset_native_lifecycle_for_test();
+            host::force_clocksink_for_test(true);
+            host::hush_ticker_for_test(true);
+            let mut pa = PlayerAdapter::new_probed(unsafe { plx_base::task::MainThread::assume() });
+            let epoch = FEED_SHARED.begin_native_session().unwrap();
+            assert_eq!(unsafe { test_physical::sink().load(c"{}".as_ptr(), epoch) }, 1);
+            assert!(FEED_SHARED.mark_native_load_returned(epoch, None).is_some());
+            let mut eng = streaming_engine_for_test(epoch);
+            eng.load_th = None;
+            aq::aq_destroy(eng.aq_video.as_deref_mut().unwrap());
+            eng.aq_video = Some(aq::aq_new(100 * 64));
+            pa.install(eng);
+            FEED_SHARED.duration_ns.store(4000 * S, Relaxed);
+            let mut ps = crate::route::PlaybackSession::IDLE;
+            ps.begin_attempt_view(crate::route::RouteStartAttempt::fixture(), Backend::Feed);
+            let mut rig = Self { ps, pa, now: 1000 };
+            assert!(crate::route::is_progressive_original(&rig.ps));
+            for i in 0..=100 {
+                rig.push(i * STEP, i == 0, true);
+            }
+            for _ in 0..51 {
+                rig.tick(true);
+            }
+            assert!(rig.pa.engine().unwrap().max_fed_video_pts.abs_diff(10 * S) <= 1);
+            assert_eq!(rig.pa.engine().unwrap().max_fed_audio_pts, 10 * S);
+            assert!(FEED_SHARED.seen_frame.load(Relaxed));
+            assert!(FEED_SHARED.pres_fed.load(Relaxed) >= 9 * S);
+            rig
+        }
+
+        fn push(&mut self, pts: i64, key: bool, audio: bool) {
+            let mut eng = self.pa.engine().unwrap();
+            let au = [0u8; 64];
+            let v = eng.aq_video.as_deref_mut().unwrap() as *mut _;
+            assert!(!aq::aq_would_park(v));
+            assert_eq!(aq::aq_push(v, au.as_ptr(), 64, pts, key.into(), 1), 0);
+            if audio {
+                let a = eng.aq_audio.as_deref_mut().unwrap();
+                assert_eq!(aq::aq_push(a, au.as_ptr(), 64, pts, 1, 2), 0);
+            }
+        }
+
+        fn tick(&mut self, advance: bool) {
+            if advance {
+                host::advance_clock_for_test(200);
+                host::tick_for_test();
+            }
+            let _frame = plx_base::task::FrameScope::enter();
+            self.now += 200;
+            pump(&mut self.ps, &mut self.pa, self.now);
+        }
+
+        fn parked(&mut self) -> bool {
+            aq::aq_would_park(self.pa.engine().unwrap().aq_video.as_deref_mut().unwrap())
+        }
+
+        fn gap(&mut self, pts: i64, audio: bool) {
+            self.push(pts, true, audio);
+            self.tick(false);
+            assert_eq!(FEED_SHARED.dg_feed_state.load(Relaxed), 4);
+            for i in 1..=101 {
+                self.push(pts + i * STEP, false, audio);
+            }
+            assert!(self.parked());
+        }
+
+        fn silent_period(&mut self) {
+            let stamp = plx_base::clock::vclock_ms().wrapping_sub(3100).max(1);
+            FEED_SHARED.dg_vpres_at.store(stamp, Relaxed);
+            plx_play_feed::feed_pump::CLOCK_WATCH_SINCE_MS.store(stamp, Relaxed);
+            self.tick(false);
+        }
+    }
+
+    #[test]
+    fn backward_splice_keeps_both_lanes_and_reports_once() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        let text = plx_base::eventlog::with_private_log(|| {
+            for i in 0..=10 {
+                rig.push(i * STEP, i == 0, true);
+            }
+            rig.tick(false);
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        let eng = rig.pa.engine().unwrap();
+        assert!(eng.max_fed_video_pts > 10 * S, "video stopped at {}", eng.max_fed_video_pts);
+        assert!(eng.max_fed_video_pts.abs_diff(eng.max_fed_audio_pts) <= 1);
+        assert_eq!(text.matches("feed: backward jump").count(), 1);
+    }
+
+    #[test]
+    fn forward_jump_feeds_across_and_restarts_position() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        rig.gap(3610 * S, true);
+        rig.silent_period();
+        assert!(rig.pa.engine().unwrap().max_fed_video_pts >= 3610 * S, "head remains throttled");
+        rig.tick(true);
+        assert!(FEED_SHARED.pres_fed.load(Relaxed) > 10 * S);
+    }
+
+    #[test]
+    fn parked_video_releases_reader_to_reach_audio() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        rig.gap(13 * S, false);
+        rig.silent_period();
+        assert!(!rig.parked(), "reader still parked before audio");
+    }
+
+    #[test]
+    fn unresponsive_clock_reaches_source_failure_after_three_bursts() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        rig.gap(3610 * S, true);
+        for _ in 0..3 {
+            rig.silent_period();
+            assert!(!FEED_SHARED.demux_io_failed.load(Relaxed));
+            rig.tick(false);
+        }
+        rig.silent_period();
+        assert!(FEED_SHARED.demux_io_failed.load(Relaxed), "silent clock never reported");
+    }
+}
