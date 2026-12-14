@@ -13,6 +13,7 @@ mod outage {
         Truncated,
         LandedSeek,
         FailedSeek,
+        QueuedSeek,
     }
 
     const AT: i64 = 17_000_000_000;
@@ -55,6 +56,37 @@ mod outage {
     #[test]
     fn outage_seek_failed_reopen_retries_at_target() {
         run(Case::FailedSeek);
+    }
+
+    #[test]
+    fn outage_seek_waits_for_retry_metadata() {
+        run(Case::QueuedSeek);
+    }
+
+    fn queued_seek(rig: &mut Rig, origin: &RelayRig, mut t: u32) {
+        use plx_play_feed::shared::FEED_SHARED as feed;
+        let old = rig.app.player.session.attempt_view().attempt().unwrap();
+        let ack = origin.disconnect();
+        poll_until("outage replacement", || {
+            relay_step(rig, &mut t);
+            let ps = &rig.app.player.session;
+            ps.attempt_view().attempt().is_some_and(|a| a != old)
+                && is_started(ps) == Some(true) && !ps.readout().raw().load.loading()
+        });
+        let target = AT + 10_000_000_000;
+        assert!(rig.app.adapters.player.request_seek(&mut rig.app.player.session, target));
+        for _ in 0..100 {
+            relay_step(rig, &mut t);
+        }
+        assert_eq!(player::seek_pending(&rig.app.player.session), Some(target));
+        origin.set_script(RelayScript::Accepting);
+        ack.recv_timeout(Duration::from_secs(2)).unwrap();
+        feed.file_size.store(100_000, Ordering::Relaxed);
+        feed.duration_ns.store(60_000_000_000, Ordering::Relaxed);
+        poll_until("seek after outage metadata", || {
+            relay_step(rig, &mut t);
+            feed.seek_to_ns.load(Ordering::Acquire) == target
+        });
     }
 
     fn seek_outage(rig: &mut Rig, origin: &RelayRig, mut t: u32, landed: bool) {
@@ -210,6 +242,9 @@ mod outage {
             let ps = &mut rig.app.player.session;
             assert!(!route::is_relayed(ps));
             assert_eq!(route::is_transcoding(ps), transcode);
+            if case == Case::QueuedSeek {
+                return queued_seek(&mut rig, &origin, t);
+            }
             if matches!(case, Case::LandedSeek | Case::FailedSeek) {
                 return seek_outage(&mut rig, &origin, t, case == Case::LandedSeek);
             }
