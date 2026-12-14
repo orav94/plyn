@@ -1535,10 +1535,46 @@ fn check_matroska_clock(offsets: &[i32], cover: bool) {
             assert!(&bytes == first.get_or_insert_with(|| bytes.clone()), "seek changed the first keyframe");
             let events = p.run.finish_log();
             assert!(events.contains("the stream's clock starts at"), "{events}");
+            assert!(!events.contains("ff: demux read failed"), "{events}");
+            assert!(!FEED_SHARED.demux_io_failed.load(Ordering::Acquire));
             if seek == 0 {
                 assert!(events.contains("ff: seek 0s rv=0"), "{events}");
             }
         }
+    }
+}
+
+#[test]
+#[ignore = "needs host FFmpeg and the ffmpeg CLI"]
+fn readout_at_the_real_end_of_a_rebased_file() {
+    use crate::player::readout::{PlayerReadout, Presentation, ReadoutEvent};
+    use plx_playback_contract::feed::{PresentationTick, Stage};
+
+    let _g = plx_base::testlock::serial();
+    for ext in ["mp4", "mkv"] {
+        let Some(mut p) = prepare_with("readout-clock", |dir| {
+            let out = dir.join(format!("offset.{ext}"));
+            assert!(Command::new("ffmpeg")
+                .args(["-nostdin", "-v", "error", "-i"]).arg(generate_ordinary(dir))
+                .args(["-c", "copy", "-output_ts_offset", "3600"])
+                .arg(&out).status().unwrap().success());
+            out
+        }) else { return };
+        let events = p.run.finish_log();
+        assert!(events.contains("the stream's clock starts at"), "{events}");
+        let mut sample = plx_play_feed::feed_pump::native_feed_facts();
+        let duration_ns = sample.attempt.duration_ns.unwrap();
+        let tail = sample.raw.source_tail_ns;
+        assert!((3_900_000_000..=4_000_000_000).contains(&tail), "{ext} tail={tail}");
+        sample.raw.pipeline_eos = true;
+        let mut readout = PlayerReadout::IDLE;
+        readout.step(ReadoutEvent::FactsIngested(sample.raw));
+        readout.step(ReadoutEvent::Presented(Presentation {
+            tick: PresentationTick { stage: Stage::Streaming, eos_pushed: true },
+            rebuffering: false, duration_ns, nothing_in_flight: true,
+        }));
+        assert!(readout.ended(), "{ext} tail={tail} duration={duration_ns} early={}", readout.ended_early());
+        assert_eq!(duration_ns, 4_000_000_000, "{ext}");
     }
 }
 
