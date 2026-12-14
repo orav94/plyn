@@ -41,17 +41,23 @@ pub struct DemuxTransport {
     range: Arc<dyn RangeFactory>,
     credential_gate: plx_net::stream::redirect::CredentialGate,
     relayed: bool,
+    sparse: Option<SparseLayout>,
 }
 impl DemuxTransport {
     pub fn new(range: Arc<dyn RangeFactory>,
         credential_gate: plx_net::stream::redirect::CredentialGate) -> Self {
-        Self { range, credential_gate, relayed: false }
+        Self { range, credential_gate, relayed: false, sparse: None }
     }
 
     /// The same transport with the progressive-body patience of its source:
     /// [`SourceBudget::RELAYED`] for a relayed source, [`SourceBudget::ORDINARY`] for every other.
     pub fn for_source(self, relayed: bool) -> Self {
         Self { relayed, ..self }
+    }
+
+    pub fn with_sparse(mut self, layout: Option<SparseLayout>) -> Self {
+        self.sparse = layout.filter(|l| self.relayed && l.valid());
+        self
     }
 
     /// What the progressive reader's [`AvioState`] is given from this transport: the silence that
@@ -78,7 +84,8 @@ impl SourceBudget {
     /// A relayed source (CONTRACT, "First byte"): 8 s of silence is a cut, then one reopen, then
     /// the failure that hands the play to the next player. The reopen has one deadline of the same
     /// 8 s, from its connect through the response head to its first body byte (a relayed seek's
-    /// request has it too, to its response head), so a relay that goes silent is let go after 8 s,
+    /// request has it too, to its response head). Short ranges include the response head
+    /// in the silence budget for each region. A silent relay is let go after 8 s,
     /// or about 16 s when its one reopen is accepted and then silent too, where the ordinary
     /// budget (15 s, three reopens) would freeze the picture for up to a minute. Bytes alone do
     /// not renew the reopen: a video AU queued since it was charged does (`HealBudget`).
@@ -1169,6 +1176,7 @@ pub fn exploration_timeout_is_final(
 /// byte offset. Boxed so its address is stable for the C callbacks.
 pub struct AvioState {
     pub src: Src,
+    pub sparse: Option<SparseRead>,
     pub range: Arc<dyn RangeFactory>,
     pub credential_gate: plx_net::stream::redirect::CredentialGate,
     pub observer: Arc<dyn DemuxObserver>,
@@ -1392,6 +1400,7 @@ impl AvioState {
             && self.size > 0
             && self.off >= 0
             && self.off < self.size
+            && !self.sparse.as_ref().is_some_and(|c| c.gone)
             && matches!(self.src, Src::Socket { .. })
     }
 
@@ -1599,6 +1608,108 @@ impl HealBudget {
     }
 }
 
+use plx_playback_contract::feed::SparseLayout;
+
+/// The socket has bytes up to `end`, then the virtual file has Voids up to
+/// `boundary`. Both start at zero so the first read asks for bytes=0-.
+pub struct SparseRead {
+    layout: SparseLayout,
+    end: i64,
+    boundary: i64,
+    deadline: Option<std::time::Instant>,
+    gone: bool,
+}
+
+impl From<SparseLayout> for SparseRead {
+    fn from(layout: SparseLayout) -> Self {
+        Self { layout, end: 0, boundary: 0, deadline: None, gone: false }
+    }
+}
+
+/// Emit any slice of a canonical Void run without allocating a slot. A final
+/// single byte borrows one byte from the preceding Void to form an empty one.
+fn fill_voids(total: i64, mut pos: i64, dst: &mut [u8]) {
+    const BLOCK: i64 = 16384;
+    let last_pair = total % BLOCK == 1;
+    let mut written = 0;
+    dst.fill(0);
+    while written < dst.len() {
+        let (at, len) = if last_pair && pos >= total - 2 {
+            (total - 2, 2)
+        } else {
+            let at = pos / BLOCK * BLOCK;
+            let left = total - at;
+            (at, if left == BLOCK + 1 { BLOCK - 1 } else { left.min(BLOCK) })
+        };
+        let head = if len <= 128 {
+            [0xec, 0x80 | (len - 2) as u8, 0]
+        } else {
+            let [hi, lo] = (0x4000 | (len - 3) as u16).to_be_bytes();
+            [0xec, hi, lo]
+        };
+        let skip = (pos - at) as usize;
+        let n = (len as usize - skip).min(dst.len() - written);
+        if skip < head.len() {
+            let count = n.min(head.len() - skip);
+            dst[written..written + count].copy_from_slice(&head[skip..skip + count]);
+        }
+        written += n;
+        pos += n as i64;
+    }
+}
+
+impl AvioState {
+    /// Open just the remaining content of this region. Only a sequential read
+    /// leaves the old connection in place for the transport's keep-alive path.
+    fn sparse_open(&mut self, target: i64, sequential: bool) -> bool {
+        use plx_net::stream;
+        let Src::Socket { hs, host, port, path } = &self.src else { return false };
+        let Some(cursor) = &mut self.sparse else { return false };
+        if cursor.gone || !cursor.layout.valid() || cursor.layout.size != self.size || target < 0 || target >= self.size {
+            return false;
+        }
+        if !sequential {
+            stream::http_close(*hs);
+        }
+        let origin = Origin::http(&host.to_string_lossy(), *port);
+        let name = format!("{}?pad=skip", path.to_string_lossy());
+        let began = std::time::Instant::now();
+        let deadline = began + self.body_silence;
+        let opened = stream::http_open_fixed_range(
+            *hs, &origin, &name, target, deadline, began + std::time::Duration::from_secs(7),
+            self.credential_gate,
+        );
+        let status = stream::hs_status(*hs);
+        self.observer.publish(DemuxCallbackEffect::HttpStatus(status));
+        cursor.gone = status == 410;
+        let start = stream::hs_range_start(*hs);
+        let layout = cursor.layout;
+        let boundary = if target < layout.header_bytes {
+            layout.header_bytes
+        } else {
+            target + (layout.slot_bytes - (target - layout.header_bytes) % layout.slot_bytes)
+        };
+        if let Some(end) = opened.ok().and_then(|()| stream::hs_sized_range_end(*hs, target, layout.size)) {
+            if end == layout.size && boundary < layout.size {
+                plx_base::eventlog::log("ff: relay ignored pad=skip, continuing dense");
+                self.sparse = None;
+                return true;
+            }
+            if end <= boundary && boundary - end != 1 {
+                cursor.end = end;
+                cursor.boundary = boundary;
+                cursor.deadline = Some(deadline);
+                return true;
+            }
+        }
+        plx_base::eventlog::log(&format!(
+            "ff: seek_cb reopen refused: status={status} range_start={start} wanted={target}"
+        ));
+        stream::http_close(*hs);
+        false
+    }
+}
+
 /// Reopen at the delivered byte through the same path a seek takes. Carry the
 /// relay's absolute deadline through the response head to its first body read.
 fn heal_at_offset(s: &mut AvioState, deadline: &mut Option<std::time::Instant>) -> bool {
@@ -1640,6 +1751,29 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
                     continue;
                 }
                 return AVERROR_IO;
+            }
+            // Always return parked network bytes first. Padding advances the
+            // logical cursor only, never network progress or the heal budget.
+            if let Some(cursor) = &s.sparse {
+                if s.off >= s.size { return AVERROR_EOF; }
+                if s.off >= cursor.end && s.off < cursor.boundary {
+                    let len = (cursor.boundary - s.off).min(i64::from(n.max(0)));
+                    fill_voids(cursor.boundary - cursor.end, s.off - cursor.end,
+                        std::slice::from_raw_parts_mut(dst, len as usize));
+                    s.off += len;
+                    return len as c_int;
+                }
+                if s.off == cursor.boundary && !s.sparse_open(s.off, true) {
+                    if crate::aq::aq_is_aborted(s.aq) { return AVERROR_EOF; }
+                    if s.may_heal_at_offset() && heal_at_offset(s, &mut reopen_deadline) {
+                        continue;
+                    }
+                    s.io_failed = true;
+                    return AVERROR_IO;
+                }
+                if let Some(deadline) = s.sparse.as_mut().and_then(|c| c.deadline.take()) {
+                    reopen_deadline.get_or_insert(deadline);
+                }
             }
             // The abort rule, evaluated where the numbers are — through the same runtime check
             // the open and the transport waits consult. See `StallGuard`.
@@ -1879,8 +2013,8 @@ pub extern "C" fn seek_cb(op: *mut c_void, offset: i64, whence: c_int) -> i64 {
         s.clear_bounce();
         let target = match whence {
             SEEK_SET => offset,
-            SEEK_CUR => s.off + offset,
-            SEEK_END => s.size + offset,
+            SEEK_CUR => s.off.checked_add(offset).unwrap_or(-1),
+            SEEK_END => s.size.checked_add(offset).unwrap_or(-1),
             _ => return -1,
         };
         if target < 0 {
@@ -1906,6 +2040,7 @@ pub extern "C" fn seek_cb(op: *mut c_void, offset: i64, whence: c_int) -> i64 {
         let mut hopped_to_tls = None;
         let reopen_began = std::time::Instant::now();
         let ok = match &mut s.src {
+            Src::Socket { .. } if s.sparse.is_some() => s.sparse_open(target, false),
             // Redirects are followed here too (`stream::redirect`), and the effective target is
             // written back so the NEXT seek starts from it rather than replaying the chain. A hop
             // to https cannot stay on this socket; it becomes the curl source below.
@@ -1994,6 +2129,7 @@ pub extern "C" fn seek_cb(op: *mut c_void, offset: i64, whence: c_int) -> i64 {
             reopen_began.elapsed().as_millis()
         ));
         if !ok {
+            if s.sparse.is_some() { s.io_failed = true; }
             return -1;
         }
         s.off = target;
@@ -4441,6 +4577,7 @@ unsafe fn hls_input(
             acquisition: Some(acquisition),
             bounce: Vec::new(),
             bounce_pos: 0,
+            sparse: None,
             parked_at_end: false,
             body_silence: BODY_SILENCE,
             heal: HealBudget::default(),
@@ -7448,7 +7585,17 @@ pub fn demux(
                 // before anything else can fail, because the read-out panel is the first thing anybody
                 // looks at when a part will not play and it must mean the same thing either way.
                 let open_began = std::time::Instant::now();
-                let (src, size) = if origin.is_tls() {
+                let sparse = transport.sparse.filter(|_| !origin.is_tls());
+                let (src, size) = if let Some(layout) = sparse {
+                    // The first short response describes only the header. Use the
+                    // negotiated size and validate it on every ranged read.
+                    let (Ok(host), Ok(path)) = (CString::new(origin.host()), CString::new(path.as_str())) else {
+                        session.media().publish(DemuxEffect::FailFault(DemuxFault::HttpOpenFailed));
+                        break;
+                    };
+                    session.observer().publish(DemuxCallbackEffect::FileSize(layout.size));
+                    (Src::Socket { hs: hs_p, host, port: origin.port() as c_int, path }, layout.size)
+                } else if origin.is_tls() {
                     let reservation = curl_open
                         .take()
                         .expect("TLS reserved its abort handle above");
@@ -7509,6 +7656,7 @@ pub fn demux(
                     acquisition: None,
                     bounce: Vec::new(),
                     bounce_pos: 0,
+                    sparse: sparse.map(Into::into),
                     parked_at_end: false,
                     body_silence,
                     heal,

@@ -34,6 +34,7 @@ fn tidy() {
 fn playing(sid: ServerId, playing_preset: Option<&str>) -> PlaybackSession {
     let mut ps = PlaybackSession::IDLE;
     let relay = playing_preset.map(|preset| super::super::RelayOutcome::Relayed(super::super::RelayedPlay {
+        sparse: None,
         session: "s1".into(), preset: preset.into(), width: 3840, height: 2160,
     }));
     let plan = Plan { url: "http://192.168.1.20:8787/v1/stream/s1".into(), sub_sid: 7, relay, ..Default::default() };

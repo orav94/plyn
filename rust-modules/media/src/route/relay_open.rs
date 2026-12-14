@@ -79,6 +79,8 @@ pub const RELAYED_VIDEO_KBPS: i64 = 20_000;
 /// The stream an accepted open serves, with the facts the plan needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayAccepted {
+    /// Present only for a negotiated short-range stream with a valid fixed layout.
+    pub sparse: Option<plx_playback_contract::feed::SparseLayout>,
     /// The stream's absolute URL: the relay's base URL and the answer's `stream` path. Ends in
     /// `.mkv`, has an explicit port and carries no token.
     pub url: String,
@@ -167,7 +169,7 @@ pub enum RelayAnswer {
 /// Read one `/v1/open` response. `status` is the HTTP status, `None` when no response arrived;
 /// `base_url` is the request's, so the stream's URL is absolute. Anything but a well-formed `200`
 /// is [`RelayReason::Unreachable`]; an accepted answer must name a `stream` path under `/v1/s/` that
-/// ends in `.mkv`.
+/// ends in `.mkv`. An absent or malformed short-range offer keeps the dense stream.
 pub fn parse_open_answer(base_url: &str, status: Option<u16>, body: &[u8]) -> RelayAnswer {
     let unreachable = RelayAnswer::Refused(RelayReason::Unreachable);
     if status != Some(200) {
@@ -196,7 +198,14 @@ pub fn parse_open_answer(base_url: &str, status: Option<u16>, body: &[u8]) -> Re
             if session.is_empty() || !path_ok {
                 return unreachable;
             }
+            let number = |key: &str| json.get(key).and_then(serde_json::Value::as_i64);
+            let sparse = (number("sparse") == Some(1)).then(|| plx_playback_contract::feed::SparseLayout {
+                header_bytes: number("header_bytes").unwrap_or_default(),
+                slot_bytes: number("slot_bytes").unwrap_or_default(),
+                size: number("size").unwrap_or_default(),
+            }).filter(|layout| layout.valid());
             RelayAnswer::Accepted(RelayAccepted {
+                sparse,
                 url: format!("{}{}", base_url.trim_end_matches('/'), stream),
                 session: session.chars().take(64).collect(),
                 width: dim("width"),
@@ -421,12 +430,26 @@ impl RelayNotOffered {
 /// A relayed play: the facts the session, the read-out and the fallback need.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayedPlay {
+    /// Present only for a negotiated short-range stream with a valid fixed layout.
+    pub sparse: Option<plx_playback_contract::feed::SparseLayout>,
     /// The relay's session identifier.
     pub session: String,
     pub preset: String,
     /// The output picture's size.
     pub width: u32,
     pub height: u32,
+}
+
+impl From<&RelayAccepted> for RelayedPlay {
+    fn from(accepted: &RelayAccepted) -> Self {
+        Self {
+            sparse: accepted.sparse,
+            session: accepted.session.clone(),
+            preset: accepted.preset.clone(),
+            width: accepted.width,
+            height: accepted.height,
+        }
+    }
 }
 
 /// An open that was sent and did not end in a relayed play.
@@ -516,6 +539,25 @@ mod tests {
     }
 
     #[test]
+    fn sparse_offer_requires_both_region_sizes() {
+        let parse = |fields: &str| parse_open_answer(BASE, Some(200), format!(
+            r#"{{"ok":true,"session":"s","stream":"/v1/s/s/stream.mkv","size":104,{fields}}}"#
+        ).as_bytes());
+        let dense = parse(r#""header_bytes":4,"slot_bytes":10"#);
+        assert!(matches!(dense, RelayAnswer::Accepted(_)));
+        for fields in [
+            r#""sparse":1,"header_bytes":4"#,
+            r#""sparse":1,"slot_bytes":10"#,
+            r#""sparse":1,"header_bytes":0,"slot_bytes":10"#,
+            r#""sparse":1,"header_bytes":4,"slot_bytes":0"#,
+            r#""sparse":2,"header_bytes":4,"slot_bytes":10"#,
+        ] {
+            assert_eq!(parse(fields), dense);
+        }
+        assert_ne!(parse(r#""sparse":1,"header_bytes":4,"slot_bytes":10"#), dense);
+    }
+
+    #[test]
     fn an_accepted_answer_reads_as_an_absolute_stream_url() {
         let body = br#"{"v":1,"ok":true,"session":"5f2c9a7e41d03b68","stream":"/v1/s/5f2c9a7e41d03b68/stream.mkv",
             "size":7215004799,"duration_ms":1430013,
@@ -524,6 +566,7 @@ mod tests {
         assert_eq!(
             parse_open_answer(BASE, Some(200), body),
             RelayAnswer::Accepted(RelayAccepted {
+                sparse: None,
                 url: "http://192.168.1.20:8787/v1/s/5f2c9a7e41d03b68/stream.mkv".into(),
                 session: "5f2c9a7e41d03b68".into(),
                 width: 3840,
@@ -599,6 +642,7 @@ mod tests {
         impl RelayOpener for Recorder {
             fn open(&self, request: &RelayOpenRequest) -> RelayAnswer {
                 RelayAnswer::Accepted(RelayAccepted {
+                    sparse: None,
                     session: request.part.clone(),
                     url: format!("{}/stream.mkv", request.base_url),
                     width: 1920,

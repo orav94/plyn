@@ -2134,12 +2134,14 @@ mod tests {
         let direct = route_line(&session, &d);
         assert!(!direct.contains("Relayed"), "{direct}");
         plx_media::route::set_relayed_for_test(&mut session.ps, Some(plx_media::route::RelayedPlay {
+            sparse: None,
             session: "5f2c".into(), preset: "A+A".into(), width: 3840, height: 2160,
         }));
         assert_eq!(route_line(&session, &d), "Relayed · A+A · 2160p");
         // a forced preset reads as the relay names it: a single mode, a doubled one
         for (preset, want) in [("B+B", "Relayed · B+B · 2160p"), ("A", "Relayed · A · 2160p")] {
             plx_media::route::set_relayed_for_test(&mut session.ps, Some(plx_media::route::RelayedPlay {
+                sparse: None,
                 session: "5f2c".into(), preset: preset.into(), width: 3840, height: 2160,
             }));
             assert_eq!(route_line(&session, &d), want);

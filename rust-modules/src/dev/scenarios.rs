@@ -1910,6 +1910,7 @@ fn stage_relayed_more(app: &mut App, preset: &str) {
     let ps = &mut app.player.session;
     let rk = plx_media::route::cur_rk(ps);
     plx_media::route::stage_relayed_play(ps, plx_media::route::RelayedPlay {
+        sparse: None,
         session: "dev".into(), preset: preset.to_owned(), width: 3840, height: 2160,
     }, &rk);
     plx_base::eventlog::log(&format!("more-relayed: staged a relayed play ({preset}) on {rk}"));

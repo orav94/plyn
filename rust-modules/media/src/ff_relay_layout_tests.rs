@@ -9,6 +9,12 @@
 //! FFmpeg build. A loopback server stands in for the relay and records every request it is sent,
 //! and the assertions are on what it saw and on what reached the lanes.
 //!
+//! Dense streams use one GET. A negotiated stream uses one ranged GET per
+//! region on the same connection and reconstructs the canonical shortest-field
+//! Voids in AVIO. The original wide-field fixture remains a dense-only control.
+//! [`relay_compatibility_to_eof`] accepts a real open answer from a disposable
+//! loopback relay and checks both queues through EOF, including payloads.
+//!
 //! **The fixture is made here, never committed.** The system `ffmpeg` encodes a few seconds of a
 //! generated picture (`testsrc2`, HEVC, no B-frames, a keyframe every 2 s), a sine tone (AC-3), an
 //! ASS track and one attached font (`pkg/appfont.ttf`, renamed by `synth_fonts`); [`fixed_layout`]
@@ -224,6 +230,7 @@ fn generate_source(dir: &Path) -> PathBuf {
 enum Padding {
     /// Voids of at most 16 KiB, as the contract requires.
     Small,
+    Canonical,
     /// One Void per slot: the layout the rule exists to forbid.
     OneLarge,
 }
@@ -233,6 +240,7 @@ struct Layout {
     bytes: Vec<u8>,
     header_bytes: u64,
     groups: u64,
+    ends: Vec<usize>,
 }
 
 impl Layout {
@@ -325,7 +333,9 @@ fn fixed_layout(src: &[u8], padding: Padding, video_shift_ms: i64) -> Layout {
     let cues_len = 4 + 8 + groups as usize * cue_len;
     let seg_data_at = ebml_head.len() + 4 + 8;
     let raw = seg_data_at + info.len() + attachments.len() + tracks.len() + cues_len;
-    let header_bytes = (raw + 9).div_ceil(4096) * 4096;
+    // Leave substantial header padding in the short-range fixture, as on a real relay.
+    let gap = if matches!(padding, Padding::Canonical) { 4 * 1024 * 1024 } else { 9 };
+    let header_bytes = (raw + gap).div_ceil(4096) * 4096;
     let first_slot_rel = (header_bytes - seg_data_at) as u64;
     let cues = elem(
         ID_CUES,
@@ -347,7 +357,9 @@ fn fixed_layout(src: &[u8], padding: Padding, video_shift_ms: i64) -> Layout {
     for part in [&info, &attachments, &tracks, &cues] {
         out.extend_from_slice(part);
     }
-    out.extend(voids(header_bytes - out.len(), SMALL_VOID));
+    let mut ends = vec![out.len()];
+    let gap = header_bytes - out.len();
+    out.extend(if matches!(padding, Padding::Canonical) { reference_padding(gap) } else { voids(gap, SMALL_VOID) });
     assert_eq!(out.len(), header_bytes);
     for n in 0..groups as i64 {
         let mut cluster = uint8(ID_TIMESTAMP, (n * GROUP_MS) as u64);
@@ -363,13 +375,15 @@ fn fixed_layout(src: &[u8], padding: Padding, video_shift_ms: i64) -> Layout {
         assert!(cluster.len() + 2 <= SLOT_BYTES, "group {n}'s Cluster ({} bytes) fits its slot", cluster.len());
         let pad = SLOT_BYTES - cluster.len();
         out.extend(cluster);
+        ends.push(out.len());
         out.extend(match padding {
+            Padding::Canonical => reference_padding(pad),
             Padding::Small => voids(pad, SMALL_VOID),
             Padding::OneLarge => void(pad),
         });
     }
     assert_eq!(out.len() as u64, header_bytes as u64 + groups * SLOT_BYTES as u64);
-    Layout { bytes: out, header_bytes: header_bytes as u64, groups }
+    Layout { ends, bytes: out, header_bytes: header_bytes as u64, groups }
 }
 
 // -- the stand-in relay ---------------------------------------------------------------------------
@@ -381,6 +395,7 @@ struct Seen {
     conn: usize,
     /// The `Range: bytes=N-` start, `None` without a Range header.
     range: Option<u64>,
+    skip: bool,
     at: Instant,
 }
 
@@ -389,6 +404,7 @@ struct Seen {
 struct Misbehave {
     /// Wait this long before answering a Range request.
     range_delay: Duration,
+    short: bool,
     /// Answer the first GET with no `Content-Length` (and close at the end of the body).
     no_length: bool,
     /// Answer a Range request from this many bytes AFTER the one asked for, saying so in
@@ -401,9 +417,18 @@ struct Log {
     seen: Mutex<Vec<Seen>>,
     conns: AtomicUsize,
     refuse_ranges: AtomicBool,
+    sent: AtomicUsize,
+    faults: Mutex<Vec<(u64, Fault)>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fault { DropIdle, Cut, Gone, NoHead, WrongTotal, WrongEnd }
+
 impl Log {
+    fn fault(&self, at: u64, fault: Fault) {
+        self.faults.lock().unwrap().push((at, fault));
+    }
+
     fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
@@ -424,7 +449,11 @@ struct Relay {
 
 impl Relay {
     fn start(body: Vec<u8>, how: Misbehave) -> Relay {
-        let body = Arc::new(body);
+        Self::regions(body, how, vec![])
+    }
+
+    fn regions(body: Vec<u8>, how: Misbehave, ends: Vec<usize>) -> Relay {
+        let body = Arc::new((body, ends));
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).expect("set_nonblocking");
@@ -436,7 +465,7 @@ impl Relay {
                     Ok((s, _)) => {
                         let conn = accept_log.conns.fetch_add(1, Ordering::AcqRel);
                         let (body, log, stop) = (body.clone(), accept_log.clone(), accept_stop.clone());
-                        std::thread::spawn(move || serve(s, conn, &body, how, &log, &stop));
+                        std::thread::spawn(move || serve(s, conn, &body.0, &body.1, how, &log, &stop));
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(1)),
                     Err(_) => break,
@@ -474,11 +503,38 @@ fn range_of(head: &str) -> Option<u64> {
     })
 }
 
-fn serve(mut s: std::net::TcpStream, conn: usize, body: &[u8], how: Misbehave, log: &Log, stop: &AtomicBool) {
+fn serve(mut s: std::net::TcpStream, conn: usize, body: &[u8], ends: &[usize], how: Misbehave, log: &Log, stop: &AtomicBool) {
     let size = body.len() as u64;
     while let Some(head) = read_head(&mut s) {
         let range = range_of(&head);
-        log.seen.lock().unwrap().push(Seen { conn, range, at: Instant::now() });
+        let skip = asks_skip(&head);
+        let mut end = body.len();
+        if skip && how.short {
+            let at = range.expect("pad=skip requires a Range") as usize;
+            for (i, &content) in ends.iter().enumerate() {
+                let boundary = body.len() - (ends.len() - i - 1) * SLOT_BYTES;
+                if at < boundary {
+                    end = if at < content { content } else { boundary };
+                    break;
+                }
+            }
+        }
+        log.seen.lock().unwrap().push(Seen { conn, range, skip, at: Instant::now() });
+        let fault = {
+            let mut faults = log.faults.lock().unwrap();
+            faults.iter().position(|(at, _)| Some(*at) == range).map(|i| faults.remove(i).1)
+        };
+        match fault {
+            Some(Fault::Gone) => {
+                let _ = s.write_all(b"HTTP/1.1 410 Gone\r\nContent-Length: 0\r\n\r\n");
+                return;
+            }
+            Some(Fault::NoHead) => {
+                std::thread::sleep(Duration::from_secs(7));
+                return;
+            }
+            _ => {}
+        }
         let common = "Content-Type: video/x-matroska\r\nAccept-Ranges: bytes\r\n";
         let (status, from, close) = match range {
             Some(n) if n >= size => {
@@ -489,7 +545,9 @@ fn serve(mut s: std::net::TcpStream, conn: usize, body: &[u8], how: Misbehave, l
                 std::thread::sleep(how.range_delay);
                 let skew = if log.refuse_ranges.load(Ordering::Acquire) { 1 } else { how.range_skew };
                 let from = (n + skew).min(size);
-                (format!("206 Partial Content\r\n{common}Content-Range: bytes {from}-{}/{size}\r\nContent-Length: {}\r\n", size - 1, size - from), from, false)
+                let total = size + u64::from(fault == Some(Fault::WrongTotal));
+                let last = end - 1 + usize::from(fault == Some(Fault::WrongEnd));
+                (format!("206 Partial Content\r\n{common}Content-Range: bytes {from}-{last}/{total}\r\nContent-Length: {}\r\n", end as u64 - from), from, false)
             }
             None if how.no_length => ("200 OK\r\nConnection: close\r\n".to_owned() + common, 0, true),
             None => (format!("200 OK\r\n{common}Content-Length: {size}\r\n"), 0, false),
@@ -497,12 +555,14 @@ fn serve(mut s: std::net::TcpStream, conn: usize, body: &[u8], how: Misbehave, l
         if s.write_all(format!("HTTP/1.1 {status}\r\n").as_bytes()).is_err() {
             return;
         }
-        for chunk in body[from as usize..].chunks(16 * 1024) {
+        if fault == Some(Fault::Cut) { end = end.min(from as usize + 31); }
+        for chunk in body[from as usize..end].chunks(16 * 1024) {
             if stop.load(Ordering::Acquire) || s.write_all(chunk).is_err() {
                 return;
             }
+            log.sent.fetch_add(chunk.len(), Ordering::Release);
         }
-        if close {
+        if close || matches!(fault, Some(Fault::Cut | Fault::DropIdle)) {
             return;
         }
     }
@@ -526,7 +586,7 @@ fn proxy(upstream: String) -> (u16, Arc<Log>) {
                 let mut to_client = client.try_clone().expect("clone");
                 std::thread::spawn(move || { let _ = std::io::copy(&mut down, &mut to_client); });
                 while let Some(head) = read_head(&mut client) {
-                    log.seen.lock().unwrap().push(Seen { conn, range: range_of(&head), at: Instant::now() });
+                    log.seen.lock().unwrap().push(Seen { conn, range: range_of(&head), skip: asks_skip(&head), at: Instant::now() });
                     let head = head.lines().map(|l| if l.to_ascii_lowercase().starts_with("host:") { format!("Host: {upstream}") } else { l.to_owned() })
                         .collect::<Vec<_>>().join("\r\n") + "\r\n";
                     if up.write_all(head.as_bytes()).is_err() {
@@ -543,13 +603,22 @@ fn proxy(upstream: String) -> (u16, Arc<Log>) {
 // -- the demuxer over two lanes -------------------------------------------------------------------
 
 /// One access unit popped from a lane.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 struct Au {
+    payload: Vec<u8>,
     video: bool,
     key: bool,
     pts_ms: i64,
     pts_ns: i64,
     seek_epoch: Option<u32>,
+}
+
+impl std::fmt::Debug for Au {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Au").field("video", &self.video).field("key", &self.key)
+            .field("pts_ns", &self.pts_ns).field("len", &self.payload.len())
+            .field("seek_epoch", &self.seek_epoch).finish()
+    }
 }
 
 /// `ff::demux` running over two lanes, torn down however the test leaves.
@@ -598,6 +667,10 @@ impl Lanes {
     /// [`Lanes::start`] with the reader's patience of a relayed source (`SourceBudget::RELAYED`:
     /// 8 s of silence, one reopen) when `relayed`, else of every other source, as `start` always was.
     fn start_as(origin: plx_plex::plex::Origin, path: &str, caps: Caps, relayed: bool) -> Lanes {
+        Self::with_transport(origin, path, caps, DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE).for_source(relayed))
+    }
+
+    fn with_transport(origin: plx_plex::plex::Origin, path: &str, caps: Caps, transport: DemuxTransport) -> Lanes {
         let (video_cap, audio_cap) = match caps {
             Caps::Wide => crate::player::engine::aq_caps(),
             Caps::Narrow => (48 * 1024, 16 * 1024),
@@ -617,7 +690,7 @@ impl Lanes {
             let off = plx_base::task::OffFrame::for_test();
             plx_base::eventlog::with_private_log(|| {
                 super::test_support::with_demux_session(|session| {
-                    demux(&off, origin, path, "ac3".into(), DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE).for_source(relayed), session, None, None, vp, ap, hp)
+                    demux(&off, origin, path, "ac3".into(), transport, session, None, None, vp, ap, hp)
                 });
                 *log.lock().unwrap() = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
             })
@@ -637,13 +710,14 @@ impl Lanes {
         for (lane, video) in [(&mut *self.video as *mut AuQueue, true), (&mut *self.audio as *mut AuQueue, false)] {
             let node = plx_play_feed::aq::aq_pop(lane, std::ptr::null_mut());
             if !node.is_null() {
-                let (_es, key, pts, _len, _data) = unsafe { plx_play_feed::aq::au_fields(node) };
+                let (_es, key, pts, len, data) = unsafe { plx_play_feed::aq::au_fields(node) };
+                let payload = unsafe { std::slice::from_raw_parts(data, len as usize) }.to_vec();
                 let seek_epoch = unsafe { plx_play_feed::aq::au_seek_epoch(node) };
                 unsafe { libc::free(node as *mut c_void) };
                 if video {
                     self.last_video_ms = Some(pts / NS_PER_MS);
                 }
-                return Some(Au { video, seek_epoch, key: key != 0, pts_ns: pts, pts_ms: pts / NS_PER_MS });
+                return Some(Au { payload, video, seek_epoch, key: key != 0, pts_ns: pts, pts_ms: pts / NS_PER_MS });
             }
         }
         None
@@ -651,7 +725,11 @@ impl Lanes {
 
     /// Pop until the demuxer has ended and both lanes are empty.
     fn drain_to_end(&mut self) -> Vec<Au> {
-        let until = Instant::now() + DEADLINE;
+        self.drain_until(DEADLINE)
+    }
+
+    fn drain_until(&mut self, timeout: Duration) -> Vec<Au> {
+        let until = Instant::now() + timeout;
         let mut out = Vec::new();
         loop {
             match self.pop() {
@@ -663,7 +741,7 @@ impl Lanes {
                     return out;
                 }
                 None => {
-                    assert!(Instant::now() < until, "the demuxer did not reach the end in {DEADLINE:?}");
+                    assert!(Instant::now() < until, "the demuxer did not reach the end in {timeout:?}");
                     std::thread::sleep(Duration::from_millis(2));
                 }
             }
@@ -1354,14 +1432,23 @@ fn seek_prime_refused_forward_reopen_reports_the_failed_seek() {
     let _restore = RestoreSeekMarks;
     let _ffmpeg = bind_host_ffmpeg();
     let dir = Scratch::new("seek-failed");
-    let status = Command::new("ffmpeg").current_dir(&dir.0)
+    let stream = seek_transport_stream(&dir.0);
+    arm(1, -1);
+    let relay = Relay::start(stream, Misbehave::default());
+    let mut lanes = Lanes::local(relay.port, Caps::Narrow);
+    refused_forward_seek(&relay, &mut lanes);
+}
+
+fn seek_transport_stream(dir: &Path) -> Vec<u8> {
+    let status = Command::new("ffmpeg").current_dir(dir)
         .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=12",
                "-c:v", "libx264", "-preset", "ultrafast", "-g", "50", "-threads", "2", "seek.ts"])
         .status().unwrap();
     assert!(status.success());
-    arm(1, -1);
-    let relay = Relay::start(std::fs::read(dir.0.join("seek.ts")).unwrap(), Misbehave::default());
-    let mut lanes = Lanes::local(relay.port, Caps::Narrow);
+    std::fs::read(dir.join("seek.ts")).unwrap()
+}
+
+fn refused_forward_seek(relay: &Relay, lanes: &mut Lanes) {
     lanes.first_video();
     lanes.wait_parked();
     let before = relay.log.seen().len();
@@ -1410,4 +1497,457 @@ fn seek_prime_first_vorbis_packet_is_not_the_first_pcm_au() {
     let mark = FEED_SHARED.first_audio_pts.load(Ordering::Acquire);
     assert_eq!(mark, first, "the first AU must open the late audio lead-in");
     assert!(plx_play_feed::native_executor::audio_lead_in(first, mark == first, None));
+}
+
+// Independent dense reference from relay-core's Chunks::push_voids and ebml::void_head.
+// Keep the old wide-field fixture for the dense regression cases.
+fn reference_padding(n: usize) -> Vec<u8> {
+    assert_ne!(n, 1);
+    let mut pieces = vec![SMALL_VOID; n / SMALL_VOID];
+    match n % SMALL_VOID {
+        0 => {}
+        1 => {
+            *pieces.last_mut().unwrap() -= 1;
+            pieces.push(2);
+        }
+        tail => pieces.push(tail),
+    }
+    let mut out = Vec::with_capacity(n);
+    for len in pieces {
+        let end = out.len() + len;
+        out.push(0xec);
+        if len <= 128 {
+            out.push(0x80 | (len - 2) as u8);
+        } else {
+            out.extend((0x4000 | (len - 3) as u16).to_be_bytes());
+        }
+        out.resize(end, 0);
+    }
+    out
+}
+
+fn asks_skip(head: &str) -> bool {
+    head.lines().next().unwrap().contains(".mkv?pad=skip ")
+}
+
+fn accepted(port: u16, body: &[u8]) -> crate::route::RelayAccepted {
+    let base = format!("http://127.0.0.1:{port}");
+    let crate::route::RelayAnswer::Accepted(answer) = crate::route::parse_open_answer(&base, Some(200), body)
+        else { panic!("relay did not accept the open") };
+    answer
+}
+
+fn negotiated(port: u16, answer: crate::route::RelayAccepted, caps: Caps) -> Lanes {
+    let open = crate::player::engine::relay_fixture_open(answer);
+    assert_eq!(open.origin.port() as u16, port);
+    assert!(open.relayed);
+    let transport = DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE)
+        .for_source(open.relayed).with_sparse(open.sparse);
+    Lanes::with_transport(open.origin, &open.path, caps, transport)
+}
+
+impl Layout {
+    fn play(&self, offer: bool, short: bool, caps: Caps) -> (Relay, Lanes) {
+        let relay = Relay::regions(self.bytes.clone(), Misbehave { short, ..Default::default() }, self.ends.clone());
+        let word = if offer { r#","sparse":1"# } else { "" };
+        let body = format!(r#"{{"ok":true,"session":"fixture","stream":"/v1/s/fixture/stream.mkv","size":{},"header_bytes":{},"slot_bytes":{SLOT_BYTES}{word}}}"#, self.bytes.len(), self.header_bytes);
+        arm(2, -1);
+        let lanes = negotiated(relay.port, accepted(relay.port, body.as_bytes()), caps);
+        (relay, lanes)
+    }
+}
+
+fn clean_play(lanes: &mut Lanes) -> Vec<Au> {
+    let aus = lanes.drain_to_end();
+    assert!(!FEED_SHARED.demux_failed.load(Ordering::Acquire));
+    assert!(!FEED_SHARED.demux_io_failed.load(Ordering::Acquire));
+    assert_eq!(aus.iter().filter(|a| a.video).count(), SOURCE_S as usize * 25);
+    assert!(aus.iter().any(|a| !a.video));
+    aus
+}
+
+fn same_tracks(dense: &[Au], sparse: &[Au]) {
+    for video in [true, false] {
+        assert!(dense.iter().filter(|a| a.video == video).eq(sparse.iter().filter(|a| a.video == video)),
+            "access units differ (video={video})");
+    }
+}
+
+#[test]
+#[ignore = "host FFmpeg"]
+fn sparse_content_only_and_dense_without_an_offer() {
+    let _g = plx_base::testlock::serial();
+    let fx = fixture("sparse").unwrap();
+    let file = fixed_layout(&fx.source, Padding::Canonical, 0);
+    let (old, mut dense) = file.play(false, true, Caps::Wide);
+    let expected = clean_play(&mut dense);
+    assert_eq!(old.log.ranges(), [None]);
+    assert!(!old.log.seen()[0].skip);
+    drop(dense);
+    let (relay, mut lanes) = file.play(true, true, Caps::Wide);
+    same_tracks(&expected, &clean_play(&mut lanes));
+    assert_eq!(FEED_SHARED.file_size.load(Ordering::Acquire), file.bytes.len() as i64);
+    let starts: Vec<_> = std::iter::once(0).chain((0..file.groups).map(|i| file.slot_at(i))).collect();
+    let bytes: usize = file.ends.iter().zip(&starts).map(|(end, start)| end - *start as usize).sum();
+    let sent = relay.log.sent.load(Ordering::Acquire);
+    eprintln!("dense={} sparse={sent} expected={bytes} requests={:?}", old.log.sent.load(Ordering::Acquire), relay.log.ranges());
+    assert_eq!(relay.log.conns.load(Ordering::Acquire), 1);
+    assert_eq!(relay.log.ranges(), starts.into_iter().map(Some).collect::<Vec<_>>());
+    assert!(relay.log.seen().iter().all(|s| s.skip));
+    assert_eq!(sent, bytes);
+    assert!(sent * 3 < file.bytes.len());
+}
+
+#[test]
+#[ignore = "host FFmpeg"]
+fn sparse_ignored_query_falls_back_for_subsequent_seeks() {
+    let _g = plx_base::testlock::serial();
+    let fx = fixture("ignored-word").unwrap();
+    let file = fixed_layout(&fx.source, Padding::Canonical, 0);
+    let (_old, mut dense) = file.play(false, false, Caps::Wide);
+    let expected = clean_play(&mut dense);
+    drop(dense);
+    let (relay, mut lanes) = file.play(true, false, Caps::Wide);
+    same_tracks(&expected, &clean_play(&mut lanes));
+    assert_eq!(relay.log.ranges(), [Some(0)]);
+    assert!(relay.log.seen()[0].skip);
+    drop(lanes);
+    let (relay, mut lanes) = file.play(true, false, Caps::Narrow);
+    lanes.read_past_first_target(0);
+    lanes.wait_parked();
+    assert_eq!(lanes.seek(2 * GROUP_MS).0.pts_ms, 2 * GROUP_MS);
+    assert_eq!(relay.log.seen().iter().map(|r| r.skip).collect::<Vec<_>>(), [true, false]);
+}
+
+#[test]
+#[ignore = "host FFmpeg"]
+fn sparse_seek_lands_on_the_requested_keyframe() {
+    let _g = plx_base::testlock::serial();
+    let fx = fixture("sparse-seek").unwrap();
+    let file = fixed_layout(&fx.source, Padding::Canonical, 0);
+    let (relay, mut lanes) = file.play(true, true, Caps::Narrow);
+    lanes.read_past_first_target(0);
+    for group in [2, 4, 1, 3, 0] {
+        lanes.wait_parked();
+        let before = relay.log.seen().len();
+        let conns = relay.log.conns.load(Ordering::Acquire);
+        let target = group as i64 * GROUP_MS;
+        let landing = lanes.seek(target).0;
+        assert_eq!((landing.key, landing.pts_ms), (true, target));
+        let request = &relay.log.seen()[before];
+        assert_eq!(request.range, Some(file.slot_at(group)));
+        assert!(request.skip);
+        assert_eq!(relay.log.conns.load(Ordering::Acquire), conns + 1);
+        assert!(!FEED_SHARED.demux_seek_failed());
+        assert!(!FEED_SHARED.demux_io_failed.load(Ordering::Acquire));
+    }
+}
+
+fn with_sparse_reader<R>(relay: &Relay, file: &Layout, f: impl FnOnce(&mut AvioState) -> R) -> R {
+    let layout = plx_playback_contract::feed::SparseLayout {
+        header_bytes: file.header_bytes as i64, slot_bytes: SLOT_BYTES as i64, size: file.bytes.len() as i64,
+    };
+    with_range_reader(relay.port, "/v1/s/fixture/stream.mkv", layout, f)
+}
+
+fn with_range_reader<R>(port: u16, path: &str, layout: plx_playback_contract::feed::SparseLayout,
+    f: impl FnOnce(&mut AvioState) -> R) -> R {
+    let mut hs = plx_net::stream::http_stream_boxed();
+    let mut aq = plx_play_feed::aq::aq_new(1 << 20);
+    let (body_silence, heal) = DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE)
+        .for_source(true).body_patience();
+    let mut state = AvioState {
+        observer: super::test_support::demux_observer(),
+        src: Src::Socket {
+            hs: &mut *hs, host: CString::new("127.0.0.1").unwrap(), port: port.into(),
+            path: CString::new(path).unwrap(),
+        },
+        range: crate::curlio::range_factory(), credential_gate: crate::curlio::CREDENTIAL_GATE,
+        aq: &mut *aq, off: 0, size: layout.size, io_failed: false, body_active_us: 0, body_bytes: 0,
+        first_byte_at: None, reserve_deadline: ReserveDeadlineState::new(None, false, super::test_support::demux_observer()),
+        transport_watchdog: None, acquisition: None, bounce: Vec::new(), bounce_pos: 0,
+        parked_at_end: false, body_silence, heal, sparse: Some(layout.into()),
+    };
+    let result = f(&mut state);
+    plx_net::stream::http_close(&mut *hs);
+    plx_play_feed::aq::aq_destroy(&mut *aq);
+    result
+}
+
+fn read_sparse(state: &mut AvioState) -> (Vec<u8>, c_int) {
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 8191];
+    loop {
+        let n = read_cb(std::ptr::from_mut(state).cast(), buf.as_mut_ptr(), buf.len() as c_int);
+        if n <= 0 { return (bytes, n); }
+        bytes.extend_from_slice(&buf[..n as usize]);
+        state.drain_wire();
+    }
+}
+
+fn sparse_relay(file: &Layout) -> Relay {
+    Relay::regions(file.bytes.clone(), Misbehave { short: true, ..Default::default() }, file.ends.clone())
+}
+
+#[test]
+#[ignore = "host FFmpeg"]
+fn sparse_bytes_bounce_eof_and_padding_seeks() {
+    let _g = plx_base::testlock::serial();
+    let fx = fixture("sparse-bytes").unwrap();
+    let file = fixed_layout(&fx.source, Padding::Canonical, 0);
+    let relay = sparse_relay(&file);
+    with_sparse_reader(&relay, &file, |s| {
+        let before = FEED_SHARED.dg_net_rx.load(Ordering::Acquire);
+        let (got, end) = read_sparse(s);
+        assert_eq!(end, AVERROR_EOF);
+        assert!(got == file.bytes, "canonical dense bytes differ");
+        assert_eq!(s.off, s.size);
+        assert_eq!(s.body_bytes, relay.log.sent.load(Ordering::Acquire) as u64);
+        assert_eq!(FEED_SHARED.dg_net_rx.load(Ordering::Acquire) - before, s.body_bytes as i64);
+        assert_eq!(s.heal.spent, 0);
+        for pos in [file.ends[2] + 7, file.bytes.len() - 1, file.bytes.len()] {
+            assert_eq!(seek_cb(std::ptr::from_mut(s).cast(), pos as i64, SEEK_SET), pos as i64);
+            let (got, end) = read_sparse(s);
+            assert_eq!(end, AVERROR_EOF);
+            assert!(got == file.bytes[pos..]);
+        }
+    });
+}
+
+#[test]
+#[ignore = "host FFmpeg"]
+fn sparse_void_vectors_and_two_cuts() {
+    let _g = plx_base::testlock::serial();
+    for gap in [0, 2, 3, 128, 129, 16383, 16384, 16385, 16386, 32769, 10_000_000] {
+        let mut bytes = vec![1; 100];
+        bytes.extend(reference_padding(gap));
+        let header_bytes = bytes.len() as u64;
+        bytes.extend(vec![2; SLOT_BYTES]);
+        let file = Layout { bytes, header_bytes, groups: 1, ends: vec![100, header_bytes as usize + SLOT_BYTES] };
+        let relay = sparse_relay(&file);
+        with_sparse_reader(&relay, &file, |s| {
+            let (got, end) = read_sparse(s);
+            assert_eq!(end, AVERROR_EOF);
+            assert!(got == file.bytes, "wrong padding for {gap}");
+        });
+        if gap == 0 {
+            for fault in [Fault::Cut, Fault::WrongTotal, Fault::WrongEnd] {
+                let relay = sparse_relay(&file);
+                let second = if fault == Fault::Cut { 31 } else { 0 };
+                relay.log.fault(0, fault);
+                relay.log.fault(second, fault);
+                with_sparse_reader(&relay, &file, |s| {
+                    let (got, end) = read_sparse(s);
+                    assert_eq!(end, AVERROR_IO);
+                    assert_eq!(got.len(), 2 * second as usize);
+                    assert_eq!(s.heal.spent, 1);
+                    assert_eq!(relay.log.ranges(), [Some(0), Some(second)]);
+                });
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "host FFmpeg"]
+fn sparse_seeks_reconnect_cut_and_lost_session() {
+    let _g = plx_base::testlock::serial();
+    let _marks = RestoreSeekMarks;
+    let fx = fixture("sparse-joined").unwrap();
+    let file = fixed_layout(&fx.source, Padding::Canonical, 0);
+    for fault in [Fault::DropIdle, Fault::Cut, Fault::Gone] {
+        let (relay, mut lanes) = file.play(true, true, Caps::Narrow);
+        lanes.read_past_first_target(0);
+        lanes.wait_parked();
+        let before = relay.log.seen().len();
+        let at = file.slot_at(2);
+        relay.log.fault(at, fault);
+        FEED_SHARED.demux_seek_epoch.store(27, Ordering::Relaxed);
+        FEED_SHARED.seek_to_ns.store(2 * GROUP_MS * NS_PER_MS, Ordering::Release);
+        let rest = lanes.drain_to_end();
+        let seen = relay.log.seen();
+        let requests = &seen[before..];
+        assert_eq!(requests[0].range, Some(at));
+        assert!(requests.iter().all(|r| r.skip));
+        let events = lanes.events.lock().unwrap().clone();
+        let result = events.lines().find(|l| l.contains("ff: seek 4s rv=")).unwrap();
+        eprintln!("{fault:?} {result} ranges {:?}", relay.log.ranges());
+        assert!(!FEED_SHARED.demux_seek_failed());
+        if fault == Fault::Gone {
+            assert_eq!(FEED_SHARED.dg_http_status.load(Ordering::Acquire), 410);
+            assert!(FEED_SHARED.demux_io_failed.load(Ordering::Acquire));
+            assert_eq!(requests.len(), 1);
+            drop(lanes);
+            let (fresh, mut next) = file.play(true, true, Caps::Wide);
+            clean_play(&mut next);
+            assert!(fresh.log.seen().iter().all(|s| s.skip));
+            continue;
+        }
+        assert!(result.contains("rv=0"));
+        assert!(events.contains(&format!("seek_cb reopen off={at} ok=true")));
+        let landing = rest.iter().find(|a| a.video && a.seek_epoch == Some(27)).unwrap();
+        assert_eq!((landing.key, landing.pts_ms), (true, 2 * GROUP_MS));
+        assert_eq!(requests[1].conn, requests[0].conn + 1);
+        let cut = fault == Fault::Cut;
+        assert_eq!(requests[1].range, Some(if cut { at + 31 } else { file.slot_at(3) }));
+        assert_eq!(events.matches("body ended early").count(), usize::from(cut));
+        assert!(!FEED_SHARED.demux_io_failed.load(Ordering::Acquire));
+        assert!(!FEED_SHARED.demux_failed.load(Ordering::Acquire));
+    }
+}
+
+#[test]
+#[ignore = "host FFmpeg"]
+fn sparse_refused_seek_reaches_the_reload_door() {
+    let _g = plx_base::testlock::serial();
+    let _restore = RestoreSeekMarks;
+    let _ffmpeg = bind_host_ffmpeg();
+    let dir = Scratch::new("sparse-refused");
+    // MPEG-TS propagates a negative av_seek_frame. Use two unpadded regions
+    // so every byte remains the TS writer's, including the probing seeks.
+    let bytes = seek_transport_stream(&dir.0);
+    let header = bytes.len() - SLOT_BYTES;
+    let body = format!(r#"{{"ok":true,"session":"fixture","stream":"/v1/s/fixture/stream.mkv","size":{},"header_bytes":{header},"slot_bytes":{SLOT_BYTES},"sparse":1}}"#, bytes.len());
+    let ends = vec![header, bytes.len()];
+    let relay = Relay::regions(bytes, Misbehave { short: true, ..Default::default() }, ends);
+    arm(1, -1);
+    let mut lanes = negotiated(relay.port, accepted(relay.port, body.as_bytes()), Caps::Narrow);
+    refused_forward_seek(&relay, &mut lanes);
+    assert!(relay.log.seen().iter().all(|s| s.skip));
+    crate::player::engine::assert_sparse_seek_reload();
+}
+
+#[test]
+#[ignore = "host FFmpeg, two seven-second relay waits"]
+fn sparse_missing_group_gets_one_bounded_reopen() {
+    let _g = plx_base::testlock::serial();
+    let fx = fixture("sparse-silent").unwrap();
+    let file = fixed_layout(&fx.source, Padding::Canonical, 0);
+    let relay = sparse_relay(&file);
+    let at = file.slot_at(4);
+    relay.log.fault(at, Fault::NoHead);
+    relay.log.fault(at, Fault::NoHead);
+    arm(2, -1);
+    let body = format!(r#"{{"ok":true,"session":"fixture","stream":"/v1/s/fixture/stream.mkv","size":{},"header_bytes":{},"slot_bytes":{SLOT_BYTES},"sparse":1}}"#, file.bytes.len(), file.header_bytes);
+    let began = Instant::now();
+    let mut lanes = negotiated(relay.port, accepted(relay.port, body.as_bytes()), Caps::Wide);
+    lanes.drain_to_end();
+    eprintln!("silent group {:?} {:?}", began.elapsed(), relay.log.ranges());
+    assert!(began.elapsed() >= Duration::from_secs(14) && began.elapsed() < Duration::from_secs(18));
+    assert!(FEED_SHARED.demux_io_failed.load(Ordering::Acquire));
+    assert_eq!(relay.log.ranges().iter().filter(|&&n| n == Some(at)).count(), 2);
+}
+
+/// Check an actual answer, never a hand-decorated URL. The caller owns the
+/// /open and /close pair. A complete run prints the marker only after all
+/// assertions. With no external inputs, exercise both directions on loopback.
+#[test]
+#[ignore = "host FFmpeg and optional disposable loopback endpoint"]
+fn relay_compatibility_to_eof() {
+    let _g = plx_base::testlock::serial();
+    let var = |k| std::env::var(k).expect("missing relay compatibility input");
+    if ["PLX_RELAY_COMPAT_PORT", "PLX_RELAY_COMPAT_ANSWER", "PLX_RELAY_COMPAT_MODE"]
+        .iter().any(|k| std::env::var_os(k).is_some())
+    {
+        let _ffmpeg = bind_host_ffmpeg();
+        let port: u16 = var("PLX_RELAY_COMPAT_PORT").parse().unwrap();
+        assert!(port > 0 && port != 8787, "use a disposable loopback port");
+        let body = std::fs::read(var("PLX_RELAY_COMPAT_ANSWER")).unwrap();
+        let mode = var("PLX_RELAY_COMPAT_MODE");
+        match mode.as_str() {
+            "old" => compatibility_play::<&[u8]>(port, &body, None),
+            "new" => compatibility_play(port, &body, Some(std::fs::File::open(var("PLX_RELAY_COMPAT_DENSE")).unwrap())),
+            _ => panic!("expected old or new"),
+        }
+        eprintln!("COMPAT-EOF {mode}");
+    } else {
+        let fx = fixture("compat-eof").unwrap();
+        let file = fixed_layout(&fx.source, Padding::Canonical, 0);
+        let relay = sparse_relay(&file);
+        for sparse in [false, true] {
+            let word = if sparse { r#","sparse":1"# } else { "" };
+            let body = format!(r#"{{"ok":true,"session":"fixture","stream":"/v1/s/fixture/stream.mkv","duration_ms":11000,"size":{},"header_bytes":{},"slot_bytes":{SLOT_BYTES}{word}}}"#, file.bytes.len(), file.header_bytes);
+            compatibility_play(relay.port, body.as_bytes(), sparse.then_some(file.bytes.as_slice()));
+        }
+    }
+}
+
+fn compatibility_play<R: Read>(upstream: u16, body: &[u8], dense: Option<R>) {
+    let json: serde_json::Value = serde_json::from_slice(body).unwrap();
+    let duration = json["duration_ms"].as_i64().unwrap();
+    let size = json["size"].as_i64().unwrap();
+    assert!(duration > 0 && size > 0);
+    let timeout = Duration::from_secs(60 + duration as u64 / 250);
+    let offered = dense.is_some();
+    let run = |force_dense: bool| {
+        let (port, log) = proxy(format!("127.0.0.1:{upstream}"));
+        let mut answer = accepted(port, body);
+        assert_eq!(answer.sparse.is_some(), offered);
+        if force_dense { answer.sparse = None; }
+        let layout = answer.sparse;
+        arm(2, -1);
+        FEED_SHARED.dg_net_rx.store(0, Ordering::Relaxed);
+        let mut lanes = negotiated(port, answer, Caps::Wide);
+        let aus = lanes.drain_until(timeout);
+        assert!(lanes.thread.take().unwrap().join().is_ok());
+        for queue in [&mut *lanes.video, &mut *lanes.audio] {
+            let mut eof = 0;
+            assert!(plx_play_feed::aq::aq_pop(queue, &mut eof).is_null());
+            assert_eq!(eof, 1);
+        }
+        for video in [true, false] {
+            let track = aus.iter().filter(|au| au.video == video);
+            let last = track.clone().map(|au| au.pts_ms).max().expect("empty track");
+            eprintln!("video={video} units={} terminal_ms={last} duration_ms={duration}", track.count());
+            assert!(last >= duration - 1000 && last <= duration + 1000);
+        }
+        assert_eq!(FEED_SHARED.file_size.load(Ordering::Acquire), size);
+        assert_eq!(FEED_SHARED.dg_demux_exit.load(Ordering::Acquire), 0);
+        assert!(!FEED_SHARED.demux_failed.load(Ordering::Acquire));
+        assert!(!FEED_SHARED.demux_io_failed.load(Ordering::Acquire));
+        let bytes = FEED_SHARED.dg_net_rx.load(Ordering::Acquire);
+        eprintln!("sparse={} wire={bytes} size={size} requests={} connections={}", layout.is_some(), log.seen().len(), log.conns.load(Ordering::Acquire));
+        assert_eq!(log.conns.load(Ordering::Acquire), 1);
+        if let Some(l) = layout {
+            assert!(bytes > 0 && bytes < size);
+            assert!(log.seen().iter().all(|r| r.skip));
+            let starts = std::iter::once(Some(0)).chain((l.header_bytes..size).step_by(l.slot_bytes as usize).map(|n| Some(n as u64)));
+            assert!(log.ranges().into_iter().eq(starts));
+        } else {
+            assert_eq!(bytes, size);
+            assert_eq!(log.ranges(), [None]);
+            assert!(!log.seen()[0].skip);
+        }
+        aus
+    };
+    let actual = run(false);
+    if let Some(mut reference) = dense {
+        same_tracks(&run(true), &actual);
+        let answer = accepted(upstream, body);
+        let path = answer.url.strip_prefix(&format!("http://127.0.0.1:{upstream}")).unwrap();
+        let layout = answer.sparse.unwrap();
+        with_range_reader(upstream, path, layout, |s| {
+            let mut got = [0; 32768];
+            let mut want = [0; 32768];
+            let mut boundary = layout.header_bytes;
+            let mut wire = 0;
+            loop {
+                let n = read_cb(std::ptr::from_mut(s).cast(), got.as_mut_ptr(), got.len() as c_int);
+                if n == AVERROR_EOF { break; }
+                assert!(n > 0);
+                let n = n as usize;
+                reference.read_exact(&mut want[..n]).unwrap();
+                assert!(got[..n] == want[..n], "byte mismatch ending at {}", s.off);
+                if s.off == boundary {
+                    eprintln!("region_end={boundary} wire={}", s.body_bytes - wire);
+                    wire = s.body_bytes;
+                    boundary = boundary.saturating_add(layout.slot_bytes);
+                }
+            }
+            assert_eq!(s.off, size);
+            assert_eq!(reference.read(&mut want).unwrap(), 0);
+        });
+    } else {
+        assert!(json.get("sparse").is_none());
+    }
 }

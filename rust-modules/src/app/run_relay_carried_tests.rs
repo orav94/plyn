@@ -8,6 +8,7 @@ fn relay_carried_on_lands_in_the_app_loop() {
         fn open(&self, request: &RelayOpenRequest) -> RelayAnswer {
             self.0.lock().unwrap().push(request.start_ms);
             RelayAnswer::Accepted(RelayAccepted {
+                sparse: None,
                 url: "http://127.0.0.1:9/stream.mkv".into(),
                 session: "carried".into(), width: 3840, height: 2160, preset: "A+A".into(),
             })
@@ -63,4 +64,49 @@ fn relay_carried_on_lands_in_the_app_loop() {
     });
     assert_eq!(landed, (Some(true), 1015));
     assert_eq!(*recorder.0.lock().unwrap(), [17_000]);
+}
+
+/// Drive the production resolve, Load and demux launch through playback_tick.
+/// Only the open reply is scripted. Inspect the Engine's first GET before
+/// serving any body, so a dense fallback cannot hide a lost layout.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg"]
+fn sparse_relay_engine_requests_the_header_range() {
+    use plx_media::route::{parse_open_answer, RelayAnswer, RelayOpenRequest, RelayOpener, RelayPort};
+
+    struct SparseOffer(u16);
+    impl RelayOpener for SparseOffer {
+        fn open(&self, _: &RelayOpenRequest) -> RelayAnswer {
+            parse_open_answer(
+                &format!("http://127.0.0.1:{}", self.0),
+                Some(200),
+                br#"{"ok":true,"session":"fixture","stream":"/v1/s/fixture/stream.mkv",
+                    "video":{"width":3840,"height":2160},"preset":"A+A","sparse":1,
+                    "size":46214400,"header_bytes":26214400,"slot_bytes":10000000}"#,
+            )
+        }
+    }
+
+    let _serial = plx_base::testlock::serial();
+    let _ffmpeg = plx_media_codecs::host_test_support::bind_host_ffmpeg();
+    plx_base::eventlog::with_private_log(|| {
+        let _relay;
+        let mut rig = Rig::new().expect("host playback rig");
+        _relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let offer = SparseOffer(listener.local_addr().unwrap().port());
+        rig.app.player.session.install_relay_port(RelayPort::new(Arc::new(offer)));
+        let mut t = 0;
+        play_relayed(&mut rig, &mut t);
+
+        let (socket, _) = plx_base::testnet::accept_client(&listener, Duration::from_secs(3));
+        socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut lines = BufReader::new(&socket).lines();
+        assert_eq!(lines.next().unwrap().unwrap(), "GET /v1/s/fixture/stream.mkv?pad=skip HTTP/1.1");
+        let headers = lines.map(Result::unwrap).take_while(|line| !line.is_empty());
+        let ranges: Vec<_> = headers.map(|line| line.to_ascii_lowercase())
+            .filter(|line| line.starts_with("range:")).collect();
+        assert_eq!(ranges, ["range: bytes=0-"]);
+        drop(rig);
+    });
 }
