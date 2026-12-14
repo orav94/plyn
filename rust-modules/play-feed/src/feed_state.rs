@@ -46,6 +46,8 @@ pub struct FeedPace {
     /// Pending heads stopped by the feed-ahead budget on the last feed tick.
     pub(crate) video_blocked: Option<i64>,
     pub(crate) audio_blocked: Option<i64>,
+    pub(crate) burst: bool,
+    pub(crate) awaiting_callback_ms: Option<u32>,
 }
 
 impl FeedPace {
