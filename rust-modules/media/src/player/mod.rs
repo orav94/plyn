@@ -754,7 +754,7 @@ pub fn request_seek(
     }
     // A reload retains the duration, but the size is unknown until the
     // next response. seen_frame resets on every Load, unlike the duration.
-    if seen_frame(ps) == Some(true) {
+    if is_started(ps) == Some(true) && seen_frame(ps) == Some(true) {
         if let Some(reason) = seek_blocker(ps) {
             log(&format!("seek: refused, {reason}"));
             return false;
