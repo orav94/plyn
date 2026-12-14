@@ -284,6 +284,7 @@ pub fn drain_aq(eng: &mut Engine) {
     }
     eng.pending_video = None;
     eng.pending_audio = None;
+    eng.splice = Default::default();
 }
 
 fn drain_one(q: Option<&mut Box<AuQueue>>) {
@@ -501,6 +502,7 @@ pub fn launch_native_open(
         pcm_sink_lead_ns: lead_at_start,
         pcm_lead_pending: lead_pending,
         feed_pace: FeedPace::default(),
+        splice: Default::default(),
         seek_base_pts: 0,
         prime_play: false,
         startup_controlled: true,
@@ -989,8 +991,8 @@ pub fn progressive_hold_releases(queue_full: bool, producer_done: bool) -> Optio
 // ahead (audio buffer is cheap and it's the master clock) without unbounded race on odd muxes.
 pub use crate::feed_state::MAX_FEED_AHEAD_NS;
 pub use plx_playback_contract::feed::AUDIO_SLACK_NS;
-// A fed pts this far below a lane's high-water is a stale pre-seek AU (past the B-frame reorder
-// distance) → drop it rather than feed a backward jump.
+// Beyond B-frame reorder, treat isolated late AUs as stale. A sustained
+// video restart at a keyframe instead re-anchors both lanes.
 pub const STALE_BACKJUMP_NS: i64 = 2_000_000_000;
 // In-place-seek rebase guard: a first-keyframe this far from the seek target is a stale pre-reopen
 // frame from the drifted read position, not the real post-seek keyframe. av_seek(BACKWARD) lands
@@ -1576,8 +1578,10 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
 /// the regression test — which calls this wrapper — stayed green. Private, that revert does not
 /// compile.
 pub fn feed_both_lanes(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: &FeedHooks) {
-    feed_stream(mt, eng, transport, hooks);
-    feed_audio_lane(mt, eng, hooks);
+    eng.feed_pace.video_blocked = None;
+    eng.feed_pace.audio_blocked = None;
+    let isolated_key = feed_stream(mt, eng, transport, hooks);
+    feed_audio_lane(mt, eng, hooks, isolated_key);
     try_prime(mt, eng, transport, hooks);
 }
 
@@ -1596,24 +1600,79 @@ fn meet_dv_landing(eng: &mut Engine, kf_pts: i64, key: c_int) -> bool {
     }
 }
 
-fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: &FeedHooks) {
+const FEED_UNIT_LIMIT: usize = 120;
+const SPLICE_CONFIRM_NS: i64 = 500_000_000;
+
+fn observe_stale_video(eng: &mut Engine, key: c_int, pts: i64, len: c_int) {
+    // One old keyframe can be seek debris. Retain at most one
+    // queue budget and 120 units while proving half a second of
+    // stale video. Never restart the decoder on a dependent frame.
+    let shared = eng.shared;
+    let splice = &mut eng.splice;
+    if key != 0 && splice.key_pts.is_none() {
+        splice.key_pts = Some(pts);
+    }
+    let Some(start) = splice.key_pts else {
+        eng.pending_video = None;
+        return;
+    };
+    splice.bytes = splice.bytes.saturating_add(len as usize);
+    if splice.video.len() >= FEED_UNIT_LIMIT || splice.bytes > AQ_VIDEO_BYTES as usize {
+        plx_base::eventlog::log("feed: backward jump exceeds video probe budget");
+        crate::feed_pump::note_failure(plx_playback_contract::feed::FailureFlag::DemuxIoFailed);
+        *splice = Default::default();
+        eng.pending_video = None;
+        return;
+    }
+    splice.video.push_back(eng.pending_video.take().unwrap());
+    if pts.saturating_sub(start) >= SPLICE_CONFIRM_NS {
+        let mark = eng.max_fed_video_pts.max(eng.max_fed_audio_pts);
+        let shift = mark.saturating_add(1).saturating_sub(start);
+        let old_shift = shared.pts_shift.swap(shift, Ordering::Relaxed);
+        // Only the audio already in hand can be the old tail. A delayed
+        // restart may never supply a timestamp below the cutoff.
+        let queued = aq::aq_bytes(aq::queue_ptr(&mut eng.aq_audio)) as usize;
+        // The pending AuBox owns its node until this lane consumes it.
+        let pending = eng.pending_audio.as_ref().map_or(0, |au| unsafe {
+            aq::au_fields(au.0).3 as usize
+        });
+        let cutoff = eng.max_fed_video_pts.saturating_sub(old_shift)
+            .saturating_sub(STALE_BACKJUMP_NS);
+        splice.audio_tail = (queued + pending > 0).then_some((cutoff, queued + pending));
+        splice.key_pts = None;
+        splice.bytes = 0;
+        plx_base::eventlog::log(&format!(
+            "feed: backward jump key={start} mark={mark} pts_shift={shift}"
+        ));
+    }
+}
+
+fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: &FeedHooks) -> Option<i64> {
+    let mut isolated_key = None;
     if eng.dv_start.landing_held() {
-        return; // the landing keyframe is held until the player's driver reloads without the node
+        return None; // the landing keyframe is held until the player's driver reloads without the node
     }
     let shared = eng.shared;
     let qp = match eng.aq_video.as_mut() {
         Some(q) => &mut **q as *mut AuQueue,
-        None => return,
+        None => return None,
     };
     let slice = FeedSlice::begin(hooks.feed_clock_us);
     let mut fed = 0;
-    while fed < 120 {
+    // Count discarded and staged units as work too.
+    for _ in 0..FEED_UNIT_LIMIT {
+        if eng.pending_video.is_none() && eng.splice.key_pts.is_none() {
+            eng.pending_video = eng.splice.video.pop_front();
+        }
         // Feed each AU, throttled to ~MAX_FEED_AHEAD_NS ahead of the presented position per lane
         // (see the throttle below) rather than greedily to BufferFull.
         if eng.pending_video.is_none() {
             let mut eof: c_int = 0;
             let n = aq::aq_pop(qp, &mut eof);
             if n.is_null() {
+                if eof != 0 && eng.splice.key_pts.is_some() {
+                    eng.splice = Default::default(); // no following video can confirm this key
+                }
                 // true EOF (producer done + video lane drained): signal end-of-stream ONCE so the
                 // pipeline drains its last frames instead of hanging on them (Kodi keys EOS to the
                 // video drain). Keyed on the video lane only.
@@ -1784,8 +1843,14 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         }
         let mut fp = pts + shared.pts_shift.load(Ordering::Relaxed) + pts_nudge_ns();
         if fp < eng.max_fed_video_pts - STALE_BACKJUMP_NS {
-            eng.pending_video = None; // stale (a big backward jump)
+            observe_stale_video(eng, key, pts, len);
             continue;
+        }
+        if eng.splice.key_pts.is_some() {
+            // A normal timestamp disproves this key. Its matching stale
+            // audio head need not wait for the track-end margin.
+            isolated_key = eng.splice.key_pts;
+            eng.splice = Default::default();
         }
         if fp < 0 {
             fp = 0;
@@ -1794,12 +1859,9 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         // of the presented position — keep it pending and retry once the pipeline presents more.
         // Skipped while priming (to reach PRIME_NS before Play; the per-tick slice below is waived
         // until the lane holds its prime depth, then spreads the rest). Each lane's queue is
-        // pts-ordered, so if the head is over budget everything behind it is too; breaking is right.
-        let pres = eng.feed_pace.reference_at(
-            shared.pres_fed.load(Ordering::Relaxed),
-            crate::shared::vclock_ms(),
-            shared.applied_rate_permille.load(Ordering::Relaxed),
-        );
+        // normally ordered. Keep this head pending and let the progressive
+        // pump prime across it if the native clock falls silent.
+        let pres = eng.feed_pace.lane_reference(shared, true);
         if !eng.prime_play {
             let budget = if es == 1 {
                 MAX_FEED_AHEAD_NS
@@ -1807,6 +1869,7 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
                 MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS
             };
             if pres != PRES_NONE && fp - pres > budget {
+                eng.feed_pace.video_blocked = Some(fp);
                 shared.dg_feed_state.store(4, Ordering::Relaxed); // waiting for a frame
                 break;
             }
@@ -1851,8 +1914,9 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         // for as long as the check lived inside this loop — where it was video-only, and one
         // frame early. `feed_both_lanes` made the same slip reachable from the AUDIO lane, which
         // the old check could not prime from at all, so the latent sloppiness became a defect.
-        if (r as u8) == b'O' && fp > eng.max_fed_video_pts {
-            eng.max_fed_video_pts = fp;
+        if (r as u8) == b'O' {
+            eng.feed_pace.accepted_video(fp);
+            eng.max_fed_video_pts = eng.max_fed_video_pts.max(fp);
         }
         // prime-then-play: once PRIME_NS of the fresh (post-seek/resume) stream is buffered,
         // start the clock. The pipeline was paused through the reopen gap, so it now presents
@@ -1895,6 +1959,7 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         eng.pending_video = None;
         fed += 1;
     }
+    isolated_key
 }
 
 /// Whether an audio AU at fed pts `fp` is in its timeline's lead-in: it is the AU the demuxer
@@ -1979,7 +2044,7 @@ pub fn audio_feed_throttled(
 /// keyframe; feeding audio before that would use a stale shift → A/V desync). No prime/Play here —
 /// only the video lane starts the clock. Called AFTER feed_stream each tick, so a same-tick rebase
 /// is already visible.
-fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
+fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks, mut isolated_key: Option<i64>) {
     let shared = eng.shared;
     if eng.rebase_pending || eng.dv_start.landing_held() {
         return; // wait for the video lane to publish pts_shift (or for the withdrawal's reload)
@@ -1995,11 +2060,7 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
     // arm writes it, on this same thread), and one pres_fed sample per tick is plenty against the
     // multi-second audio budget.
     let shift = shared.pts_shift.load(Ordering::Relaxed);
-    let pres = eng.feed_pace.reference_at(
-        shared.pres_fed.load(Ordering::Relaxed),
-        crate::shared::vclock_ms(),
-        shared.applied_rate_permille.load(Ordering::Relaxed),
-    );
+    let pres = eng.feed_pace.lane_reference(shared, false);
     let rebuffer_hold = eng.prime_play
         && matches!(
             shared.hls_prime_kind(),
@@ -2007,7 +2068,7 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
         );
     let slice = FeedSlice::begin(hooks.feed_clock_us);
     let mut fed = 0;
-    while fed < 120 {
+    while fed < FEED_UNIT_LIMIT {
         if eng.pending_audio.is_none() {
             let mut eof: c_int = 0;
             let n = aq::aq_pop(qp, &mut eof);
@@ -2018,6 +2079,17 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
         }
         let n = eng.pending_audio.as_ref().unwrap().0;
         let (es, _key, pts, len, data) = unsafe { aq::au_fields(n) };
+        // Audio may still have the old tail queued when video crosses
+        // the splice. It must never advance the mark under the new shift.
+        if let Some((cutoff, remaining)) = eng.splice.audio_tail.take() {
+            if pts >= cutoff {
+                let left = remaining.saturating_sub(len as usize);
+                eng.splice.audio_tail = (left > 0).then_some((cutoff, left));
+                eng.pending_audio = None;
+                fed += 1;
+                continue;
+            }
+        }
         let mut fp = pts + shift;
         let first_pts = shared.first_audio_pts.load(Ordering::Acquire);
         let opens = first_pts != i64::MIN && pts == first_pts;
@@ -2044,9 +2116,41 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
             continue;
         }
         if fp < eng.max_fed_audio_pts - STALE_BACKJUMP_NS {
-            eng.pending_audio = None; // stale (a big backward jump)
+            // Audio can reach the restart AUDIO_SLACK_NS before video.
+            // The last video pictures can extend past the audio tail.
+            // Allow the same half second as the video probe unless this
+            // very timestamp was already disproved by the video lane.
+            let margin = if isolated_key.take() == Some(pts) { 0 } else { SPLICE_CONFIRM_NS };
+            let waiting = eng.splice.key_pts.is_some()
+                || eng.max_fed_video_pts <= eng.max_fed_audio_pts.saturating_add(margin);
+            if !eng.eos_pushed && waiting {
+                if !aq::aq_would_park(qp) || eng.pending_video.is_some()
+                    || aq::aq_bytes(aq::queue_ptr(&mut eng.aq_video)) > 0
+                {
+                    break;
+                }
+                let drops = &mut eng.splice.parked_audio_drops;
+                *drops = drops.saturating_add(1);
+                if *drops == 1 || *drops % AUDIO_STALE_LOG_EVERY == 0 {
+                    plx_base::eventlog::log(&format!(
+                        "feed: dropped stale audio to unblock video splice probe pts={pts} dropped={drops}"
+                    ));
+                }
+            } else {
+                let drops = &mut eng.splice.isolated_audio_drops;
+                *drops = drops.saturating_add(1);
+                if *drops == 1 || *drops % AUDIO_STALE_LOG_EVERY == 0 {
+                    plx_base::eventlog::log(&format!(
+                        "feed: dropped isolated stale audio pts={pts} dropped={drops}"
+                    ));
+                }
+            }
+            eng.pending_audio = None;
+            fed += 1;
             continue;
         }
+        eng.splice.isolated_audio_drops = 0;
+        eng.splice.parked_audio_drops = 0;
         if fp < 0 {
             fp = 0;
         }
@@ -2062,6 +2166,9 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
             eng.max_fed_video_pts,
             eng.seek_base_pts,
         ) {
+            if !eng.prime_play {
+                eng.feed_pace.audio_blocked = Some(fp);
+            }
             break;
         }
         let starved = lane_starved(

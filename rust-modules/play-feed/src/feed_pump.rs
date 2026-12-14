@@ -746,13 +746,7 @@ pub fn apply_inplace_seek_post(feed: &mut FeedResources, t: i64, now: u32) {
         eng.max_fed_audio_pts = 0;
         eng.audio_start_fp = None;
         eng.audio_stale_dropped = 0;
-        // Drop any AU held from BEFORE the seek (the per-lane BufferFull retry). drain_aq cleared the
-        // QUEUES but not these pending AUs; feeding a stale pre-seek AU after the seek re-bases it to
-        // the NEW pts_shift → a big A/V desync — the stale audio pts advances max_fed_audio_pts, then
-        // the STALE_BACKJUMP guard drops the fresh post-seek audio as "too far back" → no sound. The
-        // reopened stream supplies fresh post-seek AUs.
-        eng.pending_video = None;
-        eng.pending_audio = None;
+        // The pre-seek drain already discarded pending AUs and staged splice data.
         eng.dv_start.rearm(Some(t)); // a fresh landing for the Dolby Vision guard (`crate::dv_start`)
         eng.prime_play = true; // paused above; Play once PRIME_NS is buffered (no fast-forward)
                                // "no post-seek frame presented yet" — the feed-ahead throttle feeds freely until the first
@@ -1095,8 +1089,8 @@ pub fn should_begin_hls_rebuffer_with_debt(
 
 /// The states of a PROGRESSIVE (direct play) stream in which its native clock is, or is about to be,
 /// stopped or re-timed by something other than starvation, as plain values the pump samples each
-/// tick. While any holds, nothing is judged: the clock-debt watch resets and the silence
-/// observation restarts.
+/// tick. A parked queue or EOF disarms the starvation hold but can still
+/// leave an over-budget head for the throttle watchdog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProgressiveStall {
     /// The viewer paused: the clock is stopped on purpose.
@@ -1111,7 +1105,8 @@ pub struct ProgressiveStall {
     pub producer_done: bool,
     /// A video or audio queue is at its byte cap: the demuxer is parked, so the hold's own release
     /// ([`crate::native_executor::progressive_hold_releases`]) is already true and beginning one
-    /// would Pause and Play in the same tick, over and over.
+    /// would Pause and Play in the same tick, over and over. This does
+    /// not excuse a throttle stall.
     pub queue_parked: bool,
     /// The Dolby Vision landing guard holds the landing keyframe for its reload
     /// ([`crate::dv_start::Guard::landing_held`]): neither lane feeds, so the reserve it leaves is
@@ -1120,15 +1115,19 @@ pub struct ProgressiveStall {
 }
 
 impl ProgressiveStall {
-    /// The clock is, or is about to be, stopped by something other than starvation.
-    pub fn clock_stopped_on_purpose(&self) -> bool {
+    /// A parked reader and even a finished producer can leave a pending
+    /// head beyond the throttle. Only intentional clock stops excuse that.
+    fn clock_unavailable(&self) -> bool {
         self.user_paused
             || self.priming
             || self.seek_in_flight
             || !self.first_picture_seen
-            || self.producer_done
-            || self.queue_parked
             || self.landing_held
+    }
+
+    /// The ordinary starvation hold would release immediately at the cap or EOF.
+    pub fn clock_stopped_on_purpose(&self) -> bool {
+        self.clock_unavailable() || self.producer_done || self.queue_parked
     }
 }
 
@@ -1182,6 +1181,10 @@ pub fn rebuffer_request_is_current(
 /// ([`maybe_begin_progressive_rebuffer`]). Both take the same Pause, show the same Buffering state,
 /// and are released by the same `try_prime`, each against its own certificate of fresh media.
 fn maybe_begin_rebuffer(route: HoldRoute, mt: &MainThread, eng: &mut Engine, hooks: &NativeHooks) {
+    eng.feed_pace.burst = false;
+    if eng.prime_play || FEED_TX.paused.load(Relaxed) {
+        eng.feed_pace.awaiting_callback_ms = None;
+    }
     let Some(rule) = rebuffer_rule(route, matches!(eng.source, Source::Stream)) else {
         restart_native_clock_watch();
         eng.progressive_hold.reset();
@@ -1344,6 +1347,56 @@ fn progressive_stall_facts(
     }
 }
 
+/// True while a throttled lane owns the silence observation. A new seek
+/// resets FeedPace, including any attempts on the former timeline.
+fn watch_throttle(
+    eng: &mut Engine,
+    facts: ProgressiveStall,
+    position_ns: i64,
+    vq: *mut crate::aq::AuQueue,
+    aq: *mut crate::aq::AuQueue,
+) -> bool {
+    const SILENCE_MS: u32 = 3000;
+    const PRIME_ATTEMPTS: u8 = 3;
+    let blocked = eng.feed_pace.video_blocked.or(eng.feed_pace.audio_blocked);
+    if facts.clock_unavailable() || eng.feed_pace.stalled.is_some_and(|(pos, _, _)| pos != position_ns) {
+        eng.feed_pace.stalled = None;
+    }
+    let retry = eng.feed_pace.stalled;
+    if let Some(head) = blocked.or(retry.map(|(_, head, _)| head)).filter(|_| !facts.clock_unavailable()) {
+        // The pending AU is itself held data, even if popping it emptied the
+        // FIFO. A starvation hold here would hide the stall from the watch.
+        // Before the first callback, start timing only after a picture and
+        // a blocked head have both been observed.
+        let silent_ms = native_clock_silence_ms().unwrap_or_else(|| {
+            let now = crate::shared::vclock_ms();
+            now.wrapping_sub(*eng.feed_pace.awaiting_callback_ms.get_or_insert(now))
+        });
+        if silent_ms >= SILENCE_MS && FEED_TX.feed_allowed() {
+            let attempts = retry.map_or(0, |(_, _, count)| count);
+            if attempts >= PRIME_ATTEMPTS {
+                if !FEED_SHARED.demux_io_failed.load(Acquire) {
+                    log(&format!("feed: clock still silent after {attempts} primes pos={position_ns}"));
+                    note_failure(FailureFlag::DemuxIoFailed);
+                }
+                return true;
+            }
+            eng.feed_pace.stalled = Some((position_ns, head, attempts + 1));
+            log(&format!(
+                "feed: throttle watchdog head={head} pos={position_ns} qv={}B qa={}B",
+                crate::aq::aq_bytes(vq), crate::aq::aq_bytes(aq)
+            ));
+            eng.feed_pace.burst = true;
+            restart_native_clock_watch();
+            eng.feed_pace.awaiting_callback_ms = None;
+            eng.progressive_hold.reset();
+        }
+        return true;
+    }
+    eng.feed_pace.awaiting_callback_ms = None;
+    false
+}
+
 /// The progressive half of [`maybe_begin_rebuffer`]: sample the stream, decide purely
 /// ([`should_begin_progressive_rebuffer`]), and issue the hold's Pause.
 ///
@@ -1369,8 +1422,12 @@ fn maybe_begin_progressive_rebuffer(mt: &MainThread, eng: &mut Engine, hooks: &N
     let position_ns = FEED_SHARED.pres_fed.load(Relaxed);
     let callback_ms = FEED_SHARED.dg_vpres_at.load(Relaxed);
     let reserve_ms = progressive_reserve_ns(position_ns, video, Some(audio)).map(|ns| ns / 1_000_000);
-    if progressive_stall_facts(eng, vq, aq).clock_stopped_on_purpose() {
-        restart_native_clock_watch();
+    let facts = progressive_stall_facts(eng, vq, aq);
+    let throttled = watch_throttle(eng, facts, position_ns, vq, aq);
+    if facts.clock_stopped_on_purpose() {
+        if !throttled {
+            restart_native_clock_watch();
+        }
         eng.progressive_hold.reset();
         return;
     }
@@ -1391,6 +1448,12 @@ fn maybe_begin_progressive_rebuffer(mt: &MainThread, eng: &mut Engine, hooks: &N
             eligible: true,
         };
         watch.debt = watch.debt.step(&DebtParams::PROGRESSIVE, sample);
+    }
+    // A healthy high-water head is often throttled for several seconds.
+    // Keep the debt detector settled so it can see starvation as soon as
+    // the queue runs dry, without pausing on a pending over-budget unit.
+    if throttled {
+        return;
     }
     let debt_fired = watch.debt.fired();
     // (b) the dead link, over the reserve of the further lane.
@@ -1584,7 +1647,18 @@ pub fn tick_presentation(feed: &mut FeedResources, mt: &MainThread,
         if stream {
             // Two-lane feed, then the prime attempt — the ordering and the reason both live in
             // `feed_both_lanes`, so this call site cannot drift from them.
+            // Borrow the live prime for one bounded feed tick. The clock
+            // is already Running, so try_prime has no held Play to release.
+            // Restore the landing base and throttle even on BufferFull.
+            let base = eng.seek_base_pts;
+            if eng.feed_pace.burst {
+                arm_live_clock_prime(eng);
+            }
             plx_base::diag::spans::span("feed", || feed_both_lanes(mt, eng, &FEED_TX, &hooks.feed));
+            if eng.feed_pace.burst {
+                eng.prime_play = false;
+                eng.seek_base_pts = base;
+            }
         } else {
             plx_base::diag::spans::span("feed", || feed_sample(mt, eng, hooks.feed.sink));
         }

@@ -41,9 +41,41 @@ pub const FEED_PACE_CAP_MS: u32 = 250;
 pub struct FeedPace {
     /// The last distinct `pres_fed` seen, and when it was first seen (player clock, ms).
     last: Option<(i64, u32)>,
+    /// Fixed startup anchor until the first callback. Never follows the fed tail.
+    first_video: Option<i64>,
+    /// Pending heads stopped by the feed-ahead budget on the last feed tick.
+    pub(crate) video_blocked: Option<i64>,
+    pub(crate) audio_blocked: Option<i64>,
+    pub(crate) burst: bool,
+    /// (position at first attempt, blocked head, number of prime ticks).
+    /// Keep watching even if the burst emptied both queues.
+    pub(crate) stalled: Option<(i64, i64, u8)>,
+    pub(crate) awaiting_callback_ms: Option<u32>,
 }
 
 impl FeedPace {
+    pub(crate) fn accepted_video(&mut self, pts: i64) {
+        self.first_video.get_or_insert(pts);
+    }
+
+    /// Until a fresh Load reports its position, allow the first video AU
+    /// through, then bound both lanes from that accepted AU. Audio waiting
+    /// for video retains its normal zero-based budget and lead-in exception.
+    /// An in-place seek still explicitly requests free feeding via PRES_NONE.
+    pub(crate) fn lane_reference(&mut self, shared: &PhysicalShared, video: bool) -> i64 {
+        use std::sync::atomic::Ordering;
+        let reported = shared.dg_pos_ticks.load(Ordering::Acquire) != 0;
+        let pres = shared.pres_fed.load(Ordering::Relaxed);
+        if !reported && pres == 0 {
+            return self.first_video.unwrap_or(if video { PRES_NONE } else { 0 });
+        }
+        self.reference_at(
+            pres,
+            crate::shared::vclock_ms(),
+            shared.applied_rate_permille.load(Ordering::Relaxed),
+        )
+    }
+
     /// The position to throttle against at `now_ms`, given the current raw `pres_fed`.
     /// [`PRES_NONE`] passes through untouched (feed freely) and forgets the last report.
     pub fn reference(&mut self, pres: i64, now_ms: u32) -> i64 {
@@ -85,6 +117,19 @@ impl Drop for AuBox {
     fn drop(&mut self) {
         unsafe { libc::free(self.0 as *mut c_void) }
     }
+}
+
+/// Keep the possible splice's decoding key and its dependants until the
+/// video timestamps confirm the jump. Replay uses the normal pending slot.
+#[derive(Default)]
+pub struct Splice {
+    pub(crate) video: std::collections::VecDeque<AuBox>,
+    pub(crate) bytes: usize,
+    pub(crate) key_pts: Option<i64>,
+    /// (old timeline cutoff, bytes already queued at confirmation).
+    pub(crate) audio_tail: Option<(i64, usize)>,
+    pub(crate) parked_audio_drops: u32,
+    pub(crate) isolated_audio_drops: u32,
 }
 
 /// A Segment seek remains unresolved after Play until the sink and clock both follow its AUs.
@@ -185,6 +230,7 @@ pub struct Engine {
     /// The feed-ahead throttle's reference position, run on between the pipeline's 5 Hz
     /// position reports (see [`FeedPace`]).
     pub feed_pace: FeedPace,
+    pub splice: Splice,
     pub seek_base_pts: i64,     // fed pts of the first post-seek keyframe (prime measures buffer
     // depth as max_fed_video_pts - seek_base_pts, since the in-place seek feeds REAL pts, not 0-based)
     // prime-then-play: after a seek/resume the pipeline is PAUSED and data is buffered before

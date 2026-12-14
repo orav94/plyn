@@ -1266,6 +1266,7 @@ mod prime_livelock_tests {
             pcm_sink_lead_ns: 0,
             pcm_lead_pending: false,
             feed_pace: FeedPace::default(),
+            splice: Default::default(),
             seek_base_pts: 0,
             prime_play: true,
             startup_controlled: false,
@@ -5264,8 +5265,8 @@ mod audio_lead_in_tests {
 /// for good. Starfish's clock waits for audio, so `pres_fed` stays 0 and the video lane stops
 /// [`MAX_FEED_AHEAD_NS`] in; the audio lane dropped every AU as stale because each was more than
 /// [`AUDIO_STALE_AHEAD_NS`] past that video. These tests drive the real lanes through
-/// [`feed_both_lanes`] against the host feed seam, in the state a progressive start leaves:
-/// Play already issued, nothing presented (`pres_fed` 0, not [`PRES_NONE`]).
+/// [`feed_both_lanes`] against the host feed seam, with Play already issued and the clock reporting
+/// zero. The raw-start cases also cover the interval before the first report.
 #[cfg(test)]
 mod late_audio_start_tests {
     use super::*;
@@ -5314,6 +5315,95 @@ mod late_audio_start_tests {
         FEED_SHARED.pres_fed.store(0, Ordering::Relaxed);
         FEED_SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
         Restore
+    }
+
+    fn raw_start(controlled: bool) {
+        use plx_play_feed::ffi_host as host;
+        let _serial = plx_base::testlock::serial();
+        struct Cleanup;
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                host::reset_native_lifecycle_for_test();
+                host::force_clocksink_for_test(false);
+                FEED_SHARED.test_force_native_idle();
+                crate::player::reset_session_for_test();
+            }
+        }
+        let mut results = Vec::new();
+        for origin in [10_000_000_000, 3_600_000_000_000] {
+            let _cleanup = Cleanup;
+            crate::player::reset_session_for_test();
+            host::reset_native_lifecycle_for_test();
+            host::force_clocksink_for_test(true);
+            host::hush_ticker_for_test(true);
+            let mt = unsafe { plx_base::task::MainThread::assume() };
+            let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+                plx_base::task::MainThread::assume()
+            });
+            let epoch = FEED_SHARED.begin_native_session().unwrap();
+            let mut eng = super::streaming_engine_for_test(epoch);
+            eng.startup_controlled = controlled;
+            eng.prime_play = false;
+            assert!(FEED_SHARED.seek_to_ns.load(Ordering::Relaxed) < 0);
+            assert_eq!(FEED_SHARED.playpos_ns.load(Ordering::Relaxed), 0);
+            if controlled {
+                eng.stage = Stage::Loading;
+                assert_eq!(unsafe { crate::player::test_physical::sink().load(c"{}".as_ptr(), epoch) }, 1);
+                assert!(FEED_SHARED.mark_native_load_returned(epoch, None).is_some());
+            }
+            pa.install(eng);
+            if controlled {
+                pa.tick_feed_load(100, false, 0);
+            }
+            let mut eng = pa.engine().unwrap();
+            let push = |eng: &mut Engine, pts| {
+                let au = [0u8; 64];
+                for (queue, es) in [(&mut eng.aq_video, 1), (&mut eng.aq_audio, 2)] {
+                    plx_play_feed::aq::aq_push(&mut **queue.as_mut().unwrap(), au.as_ptr(), 64, pts, 1, es);
+                }
+            };
+            FEED_SHARED.first_audio_pts.store(origin, Ordering::Relaxed);
+            push(&mut eng, origin);
+            feed_both_lanes(&mt, &mut eng);
+            if controlled {
+                assert!(eng.startup_immediate_play && eng.prime_play);
+                assert!(eng.max_fed_video_pts.abs_diff(origin) <= 1);
+                eng.startup_play_commanded = true;
+                assert_eq!(plx_play_feed::native_executor::play_initial_now(
+                    &mt, &mut eng, &crate::player::test_physical::TEST_HOOKS.feed,
+                ), Some(true));
+                // One more feed tick before the clock sink's first 200 ms report.
+                push(&mut eng, origin + V_STEP_NS);
+                feed_both_lanes(&mt, &mut eng);
+                // Outside the lead-in but inside the audio budget from the
+                // first accepted video. Measuring from zero would hold it.
+                let audio = origin + 3_000_000_000;
+                let qa = &mut **eng.aq_audio.as_mut().unwrap();
+                plx_play_feed::aq::aq_push(qa, [0u8; 64].as_ptr(), 64, audio, 1, 2);
+                feed_both_lanes(&mt, &mut eng);
+                assert_eq!(eng.max_fed_audio_pts, audio);
+                // Missing callbacks must not let either queue drain without bound.
+                push(&mut eng, origin + 4_000_000_000);
+                feed_both_lanes(&mt, &mut eng);
+                assert!(eng.pending_video.is_some() && eng.pending_audio.is_some());
+                host::advance_clock_for_test(200);
+                host::tick_for_test();
+                assert!(FEED_SHARED.pres_fed.load(Ordering::Relaxed) >= 200_000_000);
+            }
+            results.push((origin, eng.max_fed_video_pts));
+        }
+        assert!(results.iter().all(|&(origin, fed)| if controlled { fed > origin } else { fed.abs_diff(origin) <= 1 }),
+            "raw start (origin, fed) = {results:?}");
+    }
+
+    #[test]
+    fn raw_start_before_a_position_report() {
+        raw_start(false);
+    }
+
+    #[test]
+    fn raw_start_keeps_feeding_after_load_completed_and_play() {
+        raw_start(true);
     }
 
     #[test]
@@ -6642,5 +6732,390 @@ mod explicit_source_start_tests {
             assert!(reloaded.is_some() && reloaded != epoch, "the reload built a new Engine ({epoch:?} -> {reloaded:?})");
             stop(ps, pa);
         });
+    }
+}
+
+#[cfg(test)]
+mod discontinuity_tests {
+    use super::*;
+    use crate::player::{adapter::PlayerAdapter, attempt_view::Backend, pump::pump, test_physical};
+    use plx_play_feed::{aq, ffi_host as host, shared::FEED_TX};
+    use std::sync::atomic::Ordering::Relaxed;
+
+    const S: i64 = 1_000_000_000;
+    const STEP: i64 = S / 10;
+
+    struct Rig {
+        ps: crate::route::PlaybackSession,
+        pa: PlayerAdapter,
+        now: u32,
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            host::reset_seek_probe_for_test(None);
+            host::reset_native_lifecycle_for_test();
+            host::force_clocksink_for_test(false);
+            FEED_SHARED.test_force_native_idle();
+            crate::player::reset_session_for_test();
+            FEED_TX.reset();
+            crate::route::reset_player_control_for_test(crate::route::idle_session_for_test());
+        }
+    }
+
+    impl Rig {
+        // Like pump's end_of_film_tests, with a cap small enough to park the next push.
+        fn playing() -> Self {
+            crate::player::reset_session_for_test();
+            FEED_TX.reset();
+            crate::player::claim_hold::clear();
+            host::reset_seek_probe_for_test(None);
+            host::reset_native_lifecycle_for_test();
+            host::force_clocksink_for_test(true);
+            host::hush_ticker_for_test(true);
+            let mut pa = PlayerAdapter::new_probed(unsafe { plx_base::task::MainThread::assume() });
+            let epoch = FEED_SHARED.begin_native_session().unwrap();
+            assert_eq!(unsafe { test_physical::sink().load(c"{}".as_ptr(), epoch) }, 1);
+            assert!(FEED_SHARED.mark_native_load_returned(epoch, None).is_some());
+            let mut eng = streaming_engine_for_test(epoch);
+            eng.load_th = None;
+            aq::aq_destroy(eng.aq_video.as_deref_mut().unwrap());
+            eng.aq_video = Some(aq::aq_new(100 * 64));
+            pa.install(eng);
+            FEED_SHARED.duration_ns.store(4000 * S, Relaxed);
+            let mut ps = crate::route::PlaybackSession::IDLE;
+            ps.begin_attempt_view(crate::route::RouteStartAttempt::fixture(), Backend::Feed);
+            let mut rig = Self { ps, pa, now: 1000 };
+            assert!(crate::route::is_progressive_original(&rig.ps));
+            for i in 0..=100 {
+                rig.push(i * STEP, i == 0, true);
+            }
+            for _ in 0..51 {
+                rig.tick(true);
+            }
+            assert!(rig.pa.engine().unwrap().max_fed_video_pts.abs_diff(10 * S) <= 1);
+            assert_eq!(rig.pa.engine().unwrap().max_fed_audio_pts, 10 * S);
+            assert!(FEED_SHARED.seen_frame.load(Relaxed));
+            assert!(FEED_SHARED.pres_fed.load(Relaxed) >= 9 * S);
+            rig
+        }
+
+        fn push(&mut self, pts: i64, key: bool, audio: bool) {
+            let mut eng = self.pa.engine().unwrap();
+            let au = [0u8; 64];
+            let v = eng.aq_video.as_deref_mut().unwrap() as *mut _;
+            assert!(!aq::aq_would_park(v));
+            assert_eq!(aq::aq_push(v, au.as_ptr(), 64, pts, key.into(), 1), 0);
+            if audio {
+                let a = eng.aq_audio.as_deref_mut().unwrap();
+                assert_eq!(aq::aq_push(a, au.as_ptr(), 64, pts, 1, 2), 0);
+            }
+        }
+
+        fn tick(&mut self, advance: bool) {
+            if advance {
+                host::advance_clock_for_test(200);
+                host::tick_for_test();
+            }
+            let _frame = plx_base::task::FrameScope::enter();
+            self.now += 200;
+            pump(&mut self.ps, &mut self.pa, self.now);
+        }
+
+        fn parked(&mut self) -> bool {
+            aq::aq_would_park(self.pa.engine().unwrap().aq_video.as_deref_mut().unwrap())
+        }
+
+        fn gap(&mut self, pts: i64, audio: bool) {
+            self.push(pts, true, audio);
+            self.tick(false);
+            assert_eq!(FEED_SHARED.dg_feed_state.load(Relaxed), 4);
+            for i in 1..=101 {
+                self.push(pts + i * STEP, false, audio);
+            }
+            assert!(self.parked());
+        }
+
+        fn silent_period(&mut self) {
+            let stamp = plx_base::clock::vclock_ms().wrapping_sub(3100).max(1);
+            FEED_SHARED.dg_vpres_at.store(stamp, Relaxed);
+            plx_play_feed::feed_pump::CLOCK_WATCH_SINCE_MS.store(stamp, Relaxed);
+            self.tick(false);
+        }
+    }
+
+    #[test]
+    fn backward_splice_keeps_both_lanes_and_reports_once() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        let text = plx_base::eventlog::with_private_log(|| {
+            for i in 0..=10 {
+                rig.push(i * STEP, i == 0, true);
+            }
+            rig.tick(false);
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        let eng = rig.pa.engine().unwrap();
+        assert!(eng.max_fed_video_pts > 10 * S, "video stopped at {}", eng.max_fed_video_pts);
+        assert!(eng.max_fed_video_pts.abs_diff(eng.max_fed_audio_pts) <= 1);
+        assert_eq!(text.matches("feed: backward jump").count(), 1);
+    }
+
+    #[test]
+    fn split_splice_replays_the_decoding_key_and_every_dependent_picture_once() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        host::reset_seek_probe_for_test(None);
+        for i in 0..=6 {
+            rig.push(i * STEP, i == 0, true);
+            rig.tick(false);
+        }
+        for lane in [1, 2] {
+            let pts = host::feed_log_for_test(lane);
+            assert_eq!(pts.len(), 7, "lane {lane}: {pts:?}");
+            for (i, value) in pts.iter().enumerate() {
+                assert!(value.abs_diff(10 * S + i as i64 * STEP) <= 1);
+            }
+        }
+    }
+
+    fn audio_reaches_splice_first(restart: i64) {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        host::reset_seek_probe_for_test(None);
+        // With 3 s of the old timeline still queued, audio's 3.6 s budget
+        // reaches the restart while video's 1.6 s budget still holds it back.
+        for i in 1..=30 {
+            rig.push(10 * S + i * STEP, false, true);
+        }
+        for i in 0..=50 {
+            rig.push(restart + i * STEP, i == 0, true);
+        }
+        rig.tick(true);
+        assert!(host::feed_log_for_test(1).len() < 30);
+        assert_eq!(host::feed_log_for_test(2).len(), 30, "audio crossed before video");
+        for _ in 0..45 {
+            rig.tick(true);
+        }
+        let shift = FEED_SHARED.pts_shift.load(Relaxed);
+        assert_eq!(restart + shift, 13 * S + 1);
+        for lane in [2, 1] {
+            let pts = host::feed_log_for_test(lane);
+            assert_eq!(pts.len(), 81, "lane {lane} lost units");
+            for (i, value) in pts[30..].iter().enumerate() {
+                assert!(value.abs_diff(restart + shift + i as i64 * STEP) <= 1);
+            }
+        }
+    }
+
+    #[test]
+    fn queued_audio_waits_for_video_restart_at_zero() {
+        audio_reaches_splice_first(0);
+    }
+
+    #[test]
+    fn queued_audio_waits_for_three_second_backjump() {
+        audio_reaches_splice_first(10 * S);
+    }
+
+    #[test]
+    fn restarted_audio_waits_through_a_longer_video_tail() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        host::reset_seek_probe_for_test(None);
+        // Audio ends at 12.9 s. Video crosses that mark while still
+        // feeding the old segment, three pictures before the restart.
+        for i in 1..=32 {
+            rig.push(10 * S + i * STEP, false, i <= 29);
+        }
+        for i in 0..=50 {
+            rig.push(i * STEP, i == 0, true);
+        }
+        for _ in 0..46 {
+            rig.tick(true);
+        }
+        let shift = FEED_SHARED.pts_shift.load(Relaxed);
+        assert!(shift.abs_diff(13 * S + 2 * STEP) <= 1);
+        for (lane, tail) in [(2, 29), (1, 32)] {
+            let pts = host::feed_log_for_test(lane);
+            assert_eq!(pts.len(), tail + 51, "lane {lane} lost restarted packets");
+            for (i, value) in pts[tail..].iter().enumerate() {
+                assert!(value.abs_diff(shift + i as i64 * STEP) <= 1);
+            }
+        }
+    }
+
+    #[test]
+    fn isolated_audio_drop_after_video_margin_is_logged() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        host::reset_seek_probe_for_test(None);
+        let text = plx_base::eventlog::with_private_log(|| {
+            rig.push(0, false, true);
+            for i in 1..=6 {
+                rig.push(10 * S + i * STEP, false, i == 6);
+            }
+            rig.tick(false);
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert_eq!(host::feed_log_for_test(2), [10 * S + 6 * STEP]);
+        assert_eq!(text.matches("feed: dropped isolated stale audio").count(), 1);
+    }
+
+    #[test]
+    fn stale_key_without_timestamp_progress_exhausts_probe_once() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        host::reset_seek_probe_for_test(None);
+        let text = plx_base::eventlog::with_private_log(|| {
+            for batch in 0..2 {
+                for i in 0..60 {
+                    rig.push(0, batch == 0 && i == 0, false);
+                }
+                rig.tick(false);
+                assert!(!FEED_SHARED.demux_io_failed.load(Relaxed));
+            }
+            rig.push(0, false, false);
+            // If the key survived overflow this would confirm or overflow again.
+            rig.push(S, false, false);
+            rig.tick(false);
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert!(FEED_SHARED.demux_io_failed.load(Relaxed));
+        assert_eq!(text.matches("feed: backward jump exceeds video probe budget").count(), 1);
+        assert_eq!(FEED_SHARED.pts_shift.load(Relaxed), 0);
+        assert!(host::feed_log_for_test(1).is_empty());
+    }
+
+    #[test]
+    fn audio_tail_filter_ends_even_if_the_restart_is_delayed() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        host::reset_seek_probe_for_test(None);
+        let au = [0u8; 64];
+        let push_audio = |rig: &mut Rig, pts| {
+            let mut eng = rig.pa.engine().unwrap();
+            let q = eng.aq_audio.as_deref_mut().unwrap();
+            assert_eq!(aq::aq_push(q, au.as_ptr(), 64, pts, 1, 2), 0);
+        };
+        push_audio(&mut rig, 10 * S + STEP);
+        for i in 0..=6 {
+            rig.push(7 * S + i * STEP, i == 0, false);
+        }
+        rig.tick(false);
+        assert!(host::feed_log_for_test(2).is_empty());
+        // Both old and new timestamps exceed the 8 s cutoff. Only the
+        // packet in the queue at confirmation belongs to the old tail.
+        push_audio(&mut rig, 9 * S);
+        rig.tick(false);
+        assert_eq!(host::feed_log_for_test(2), [9 * S + FEED_SHARED.pts_shift.load(Relaxed)]);
+    }
+
+    #[test]
+    fn parked_audio_releases_reader_and_logs_the_lost_unit() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        {
+            let mut eng = rig.pa.engine().unwrap();
+            aq::aq_destroy(eng.aq_audio.as_deref_mut().unwrap());
+            eng.aq_audio = Some(aq::aq_new(64));
+        }
+        for i in 0..3 {
+            {
+                let mut eng = rig.pa.engine().unwrap();
+                let q = eng.aq_audio.as_deref_mut().unwrap();
+                assert_eq!(aq::aq_push(q, [0u8; 64].as_ptr(), 64, i * STEP, 1, 2), 0);
+            }
+            if i == 0 {
+                rig.tick(false); // first stale AU is now pending
+            }
+        }
+        assert!(aq::aq_would_park(rig.pa.engine().unwrap().aq_audio.as_deref_mut().unwrap()));
+        let text = plx_base::eventlog::with_private_log(|| {
+            rig.tick(false);
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert!(!aq::aq_would_park(rig.pa.engine().unwrap().aq_audio.as_deref_mut().unwrap()));
+        assert_eq!(text.matches("feed: dropped stale audio to unblock video").count(), 1);
+    }
+
+    #[test]
+    fn isolated_old_key_does_not_move_the_clock() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        host::reset_seek_probe_for_test(None);
+        rig.push(0, true, true);
+        rig.tick(false);
+        rig.push(10 * S + STEP, false, true);
+        rig.tick(false);
+        assert_eq!(FEED_SHARED.pts_shift.load(Relaxed), 0);
+        for lane in [1, 2] {
+            let pts = host::feed_log_for_test(lane);
+            assert_eq!(pts.len(), 1);
+            assert!(pts[0].abs_diff(10 * S + STEP) <= 1);
+        }
+    }
+
+    #[test]
+    fn audio_alone_can_trip_the_watch_and_position_progress_cancels_retries() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        let au = [0u8; 64];
+        let pts = 20 * S;
+        {
+            let mut eng = rig.pa.engine().unwrap();
+            let q = eng.aq_audio.as_deref_mut().unwrap();
+            assert_eq!(aq::aq_push(q, au.as_ptr(), 64, pts, 1, 2), 0);
+        }
+        rig.tick(false);
+        assert_eq!(rig.pa.engine().unwrap().max_fed_audio_pts, 10 * S);
+        rig.silent_period();
+        assert_eq!(rig.pa.engine().unwrap().max_fed_audio_pts, pts);
+        rig.push(10 * S + STEP, false, false);
+        rig.tick(false);
+        rig.tick(true);
+        assert!(FEED_SHARED.pres_fed.load(Relaxed) > 10 * S);
+        for _ in 0..4 {
+            rig.silent_period();
+        }
+        assert!(!FEED_SHARED.demux_io_failed.load(Relaxed));
+    }
+
+    #[test]
+    fn forward_jump_feeds_across_and_restarts_position() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        rig.gap(3610 * S, true);
+        rig.silent_period();
+        assert!(rig.pa.engine().unwrap().max_fed_video_pts >= 3610 * S, "head remains throttled");
+        rig.tick(true);
+        assert!(FEED_SHARED.pres_fed.load(Relaxed) > 10 * S);
+    }
+
+    #[test]
+    fn parked_video_releases_reader_to_reach_audio() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        rig.gap(13 * S, false);
+        rig.silent_period();
+        assert!(!rig.parked(), "reader still parked before audio");
+    }
+
+    #[test]
+    fn unresponsive_clock_reaches_source_failure_after_three_bursts() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::playing();
+        rig.gap(3610 * S, true);
+        let text = plx_base::eventlog::with_private_log(|| {
+            for _ in 0..3 {
+                rig.silent_period();
+                assert!(!FEED_SHARED.demux_io_failed.load(Relaxed));
+                rig.tick(false);
+            }
+            rig.silent_period();
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert_eq!(text.matches("feed: throttle watchdog").count(), 3);
+        assert!(FEED_SHARED.demux_io_failed.load(Relaxed), "silent clock never reported");
     }
 }

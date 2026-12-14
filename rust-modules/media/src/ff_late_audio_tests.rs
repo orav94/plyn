@@ -291,7 +291,7 @@ struct Observed {
 struct DemuxRun {
     video: Box<AuQueue>,
     audio: Box<AuQueue>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    thread: Option<std::thread::JoinHandle<String>>,
     hs: Box<HttpStream>,
 }
 
@@ -308,14 +308,25 @@ impl DemuxRun {
             SendPtr(&mut *hs as *mut HttpStream),
         );
         let origin = plx_plex::plex::Origin::http("127.0.0.1", port as i32);
-        let thread = std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || plx_base::eventlog::with_private_log(|| {
             let off = plx_base::task::OffFrame::for_test();
             // `acodec` is the Load payload's audio codec: the demuxer feeds the track that matches.
             super::test_support::with_demux_session(|session| {
                 demux(&off, origin, "/library/parts/1/file.mkv".into(), acodec.into(), DemuxTransport::new(crate::curlio::range_factory(), crate::curlio::CREDENTIAL_GATE), session, None, None, vp, ap, hp)
-            })
-        });
+            });
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        }));
         DemuxRun { video, audio, thread: Some(thread), hs }
+    }
+
+    /// Join a short fixture that fits in both queues and return its private demux log.
+    fn finish_log(&mut self) -> String {
+        let until = Instant::now() + FIRST_AUDIO_DEADLINE;
+        while !self.finished() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.thread.take().unwrap().join().unwrap()
     }
 
     /// Whether the demux thread has returned (end of file, a failure, or a stop).
@@ -414,7 +425,7 @@ fn prepare_with_audio(tag: &str, acodec: &'static str, make: impl FnOnce(&Path) 
 }
 
 /// [`prepare_with_audio`] with a seek armed before the first read (`seek_ns`, content time; -1 for
-/// none): what a resume publishes, and what the demuxer services before it reads anything.
+/// none): what a resume publishes, and what the demuxer services after checking the origin but before delivering any packet.
 fn prepare_at(tag: &str, acodec: &'static str, seek_ns: i64, make: impl FnOnce(&Path) -> PathBuf) -> Option<Prepared> {
     if !tool_present("ffmpeg") || !tool_present("ffprobe") {
         // A skip is for a developer machine; CI installs the tools, and a gate that skips there
@@ -1402,3 +1413,197 @@ fn a_transport_streams_aac_gets_one_adts_header_not_two() {
     );
 }
 
+
+/// Change the PMT after eight seconds, beyond the stream-info probe. The original
+/// audio PID continues while a second AAC stream joins the program.
+fn growing_ts(dir: &Path) -> PathBuf {
+    let out = dir.join("growing.ts");
+    let mut bytes = Vec::new();
+    for version in ["0", "1"] {
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=320x180:r=25:d=8"])
+            .args(["-f", "lavfi", "-i", "sine=sample_rate=48000:duration=8"])
+            .args(["-map", "0:v", "-map", "1:a"]);
+        if version == "1" {
+            cmd.args(["-map", "1:a", "-output_ts_offset", "8.05"]);
+        }
+        let part = cmd.args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-c:a", "aac"])
+            .args(["-tables_version", version, "-f", "mpegts", "pipe:1"]).output().unwrap();
+        assert!(part.status.success(), "{}", String::from_utf8_lossy(&part.stderr));
+        bytes.extend(part.stdout);
+    }
+    std::fs::write(&out, bytes).unwrap();
+    let probe = Command::new("ffprobe").args(["-v", "error", "-select_streams", "a:1",
+        "-show_entries", "packet=pts_time", "-of", "csv=p=0"]).arg(&out).output().unwrap();
+    let first: f64 = String::from_utf8_lossy(&probe.stdout).split(',').next().unwrap().trim().parse().unwrap();
+    assert!(first > 8.0, "second audio stream appeared at {first}");
+    out
+}
+
+#[test]
+#[ignore = "needs host FFmpeg and the ffmpeg CLI"]
+fn audio_survives_a_growing_stream_array() {
+    let _g = plx_base::testlock::serial();
+    let Some(mut p) = prepare_with_audio("growing-ts", "aac", growing_ts) else { return };
+    let check = |pts: &[i64]| {
+        assert!(pts.first().is_some_and(|t| *t < 1_000_000_000));
+        assert!(pts.last().is_some_and(|t| *t > 15_000_000_000));
+        assert!(pts.windows(2).all(|pair| pair[0] < pair[1]));
+    };
+    let until = Instant::now() + FIRST_AUDIO_DEADLINE;
+    let mut pts = Vec::new();
+    while let Some((t, _)) = first_audio_au_bytes(&mut p.run, until.saturating_duration_since(Instant::now())) {
+        pts.push(t);
+        if t > 15_000_000_000 { break; }
+    }
+    check(&pts);
+
+    use plx_play_feed::hls::{InheritedAuth, Resource, Segment, SegmentTimeline};
+    let resource = Resource {
+        origin: plx_plex::plex::Origin::http("127.0.0.1", p._server.port as i32),
+        path: "/segment.ts?X-Plex-Token=fake".into(),
+    };
+    let auth = InheritedAuth::capture(&resource).unwrap();
+    let segment = Segment { sequence: 0, duration: Duration::from_secs(16), resource };
+    let mut clock = SegmentTimeline::default().begin(segment.duration).unwrap();
+    let mut hs = plx_net::stream::http_stream_boxed();
+    let mut net = HlsNet {
+        hs: &mut *hs, curl: None, range: crate::curlio::range_factory(),
+        credential_gate: crate::curlio::CREDENTIAL_GATE,
+        observer: super::test_support::demux_observer(), carry: None,
+    };
+    let acquisition = SegmentAcquisition::for_test(None, false, false, super::test_support::demux_observer());
+    let result = unsafe {
+        hls_demux_segment(&segment, &auth, &mut clock, p.run.video_lane(), &mut net, "aac", acquisition)
+    };
+    plx_net::stream::http_close(&mut *hs);
+    check(&result.unwrap().aus.iter().filter(|au| au.es == 2).map(|au| au.pts_ns).collect::<Vec<_>>());
+}
+
+#[test]
+#[ignore = "needs host FFmpeg and the ffmpeg CLI"]
+fn matroska_clock_starts_at_zero_and_seeks_back_to_the_first_keyframe() {
+    let _g = plx_base::testlock::serial();
+    check_matroska_clock(&[3600, 10], false);
+}
+
+#[test]
+#[ignore = "needs host FFmpeg and the ffmpeg CLI"]
+fn matroska_cover_preserves_offset_rebase_and_seek() {
+    let _g = plx_base::testlock::serial();
+    check_matroska_clock(&[3600], true);
+}
+
+fn attach_cover(cmd: &mut Command, dir: &Path) {
+    let cover = dir.join("cover.jpg");
+    assert!(Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=32x32",
+            "-frames:v", "1", "-threads", "1"])
+        .arg(&cover).status().unwrap().success());
+    cmd.arg("-attach").arg(cover).args(["-metadata:s:t", "mimetype=image/jpeg"]);
+}
+
+fn check_matroska_clock(offsets: &[i32], cover: bool) {
+    for &offset in offsets {
+        let mut first = None;
+        let mut fixture = None;
+        for seek in [-1, 0] {
+            let Some(mut p) = prepare_at("mkv-clock", "eac3", seek, |dir| {
+                let out = dir.join("offset.mkv");
+                if let Some(bytes) = &fixture {
+                    std::fs::write(&out, bytes).unwrap();
+                } else {
+                    let mut cmd = Command::new("ffmpeg");
+                    cmd.args(["-nostdin", "-v", "error", "-i"]).arg(generate_ordinary(dir))
+                        .args(["-c", "copy", "-output_ts_offset", &offset.to_string()]);
+                    if cover {
+                        attach_cover(&mut cmd, dir);
+                    }
+                    assert!(cmd.arg(&out).status().unwrap().success());
+                    fixture = Some(std::fs::read(&out).unwrap());
+                }
+                out
+            }) else { return };
+            assert!((p.first_audio_s - f64::from(offset)).abs() < 0.3);
+            let (pts, key, bytes) = first_video_au_bytes(&mut p.run, FIRST_AUDIO_DEADLINE).unwrap();
+            assert_eq!(key, 1);
+            let (audio, _) = first_audio_au_bytes(&mut p.run, FIRST_AUDIO_DEADLINE).unwrap();
+            assert_eq!(audio, FEED_SHARED.first_audio_pts.load(Ordering::Relaxed));
+            assert!((0..1_000_000).contains(&pts) && (190_000_000..=200_000_000).contains(&audio),
+                "offset={offset}, seek={seek}, first video={pts}, audio={audio}");
+            assert!((190_000_000..=200_000_000).contains(&(audio - pts)));
+            assert!(&bytes == first.get_or_insert_with(|| bytes.clone()), "seek changed the first keyframe");
+            let events = p.run.finish_log();
+            assert!(events.contains("the stream's clock starts at"), "{events}");
+            if seek == 0 {
+                assert!(events.contains("ff: seek 0s rv=0"), "{events}");
+            }
+        }
+    }
+}
+
+/// The bundled Matroska probe can report the delayed audio track's start
+/// even though the first picture is at zero.
+#[test]
+#[ignore = "needs host FFmpeg and the ffmpeg CLI"]
+fn matroska_audio_delay_does_not_move_video_below_zero() {
+    let _g = plx_base::testlock::serial();
+    check_audio_delay(false);
+}
+
+#[test]
+#[ignore = "needs host FFmpeg and the ffmpeg CLI"]
+fn matroska_cover_preserves_zero_video_with_delayed_audio() {
+    let _g = plx_base::testlock::serial();
+    check_audio_delay(true);
+}
+
+fn check_audio_delay(cover: bool) {
+    let Some(mut p) = prepare_with("delayed-clock", |dir| {
+        let out = dir.join("delay.mkv");
+        let mut cmd = Command::new("ffmpeg");
+        cmd
+            .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                "color=s=320x180:r=25:d=8,noise=alls=20:allf=t+u"])
+            .args(["-itsoffset", "1.5", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=6"])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-b:v", "500k", "-c:a", "eac3"]);
+        if cover {
+            attach_cover(&mut cmd, dir);
+        }
+        assert!(cmd.arg(&out).status().unwrap().success());
+        out
+    }) else { return };
+    assert!((1.49..=1.51).contains(&p.first_audio_s));
+    let (pts, key) = first_video_au(&mut p.run, FIRST_AUDIO_DEADLINE).unwrap();
+    let (audio, _) = first_audio_au_bytes(&mut p.run, FIRST_AUDIO_DEADLINE).unwrap();
+    assert_eq!(key, 1);
+    assert_eq!(pts, 0, "first video={pts}, first audio={audio}");
+    assert!((1_490_000_000..=1_510_000_000).contains(&audio));
+    let events = p.run.finish_log();
+    assert!(!events.contains("the stream's clock starts at"), "{events}");
+}
+
+/// The origin probe must replay every audio packet it reads before the
+/// first picture. E-AC-3 at 48 kHz carries 32 ms per frame.
+#[test]
+#[ignore = "needs host FFmpeg and the ffmpeg CLI"]
+fn matroska_clock_replays_the_audio_prefix_before_video() {
+    let _g = plx_base::testlock::serial();
+    let Some(mut p) = prepare_with("audio-prefix", |dir| {
+        let out = dir.join("prefix.mkv");
+        assert!(Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-itsoffset", "0.4", "-f", "lavfi", "-i", "color=s=320x180:r=25:d=2"])
+            .args(["-f", "lavfi", "-i", "sine=sample_rate=48000:duration=2"])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-c:a", "eac3", "-output_ts_offset", "10"])
+            .arg(&out).status().unwrap().success());
+        out
+    }) else { return };
+    assert!((9.99..=10.0).contains(&p.first_audio_s));
+    let (video, key) = first_video_au(&mut p.run, FIRST_AUDIO_DEADLINE).unwrap();
+    assert_eq!(key, 1);
+    assert!((400_000_000..=410_000_000).contains(&video), "first video={video}");
+    for i in 0..14 {
+        let (audio, _) = first_audio_au_bytes(&mut p.run, FIRST_AUDIO_DEADLINE).unwrap();
+        assert_eq!(audio, i * 32_000_000);
+    }
+}

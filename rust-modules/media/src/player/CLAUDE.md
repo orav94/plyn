@@ -139,7 +139,7 @@ is not one any `shutdown(2)` of ours can reach. Exactly one of the two ever has 
 and pinned to majors 63/63/61, and is built `--disable-network` with `file` as its only protocol —
 so the AVIO is not merely how bytes reach it today, it is the only way they *can*. See the root
 `docs/agent-reference.md` linking section for why. It
-emits Annex-B video AUs (param sets prepended at each keyframe; a stream with no avcC/hvcC record, which is what an MPEG-TS or raw elementary stream under a `.mp4` name looks like since the route trusts the part's file NAME, arrives with start codes already: `ff::NalInput` decides it once per stream from the extradata, H.264 is framed in place and held back until its first keyframe, and HEVC is refused like a codec with no framing; its clock is also moved to 0 at the demuxer (`ff::stream_origin_ns`: packets rebased after the read, the origin added back on a seek) because the engine takes a fresh play's first keyframe to be near 0 and a capture's clock starts wherever the transmitter's did; Matroska and MP4 keep theirs; #1084) and, for AV1, Section-5 temporal units (TD OBU first, the av1C sequence header and metadata OBUs in-band on keyframes; `/tmp/plxnative-av1obu` = notd,noseq,raw tokens varies it on a debug build), for VP9 the demuxed packet unchanged (a frame carries its own headers and libpf's `video/x-vp9` caps have no `codec_data`), and AC3/EAC3, ADTS-framed AAC, or DTS core audio frames,
+emits Annex-B video AUs (param sets prepended at each keyframe; a stream with no avcC/hvcC record, which is what an MPEG-TS or raw elementary stream under a `.mp4` name looks like since the route trusts the part's file NAME, arrives with start codes already: `ff::NalInput` decides it once per stream from the extradata, H.264 is framed in place and held back until its first keyframe, and HEVC is refused like a codec with no framing; its clock is also moved to 0 at the demuxer (`ff::stream_origin_ns`: packets rebased after the read, the origin added back on a seek) because the engine takes a fresh play's first keyframe to be near 0 and a capture's clock starts wherever the transmitter's did; the origin is the earliest of the container start, first timestamped audio or video packet and first selected video timestamp, checked before a resume seek because the Matroska probe may report delayed audio. Progressive Matroska and MP4 remove origins of at least one second. An inconclusive bounded probe leaves the clock alone, and relay groups and start_ms keep the same source clock; #1084) and, for AV1, Section-5 temporal units (TD OBU first, the av1C sequence header and metadata OBUs in-band on keyframes; `/tmp/plxnative-av1obu` = notd,noseq,raw tokens varies it on a debug build), for VP9 the demuxed packet unchanged (a frame carries its own headers and libpf's `video/x-vp9` caps have no `codec_data`), and AC3/EAC3, ADTS-framed AAC, or DTS core audio frames,
 and seeks by time via `av_seek_frame` (libavformat's own Cues index).
 
 ## Threading model (this is the whole ballgame)
@@ -501,7 +501,20 @@ something.
   the demuxer is done and while a video or audio queue is at its byte cap (the hold's own release is
   already true: it would Pause and Play in one tick); a non-1x rate disarms only the clock-debt arm (the position then
   advances at the rate, not at the wall), because a stopped clock is a stopped clock at any rate.
-  After any of these the debt arm judges nothing until the position has moved 2 s past where the
+  Neither arm begins a hold with a pending head beyond the feed-ahead budget or while the
+  watchdog awaits progress after a burst. The debt arm keeps sampling eligible callbacks.
+  The watchdog can still act at the queue cap and EOF. After a picture, outside Pause, prime, seek and landing,
+  three seconds of native clock silence allow one tick of live priming on the running clock.
+  Three such ticks without position progress and another silent interval raise DemuxIoFailed.
+  Video that jumps back beyond the reorder window needs a key and half a second of stale timestamps
+  before both lanes rebase together. The retained video replays from that key through normal Feed.
+  Audio can arrive at the jump first. Its stale head waits for video to confirm the jump or
+  pass the old audio mark by half a second to allow for unequal track ends. A disproved key
+  lets matching stale audio drop as soon as video passes the mark. Isolated drops are logged
+  on the first and then periodically. If the audio queue parks the reader and video has no input left, the
+  feeder logs and drops audio to unblock the reader. Only audio already pending or queued at
+  confirmation is screened for an old tail.
+  After a clock restart the debt arm judges nothing until the position has moved 2 s past where the
   clock restarted (`clock_debt::DEBT_SETTLE_NS`): a first Play, a seek's, a hold's or a Resume's
   Play runs behind the wall for a few callbacks while the pipeline spins up, and an in-place seek
   deep in a film was held 124 ms past its keyframe for exactly that
