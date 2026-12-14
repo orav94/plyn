@@ -3189,6 +3189,8 @@ mod trailer_doors {
     use plx_media::{player::preview, route};
 
     fn hold_a_preview(app: &mut App) {
+        // The trailer resolve left a request in the session. This is never the requested film.
+        route::seed_request_for_test(&mut app.player.session, "trailer");
         route::mark_preview_for_test(&mut app.player.session);
         preview::hold_load_for_test(true);
     }
@@ -3249,6 +3251,7 @@ mod trailer_doors {
             assert_eq!(route::failure(&app.player.session).unwrap().kind(), plx_media::player::FailureKind::LoadTimeout);
             assert!(!route::play_pending() && !app.adapters.player.is_live());
             assert!(route::is_preview(&app.player.session) && preview::abandoning());
+            assert!(!route::failure(&app.player.session).unwrap().can_retry(), "Try Again would retry the trailer");
             let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
             assert_eq!(log.matches("abandoned Load timed out").count(), 1);
         }));
