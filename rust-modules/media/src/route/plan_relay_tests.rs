@@ -418,6 +418,30 @@ mod gates {
         env
     }
 
+    #[test]
+    fn relay_absent_preserves_fallback_without_a_second_open_or_notice() {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let (port, opener) = relay(RelayAnswer::Refused(RelayReason::Unreachable));
+        let first = resolve(&mut ps, hd_item, |env| {
+            env.relay = relay_on(RelayFallback::Standard, SECTION);
+            env.relay_port = Some(port.clone());
+        });
+        super::super::test_support::apply_plan(&mut ps, first.plan, "rk-relay");
+        assert_eq!(take_relay_notice(&mut ps), Some(crate::route::RelayNotice::Unavailable));
+        for fallback in [RelayFallback::Standard, RelayFallback::Next] {
+            let mut e = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(),
+                ServerId::from_raw(0), "next");
+            e.relay = relay_on(fallback, SECTION);
+            e.relay_port = Some(port.clone());
+            e.backends.feed = true;
+            let result = decide_relay(&e, &facts(), None);
+            let refusal = result.outcome.as_ref().unwrap().refusal().unwrap();
+            assert_eq!(result.skip_experimental, fallback == RelayFallback::Standard);
+            assert_eq!((opener.asked.lock().unwrap().len(), refusal.notice()), (1, false));
+        }
+    }
+
     /// Each qualification gate declines with its own reason.
     #[test]
     fn each_gate_declines_with_its_reason() {
