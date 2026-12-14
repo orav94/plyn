@@ -212,6 +212,11 @@ pub fn parse_open_answer(base_url: &str, status: Option<u16>, body: &[u8]) -> Re
 /// environment that holds the port crosses the resolve worker's `catch_unwind`.
 pub trait RelayOpener: Send + Sync + std::panic::RefUnwindSafe {
     fn open(&self, request: &RelayOpenRequest) -> RelayAnswer;
+
+    /// Pause an accepted session on its original relay. Real openers must implement
+    /// this. Fixtures concerned only with planning may ignore retirement.
+    fn close(&self, _base_url: &str, _session: &str) {}
+
 }
 
 /// **The production open**: one plain-HTTP `GET /v1/open` through the control plane's one door

@@ -30,7 +30,7 @@ mod stop_chain {
     }
 
     impl StopServer {
-        fn chain(&self) -> Rig {
+        pub(super) fn chain(&self) -> Rig {
             self.hold_stop.store(true, Ordering::SeqCst);
             let gate = StopGate {
                 held: Vec::new(),
