@@ -61,8 +61,14 @@ fn the_signed_out_root_drops_every_signed_in_row() {
 /// metrics, in the Settings layout's own table frame), and how far it may drift before this test
 /// says the row heights or the section break moved. It is a pin of our geometry, not a number
 /// read off the board.
+<<<<<<< HEAD
 /// (424 since the Hide spoilers and Animation speed rows: two 60 px rows more than the 304 it was.)
 const ALL_ROWS_SCROLL: f32 = 424.0;
+||||||| cd41566e9
+const ALL_ROWS_SCROLL: f32 = 304.0;
+=======
+const ALL_ROWS_SCROLL: f32 = 293.0;
+>>>>>>> 2e30bc15e
 const ALL_ROWS_SCROLL_TOLERANCE: f32 = 6.0;
 
 /// Sv2s-R2: every conditional row at once is the board's longest root, and it scrolls.

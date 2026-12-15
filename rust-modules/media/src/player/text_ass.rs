@@ -602,7 +602,8 @@ fn number(x: f64) -> String {
 /// is laid out and drawn exactly as without a box.
 pub fn header(style: &TextStyle) -> String {
     let scale = style.scale();
-    let fs = number(text_style::font_size(scale));
+    let face = text_style::FontFace::of(style.font);
+    let fs = number(text_style::font_size_for(scale, style.font));
     let margin = text_style::side_margin(scale);
     let (border_style, back, shadow) = match text_style::box_colour(style.background) {
         None => (1, "&HFF000000", 0),
@@ -617,10 +618,20 @@ pub fn header(style: &TextStyle) -> String {
     );
     for (align, margin_v) in style_margins(style) {
         h.push_str(&format!(
+<<<<<<< HEAD
             "Style: {name},{STYLE_FONT},{fs},{primary},{primary},&H26000000,{back},\
              0,0,0,0,100,100,0,0,{border_style},{outline},{shadow},{align},{margin},{margin},{margin_v},-1\n",
             outline = text_style::OUTLINE_PX,
+||||||| cd41566e9
+            "Style: {name},{STYLE_FONT},{fs},{primary},{primary},&H26000000,&HFF000000,\
+             0,0,0,0,100,100,0,0,1,2,0,{align},{margin},{margin},{margin_v},-1\n",
+=======
+            "Style: {name},{family},{fs},{primary},{primary},&H26000000,&HFF000000,\
+             {bold},0,0,0,100,100,0,0,1,2,0,{align},{margin},{margin},{margin_v},-1\n",
+>>>>>>> 2e30bc15e
             name = style_name(align),
+            family = face.family,
+            bold = if face.bold { -1 } else { 0 },
             primary = text_style::primary_colour(style.tone),
         ));
     }

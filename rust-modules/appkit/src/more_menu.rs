@@ -120,6 +120,7 @@ pub enum Action {
     /// as in `account_menu` because the account menu is unreachable during playback, and playback
     /// is what a Cloud Test Lab session is usually reproducing.
     SendDiagnostics,
+    OpenWatchParty,
     /// **A folded row**: a command the HUD package places in no reachable state, listed here so the viewer
     /// can still reach it (`docs/hud-plugins.md`, R2). The row is the same [`HudCommand`] a placed control
     /// would carry, and the container hands it to the app's one performer (`PlayerReq::Command`,
@@ -283,6 +284,7 @@ struct MoreCore {
     /// The folded rows listed between Speed and Options ([`folded_rows`]), fixed when the menu opened: a
     /// command's predicate holds for the item playing, which does not change under an open menu.
     folded: Vec<FoldedRow>,
+    room: Option<String>,
 }
 
 /// **The tallest page this menu shows with app-owned rows** — the Quality page, its title band,
@@ -301,6 +303,7 @@ pub(crate) const NEED_H: f32 = 600.0;
 /// a playback happens to offer, and the HUD lint (`hud_format::lint_menus`, M2) asks the same function for
 /// the most rows a package can fold. `root_height_is_the_tables` pins the three numbers to the real table.
 pub(crate) fn need_h(folded: usize) -> f32 {
+<<<<<<< HEAD
     root_need_h(folded, 0)
 }
 
@@ -311,10 +314,26 @@ pub(crate) fn need_h(folded: usize) -> f32 {
 fn root_need_h(folded: usize, relay_rows: usize) -> f32 {
     let root = if folded == 0 { ROOT_BASE_H } else { ROOT_BASE_H + FOLDED_SECTION_H + FOLDED_ROW_H * folded as f32 };
     NEED_H.max(root + RELAY_ROW_H * relay_rows as f32)
+||||||| cd41566e9
+    let root = if folded == 0 { ROOT_BASE_H } else { ROOT_BASE_H + FOLDED_SECTION_H + FOLDED_ROW_H * folded as f32 };
+    NEED_H.max(root)
+=======
+    NEED_H.max(root_h(folded))
+>>>>>>> 2e30bc15e
 }
 
+fn root_h(folded: usize) -> f32 {
+    if folded == 0 { ROOT_BASE_H } else { ROOT_BASE_H + FOLDED_SECTION_H + FOLDED_ROW_H * folded as f32 }
+}
+
+fn room_fits(folded: usize) -> bool {
+    root_h(folded) + ROOM_ROW_H <= need_h(folded)
+}
+
+const ROOM_ROW_H: f32 = 60.0;
+
 /// The root's height with Quality, Speed, Stats for nerds and Send diagnostics and no folded row.
-const ROOT_BASE_H: f32 = 344.0;
+const ROOT_BASE_H: f32 = 322.0;
 /// One folded row: a compact table row.
 const FOLDED_ROW_H: f32 = 60.0;
 /// The gap the folded section adds between Speed and Options.
@@ -332,9 +351,14 @@ impl FormId for Action {
             Action::None => 0,
             Action::ToggleStats => 1,
             Action::SendDiagnostics => 2,
+<<<<<<< HEAD
             Action::ToggleRelay => 5,
             // 50..=56 by the preset's place in `RelayPreset::LADDER`
             Action::SetRelayPreset(preset) => 50 + u32::from(preset.index()),
+||||||| cd41566e9
+=======
+            Action::OpenWatchParty => 5,
+>>>>>>> 2e30bc15e
             // 30..=43: the folded commands, one key each (the four a package can never fold are listed so a
             // new command cannot compile without claiming one)
             Action::Hud(command) => match command {
@@ -397,8 +421,13 @@ impl MoreRow {
                 Action::None => path.name("none"),
                 Action::ToggleStats => path.name("stats"),
                 Action::SendDiagnostics => path.name("diagnostics"),
+<<<<<<< HEAD
                 Action::ToggleRelay => path.name("relay"),
                 Action::SetRelayPreset(preset) => path.name("preset").name(preset.wire()),
+||||||| cd41566e9
+=======
+                Action::OpenWatchParty => path.name("watch_party"),
+>>>>>>> 2e30bc15e
                 Action::SetQuality(quality) => path.name("rung").name(match quality {
                     Quality::Auto => "auto",
                     Quality::Original => "original",
@@ -455,6 +484,7 @@ fn root_form(
     relay: Option<bool>,
     presets: &RelayPresets,
     folded: &[FoldedRow],
+    room: Option<&str>,
 ) -> MoreForm {
     let mut options = FormSection::new(plx_os::i18n::msg::widgets_menu_options());
     for a in rows.iter().copied().filter(|a| !matches!(a, Action::SetQuality(_))) {
@@ -487,6 +517,13 @@ fn root_form(
         RowKind::Nav(MorePage::Speed),
         Action::None,
         Row::new(plx_os::i18n::msg::widgets_menu_speed()).value(speed_label(speed)),
+    )
+    .item_if(
+        room.is_some() && room_fits(folded.len()),
+        MoreRow::Act(Action::OpenWatchParty),
+        RowKind::Button,
+        Action::OpenWatchParty,
+        Row::new(plx_os::i18n::msg::watch_party_title()).value(room.unwrap_or_default().to_owned()).chevron(true),
     );
     let mut form = Form::new().section(quality);
     // The commands the package places nowhere: after Quality and Speed, before Options, in the compiler's order.
@@ -605,7 +642,13 @@ impl MoreCore {
     /// it back to the root ([`Event::Refresh`]).
     fn build(&self, ps: &plx_media::route::PlaybackSession, page: Option<MorePage>) -> Option<Page<MoreRow, Action, MorePage>> {
         match page {
+<<<<<<< HEAD
             None => Some(Page::root(root_form(ps, &self.rows, self.forced, self.current, self.speed, &self.speeds, self.relay, &self.presets, &self.folded))),
+||||||| cd41566e9
+            None => Some(Page::root(root_form(ps, &self.rows, self.forced, self.current, self.speed, &self.speeds, &self.folded))),
+=======
+            None => Some(Page::root(root_form(ps, &self.rows, self.forced, self.current, self.speed, &self.speeds, &self.folded, self.room.as_deref()))),
+>>>>>>> 2e30bc15e
             Some(MorePage::Quality) => quality_offered(&self.rows, self.forced).then(|| {
                 Page::new(quality_form(ps, &self.rows, self.current), MorePage::Quality.title())
                     .initial(Some(MoreRow::Act(Action::SetQuality(self.current))))
@@ -655,10 +698,18 @@ impl MoreMenuState {
         let speed = plx_media::player::selected_rate(ps).unwrap_or(plx_media::player::RATE_NORMAL);
         let speeds = plx_media::player::speed_offer(ps);
         // a short action list: BODY labels, like the profile menu
+<<<<<<< HEAD
         let presets = RelayPresets::of(ps, preset);
         let relay_rows = usize::from(relay.is_some()) + usize::from(relay.is_some() && presets.playing.is_some());
         let mut menu = Menu::new(host(anchor, folded.len(), relay_rows), Class::Action, plx_ui::table_screen::BAND_BASE);
         let core = MoreCore { rows, forced, current, speed, speeds, relay, presets, folded };
+||||||| cd41566e9
+        let mut menu = Menu::new(host(anchor, folded.len()), Class::Action, plx_ui::table_screen::BAND_BASE);
+        let core = MoreCore { rows, forced, current, speed, speeds, folded };
+=======
+        let mut menu = Menu::new(host(anchor, folded.len()), Class::Action, plx_ui::table_screen::BAND_BASE);
+        let core = MoreCore { rows, forced, current, speed, speeds, folded, room: None };
+>>>>>>> 2e30bc15e
         menu.step(Event::ReplaceRoot { slide: None }, &mut |p| core.build(ps, p));
         let mut st = MoreMenuState { core, menu };
         // A page entry opens straight on that page, no slide. Quality (the failure screen's OK)
@@ -770,6 +821,15 @@ impl MoreMenuState {
 
     pub fn new(ps: &plx_media::route::PlaybackSession) -> Self {
         Self::new_on(ps, None)
+    }
+
+    pub fn offer_room(&mut self, ps: &plx_media::route::PlaybackSession, room: Option<String>) -> bool {
+        if self.core.room == room {
+            return false;
+        }
+        self.core.room = room;
+        self.step(ps, Event::Refresh { keep: None });
+        true
     }
 
     /// The existing overflow menu, opened on the Quality page with the ACTIVE rung focused.
@@ -913,6 +973,7 @@ fn label(a: Action) -> std::borrow::Cow<'static, str> {
         Action::None => "".into(),
         // a folded row is labelled by its `FoldedRow`, which knows the content
         Action::Hud(_) => "".into(),
+        Action::OpenWatchParty => plx_os::i18n::msg::watch_party_title().into(),
     }
 }
 
@@ -945,7 +1006,13 @@ fn is_on(a: Action) -> bool {
         // the row is built from the session's offer, which says whether this play is relayed
         Action::ToggleRelay => false,
         // a rung is not a switch — see `row_for`, which gives it the leading mark instead
+<<<<<<< HEAD
         Action::SetQuality(_) | Action::SetSpeed(_) | Action::SetRelayPreset(_) | Action::SendDiagnostics | Action::Hud(_) | Action::None => false,
+||||||| cd41566e9
+        Action::SetQuality(_) | Action::SetSpeed(_) | Action::SendDiagnostics | Action::Hud(_) | Action::None => false,
+=======
+        Action::SetQuality(_) | Action::SetSpeed(_) | Action::SendDiagnostics | Action::Hud(_) | Action::None | Action::OpenWatchParty => false,
+>>>>>>> 2e30bc15e
     }
 }
 
@@ -1144,10 +1211,22 @@ mod tests {
     /// A menu ROOT built from the row list, without a `PlaybackSession` beyond the default one.
     fn menu(forced: bool, current: plx_media::route::Quality) -> MoreMenuState {
         let ps = plx_media::route::PlaybackSession::default();
+<<<<<<< HEAD
         let rows = rows_for(forced, None);
         let core = MoreCore { rows, forced, current, speed: plx_media::player::RATE_NORMAL, speeds: plx_media::player::PLAY_RATES.to_vec(), relay: None, presets: RelayPresets::default(), folded: Vec::new() };
         let mut menu = Menu::new(host(crate::player_hud::classic::ctrl_row_hit_rect(), 0, 0), Class::Action, plx_ui::table_screen::BAND_BASE);
         menu.form_mut().set_or_open(root_form(&ps, &core.rows, forced, current, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, None, &RelayPresets::default(), &[]), None);
+||||||| cd41566e9
+        let rows = rows_for(forced);
+        let core = MoreCore { rows, forced, current, speed: plx_media::player::RATE_NORMAL, speeds: plx_media::player::PLAY_RATES.to_vec(), folded: Vec::new() };
+        let mut menu = Menu::new(host(crate::player_hud::classic::ctrl_row_hit_rect(), 0), Class::Action, plx_ui::table_screen::BAND_BASE);
+        menu.form_mut().set_or_open(root_form(&ps, &core.rows, forced, current, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, &[]), None);
+=======
+        let rows = rows_for(forced);
+        let core = MoreCore { room: None, rows, forced, current, speed: plx_media::player::RATE_NORMAL, speeds: plx_media::player::PLAY_RATES.to_vec(), folded: Vec::new() };
+        let mut menu = Menu::new(host(crate::player_hud::classic::ctrl_row_hit_rect(), 0), Class::Action, plx_ui::table_screen::BAND_BASE);
+        menu.form_mut().set_or_open(root_form(&ps, &core.rows, forced, current, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, &[], None), None);
+>>>>>>> 2e30bc15e
         MoreMenuState { core, menu }
     }
 
@@ -1327,7 +1406,13 @@ mod tests {
         let ps = plx_media::route::PlaybackSession::default();
         for forced in [false, true] {
             let mut root = MoreMenuState::new(&ps);
+<<<<<<< HEAD
             let form = root_form(&ps, &rows_for(forced, None), forced, plx_media::route::Quality::Auto, 1000, &plx_media::player::PLAY_RATES, None, &RelayPresets::default(), &[]);
+||||||| cd41566e9
+            let form = root_form(&ps, &rows_for(forced), forced, plx_media::route::Quality::Auto, 1000, &plx_media::player::PLAY_RATES, &[]);
+=======
+            let form = root_form(&ps, &rows_for(forced), forced, plx_media::route::Quality::Auto, 1000, &plx_media::player::PLAY_RATES, &[], None);
+>>>>>>> 2e30bc15e
             root.menu.form_mut().set(form, None);
             assert!(
                 root.menu.form().index_of(&MoreRow::OpenSpeed).is_some(),
@@ -1479,7 +1564,13 @@ mod tests {
         let rows = rows_for(false, None);
         for offer in [vec![], vec![1000]] {
             let mut root = MoreMenuState::new(&ps);
+<<<<<<< HEAD
             root.menu.form_mut().set(root_form(&ps, &rows, false, Quality::Auto, 1000, &offer, None, &RelayPresets::default(), &[]), None);
+||||||| cd41566e9
+            root.menu.form_mut().set(root_form(&ps, &rows, false, Quality::Auto, 1000, &offer, &[]), None);
+=======
+            root.menu.form_mut().set(root_form(&ps, &rows, false, Quality::Auto, 1000, &offer, &[], None), None);
+>>>>>>> 2e30bc15e
             assert!(root.menu.form().index_of(&MoreRow::OpenSpeed).is_none(), "offer {offer:?}");
         }
         let mut st = MoreMenuState::new(&ps);
@@ -1524,6 +1615,7 @@ mod tests {
         let mut rows = rows_for(false, None);
         rows.reverse();
         let core = MoreCore {
+            room: None,
             rows: rows.clone(),
             forced: false,
             current: Quality::Auto,
@@ -1938,6 +2030,7 @@ mod focus_tests {
     /// A menu showing `form`, with nothing else about it asked of a playback.
     fn menu_of(form: MoreTable) -> MoreMenuState {
         let core = MoreCore {
+            room: None,
             rows: Vec::new(),
             forced: false,
             current: plx_media::route::Quality::Auto,
@@ -2025,7 +2118,13 @@ mod focus_tests {
         let rate = plx_media::player::RATE_NORMAL;
         let speeds = plx_media::player::PLAY_RATES;
 
+<<<<<<< HEAD
         let root = projected(root_form(&ps, &rows, false, Quality::Auto, rate, &speeds, None, &RelayPresets::default(), &folded));
+||||||| cd41566e9
+        let root = projected(root_form(&ps, &rows, false, Quality::Auto, rate, &speeds, &folded));
+=======
+        let root = projected(root_form(&ps, &rows, false, Quality::Auto, rate, &speeds, &folded, None));
+>>>>>>> 2e30bc15e
         let ids: Vec<&str> = root.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, ["quality", "speed", "fold.previous", "stats"]);
         assert_eq!(root[0].1, Role::Row, "a drill-in");
@@ -2149,7 +2248,13 @@ mod focus_tests {
             let _guard = language_on_this_thread_for_test(language);
             for q in plx_media::route::QUALITY_LADDER {
                 let mut root = MoreMenuState::new(&ps);
+<<<<<<< HEAD
                 root.menu.form_mut().set(root_form(&ps, &rows, false, q, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, None, &RelayPresets::default(), &[]), None);
+||||||| cd41566e9
+                root.menu.form_mut().set(root_form(&ps, &rows, false, q, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, &[]), None);
+=======
+                root.menu.form_mut().set(root_form(&ps, &rows, false, q, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, &[], None), None);
+>>>>>>> 2e30bc15e
                 check(language.tag(), root.menu.form());
                 let mut page = MoreMenuState::new(&ps);
                 page.core.current = q;
@@ -2164,7 +2269,13 @@ mod focus_tests {
             // the Speed page, and the root reading out the longest speed name
             for r in plx_media::player::PLAY_RATES {
                 let mut root = MoreMenuState::new(&ps);
+<<<<<<< HEAD
                 root.menu.form_mut().set(root_form(&ps, &rows, false, plx_media::route::Quality::Auto, r, &plx_media::player::PLAY_RATES, None, &RelayPresets::default(), &[]), None);
+||||||| cd41566e9
+                root.menu.form_mut().set(root_form(&ps, &rows, false, plx_media::route::Quality::Auto, r, &plx_media::player::PLAY_RATES, &[]), None);
+=======
+                root.menu.form_mut().set(root_form(&ps, &rows, false, plx_media::route::Quality::Auto, r, &plx_media::player::PLAY_RATES, &[], None), None);
+>>>>>>> 2e30bc15e
                 check(language.tag(), root.menu.form());
             }
             let mut page = MoreMenuState::new(&ps);
@@ -2205,7 +2316,13 @@ mod focus_tests {
                 folded[6].label = go;
                 for q in plx_media::route::QUALITY_LADDER {
                     let mut root = MoreMenuState::new(&ps);
+<<<<<<< HEAD
                     root.menu.form_mut().set(root_form(&ps, &rows, false, q, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, None, &RelayPresets::default(), &folded), None);
+||||||| cd41566e9
+                    root.menu.form_mut().set(root_form(&ps, &rows, false, q, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, &folded), None);
+=======
+                    root.menu.form_mut().set(root_form(&ps, &rows, false, q, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, &folded, None), None);
+>>>>>>> 2e30bc15e
                     check(language.tag(), root.menu.form());
                 }
             }
@@ -2357,9 +2474,9 @@ mod classic_placement_tests {
         assert_eq!(
             settled(),
             [
-                ("root", [1824.0, 764.0, 470.0, 284.0]),
-                ("quality page", [1824.0, 764.0, 440.0, 536.0]),
-                ("quality entry", [1824.0, 764.0, 440.0, 536.0]),
+                ("root", [1824.0, 764.0, 470.0, 262.0]),
+                ("quality page", [1824.0, 764.0, 440.0, 502.0]),
+                ("quality entry", [1824.0, 764.0, 440.0, 502.0]),
             ],
         );
     }
@@ -2652,11 +2769,18 @@ mod folded_tests {
         for n in 0..=all.len() {
             let folded: Vec<FoldedRow> = all[..n].iter().map(|&command| FoldedRow { command, label: "Previous Episode" }).collect();
             let mut form = FormTable::with_class(plx_ui::table_screen::BAND_BASE, Class::Action);
+<<<<<<< HEAD
             let root = root_form(&ps, &rows, false, plx_media::route::Quality::Auto, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, None, &RelayPresets::default(), &folded);
+||||||| cd41566e9
+            let root = root_form(&ps, &rows, false, plx_media::route::Quality::Auto, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, &folded);
+=======
+            let root = root_form(&ps, &rows, false, plx_media::route::Quality::Auto, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, &folded, None);
+>>>>>>> 2e30bc15e
             form.set_or_open(root, None);
             let formula = if n == 0 { ROOT_BASE_H } else { ROOT_BASE_H + FOLDED_SECTION_H + FOLDED_ROW_H * n as f32 };
             assert_eq!(form.table.measured_height(), formula, "{n} folded rows");
             assert_eq!(need_h(n), NEED_H.max(formula), "{n}");
+<<<<<<< HEAD
             // relayed: the Relay switch and, under it, the Relay preset row
             let mut relayed = rows.clone();
             relayed.insert(2, Action::ToggleRelay);
@@ -2672,6 +2796,23 @@ mod folded_tests {
             assert_eq!(form.table.measured_height(), formula + RELAY_ROW_H, "{n} folded rows, the switch alone");
             assert!(root_need_h(n, 1) >= form.table.measured_height(), "{n}, the switch alone: the panel holds the root");
             assert_eq!(root_need_h(n, 0), need_h(n), "{n}: without the relay the ask is unchanged");
+||||||| cd41566e9
+=======
+            let mut roomed = FormTable::with_class(plx_ui::table_screen::BAND_BASE, Class::Action);
+            roomed.set_or_open(root_form(&ps, &rows, false, plx_media::route::Quality::Auto, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, &folded, Some("3 in room")), None);
+            let keys: Vec<u32> = (0..roomed.table.n_rows() as usize).filter_map(|i| roomed.key_at(i).map(|k| k.0)).collect();
+            let watch = keys.iter().position(|k| *k == MoreRow::Act(Action::OpenWatchParty).key().0);
+            assert_eq!(room_fits(n), n <= 3, "{n}: the row takes no room a package's verdict counts on");
+            if room_fits(n) {
+                assert_eq!(roomed.table.measured_height(), formula + ROOM_ROW_H, "{n} folded rows and Watch Party");
+                assert!(roomed.table.measured_height() <= need_h(n), "{n}");
+                let speed = keys.iter().position(|k| *k == MoreRow::OpenSpeed.key().0).expect("the speed row");
+                assert_eq!(watch, Some(speed + 1), "{n}: Watch Party follows Playback speed");
+            } else {
+                assert_eq!(roomed.table.measured_height(), formula, "{n}: the row gives way");
+                assert_eq!(watch, None, "{n}");
+            }
+>>>>>>> 2e30bc15e
         }
     }
 }

@@ -39,9 +39,19 @@
 //! [`RecentChannelEntry`]) are the other tenants of the door and are declared the same way
 //! ([`MovieTrackMemoryPref`], [`SubtitleOffsetsPref`], [`VersionChoicesPref`], [`RelayChoicesPref`], [`RecentChannelsPref`]).
 use super::{
+<<<<<<< HEAD
     DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UriEngine, RelayCache, RelayEngine, RelayFallback, RelayPreset, RelayWindow, DeckPress, DirectPlayMode, HdrOverlayBrightness, HideSpoilers, LastLibrary, LibraryOrder, LibraryViews, NativeAudioRefusal, NextEpisodeMode, OpaqueExtensions,
     PlaintextConsent, HoldHintTaught, PlaybackQuality, ServerKeyPin, Session, SkipInterval, SubtitleBackground, SubtitleOffsetEntry, SubtitleOffsets, SubtitlePosition,
     SubtitleSize, SubtitleTone, UiResolution, AnimationSpeed, UnderPosters, VersionChoiceEntry, VersionChoices,
+||||||| cd41566e9
+    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, LastLibrary, LibraryOrder, LibraryViews, NativeAudioRefusal, NextEpisodeMode, OpaqueExtensions,
+    PlaintextConsent, HoldHintTaught, PlaybackQuality, ServerKeyPin, Session, SkipInterval, SubtitleOffsetEntry, SubtitleOffsets, SubtitlePosition,
+    SubtitleSize, SubtitleTone, UiResolution, UnderPosters, VersionChoiceEntry, VersionChoices,
+=======
+    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, LastLibrary, LibraryOrder, LibraryViews, NextEpisodeMode, OpaqueExtensions,
+    PlaintextConsent, HoldHintTaught, PlaybackQuality, ServerKeyPin, Session, SkipInterval, SubtitleFont, SubtitleOffsetEntry, SubtitleOffsets, SubtitlePosition,
+    SubtitleSize, SubtitleTone, UiResolution, UnderPosters, VersionChoiceEntry, VersionChoices,
+>>>>>>> 2e30bc15e
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -62,9 +72,19 @@ mod track_memory_document_tests;
 mod track_memory_tests;
 pub use profile_prefs::{
     effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud,
+<<<<<<< HEAD
     persist_profile_pref, persist_profile_server_catalog, put_own, put_own_grants, put_own_hud,
     put_own_server_catalog, put_own_relay_libraries, persist_profile_relay_libraries, stored_effective, stored_effective_hud, stored_marker_grants,
     stored_relay_libraries, stored_server_catalog, CachedSection, CachedServerCatalog, ProfilePrefs, ProfilePrefsPref,
+||||||| cd41566e9
+    persist_profile_pref, persist_profile_server_catalog, put_own, put_own_grants, put_own_hud,
+    put_own_server_catalog, stored_effective, stored_effective_hud, stored_marker_grants,
+    stored_server_catalog, CachedSection, CachedServerCatalog, ProfilePrefs, ProfilePrefsPref,
+=======
+    persist_profile_pref, persist_profile_server_catalog, persist_profile_watch_party_notice, put_own, put_own_grants,
+    put_own_hud, put_own_server_catalog, put_own_watch_party_notice, stored_effective, stored_effective_hud,
+    stored_marker_grants, stored_server_catalog, stored_watch_party_notice, CachedSection, CachedServerCatalog, ProfilePrefs, ProfilePrefsPref,
+>>>>>>> 2e30bc15e
     ProfilePrefsRecord, ProfileSetting, ProfileWrite, SERVER_CATALOG_TITLE_MAX_BYTES,
 };
 pub use recent_channels::{RecentChannelEntry, RecentChannelsPref, MAX_RECENT};
@@ -122,12 +142,21 @@ pub struct Preferences {
     /// the default for the same reason as [`Preferences::subtitle_size`].
     #[serde(default, deserialize_with = "de_soft_subtitle_position", skip_serializing_if = "is_default_subtitle_position")]
     pub subtitle_position: SubtitlePosition,
+<<<<<<< HEAD
     /// **The box behind a text subtitle's lines** — see [`SubtitleBackground`]. A frozen fallback like
     /// [`Preferences::subtitle_tone`]: each profile keeps its own pick in `profile_prefs`. Absence is
     /// None, the outline-only look every build before the field drew. Skipped at the default for the
     /// same reason as [`Preferences::subtitle_size`].
     #[serde(default, deserialize_with = "de_soft_subtitle_background", skip_serializing_if = "SubtitleBackground::is_default")]
     pub subtitle_background: SubtitleBackground,
+||||||| cd41566e9
+=======
+    /// **The client-rendered text subtitles' typeface.** A frozen fallback like
+    /// [`Preferences::subtitle_tone`]. Absence is Inter — see [`SubtitleFont`]'s own doc. Skipped at
+    /// the default for the same reason as [`Preferences::subtitle_size`].
+    #[serde(default, deserialize_with = "de_soft_subtitle_font", skip_serializing_if = "is_default_subtitle_font")]
+    pub subtitle_font: SubtitleFont,
+>>>>>>> 2e30bc15e
     /// **How bright the player's overlay and captions are while the picture is HDR** — see
     /// [`HdrOverlayBrightness`]. A frozen fallback like [`Preferences::subtitle_tone`]. Absence is
     /// ThreeQuarters (the default dim). Skipped at the default for the same reason as [`Preferences::subtitle_size`].
@@ -346,17 +375,6 @@ pub struct Preferences {
     /// unreadable entry costs that entry.
     #[serde(default, deserialize_with = "super::de_soft_vec", skip_serializing_if = "Vec::is_empty")]
     pub server_key_pins: Vec<ServerKeyPin>,
-    /// **Native audio the pipeline of this television was watched refusing** — firmware family,
-    /// codec and channel count ([`NativeAudioRefusal`]). The player learns one when a native Load
-    /// ends in `type=18 num=200 Audio Codec Not Supported` (applied at once), or counts one proof each
-    /// time a refused-format open was rescued by a facet-clean conversion (applied once it holds
-    /// `LEARNED_REFUSAL_PROOFS`); the next play's start value (`devcaps::start_caps`,
-    /// from the rows in force, [`NativeAudioRefusal::applies`]) no longer announces the combination, so
-    /// that play is converted. The boot snapshot (`devcaps::caps`) is never rewritten.
-    /// An INSTALL fact: a property of this television's firmware, kept across sign-out and
-    /// across profiles. Skipped while empty, soft-parsed per entry.
-    #[serde(default, deserialize_with = "super::de_soft_vec", skip_serializing_if = "Vec::is_empty")]
-    pub native_audio_refused: Vec<NativeAudioRefusal>,
     /// **The library each top tab was last browsed in**, per profile — so a household with two TV
     /// libraries opens the one it actually watches instead of whichever the server happens to list
     /// first.
@@ -711,11 +729,16 @@ setting!(SubtitleSizePref: SubtitleSize = subtitle_size, "subtitle_size", Profil
     account false, live true, settings Some(SettingsWrite::Optimistic), parse Soft);
 setting!(SubtitlePositionPref: SubtitlePosition = subtitle_position, "subtitle_position", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Optimistic), parse Soft);
+<<<<<<< HEAD
 setting!(SubtitleBackgroundPref: SubtitleBackground = subtitle_background, "subtitle_background", Profile fallback LegacyInstallKey,
+||||||| cd41566e9
+=======
+setting!(SubtitleFontPref: SubtitleFont = subtitle_font, "subtitle_font", Profile fallback LegacyInstallKey,
+>>>>>>> 2e30bc15e
     account false, live true, settings Some(SettingsWrite::Optimistic), parse Soft);
 setting!(HdrOverlayBrightnessPref: HdrOverlayBrightness = hdr_overlay_brightness, "hdr_overlay_brightness",
     Profile fallback LegacyInstallKey, account false, live true, settings Some(SettingsWrite::Optimistic), parse Soft);
-// The tone is the player panel's Color section AND Settings > Audio & subtitles' Subtitle colour row.
+// The tone is set on the Subtitle style page (Settings > Audio & subtitles), with position, size and font.
 setting!(SubtitleTonePref: SubtitleTone = subtitle_tone, "subtitle_tone", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Optimistic), parse Soft);
 // Enhancements have no Settings row: the player panel is their only writer.
@@ -852,8 +875,6 @@ macro_rules! list_row {
 // The two lists of the account itself (`ACCOUNT_BOUND_PREFERENCES`).
 list_row!(PlaintextConsentRow: PlaintextConsent = plaintext_consent, "plaintext_consent", Account, account true);
 list_row!(ServerKeyPinsRow: ServerKeyPin = server_key_pins, "server_key_pins", Account, account true);
-// What this television's firmware refused: an install fact, so it survives sign-out.
-list_row!(NativeAudioRefusedRow: NativeAudioRefusal = native_audio_refused, "native_audio_refused", Install, account false);
 // The per-profile library lists. Sign-out clears them (`ACCOUNT_BOUND_PREFERENCES`), but their
 // records are not stamped: the one login that is not a sign-out (boot.rs, a stored session that
 // could not be activated) leaves them to the next account, as it always has.
@@ -895,7 +916,12 @@ pub const DESCRIPTORS: &[Descriptor] = &[
     Descriptor::of::<SubtitleTonePref>(),
     Descriptor::of::<SubtitleSizePref>(),
     Descriptor::of::<SubtitlePositionPref>(),
+<<<<<<< HEAD
     Descriptor::of::<SubtitleBackgroundPref>(),
+||||||| cd41566e9
+=======
+    Descriptor::of::<SubtitleFontPref>(),
+>>>>>>> 2e30bc15e
     Descriptor::of::<HdrOverlayBrightnessPref>(),
     Descriptor::of::<NextEpisodeModePref>(),
     Descriptor::of::<SkipIntervalPref>(),
@@ -928,7 +954,6 @@ pub const DESCRIPTORS: &[Descriptor] = &[
     Descriptor::of::<RelayAddressPref>(),
     Descriptor::of::<PlaintextConsentRow>(),
     Descriptor::of::<ServerKeyPinsRow>(),
-    Descriptor::of::<NativeAudioRefusedRow>(),
     Descriptor::of::<LastLibraryRow>(),
     Descriptor::of::<LibraryViewsRow>(),
     Descriptor::of::<LibraryOrderRow>(),
@@ -1836,13 +1861,29 @@ fn is_default_subtitle_size(size: &SubtitleSize) -> bool {
     *size == SubtitleSize::default()
 }
 
+/// The subtitle font is a preference too: a spelling this build does not know degrades to Inter.
+fn de_soft_subtitle_font<'de, D>(d: D) -> Result<SubtitleFont, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Ok(v) = serde_json::Value::deserialize(d) else {
+        return Ok(SubtitleFont::Inter);
+    };
+    Ok(serde_json::from_value::<SubtitleFont>(v).unwrap_or_default())
+}
+
+/// `skip_serializing_if` needs a function, not just `PartialEq` with `Default::default()`.
+fn is_default_subtitle_font(font: &SubtitleFont) -> bool {
+    *font == SubtitleFont::default()
+}
+
 /// The subtitle position is a preference too: a spelling this build does not know degrades to Low.
 fn de_soft_subtitle_position<'de, D>(d: D) -> Result<SubtitlePosition, D::Error>
 where
     D: Deserializer<'de>,
 {
     let Ok(v) = serde_json::Value::deserialize(d) else {
-        return Ok(SubtitlePosition::Low);
+        return Ok(SubtitlePosition::LOW);
     };
     Ok(serde_json::from_value::<SubtitlePosition>(v).unwrap_or_default())
 }

@@ -1425,6 +1425,10 @@ pub(crate) fn settings_boot_page(target: &str) -> Option<plx_screens::family::Se
         // root → Under posters → the details picker of one kind (`SettingsPage::boot_trail`)
         "under-posters-movie" => SettingsPage::UnderPostersDetails(PosterKind::Movie),
         "under-posters-show" => SettingsPage::UnderPostersDetails(PosterKind::Show),
+        // root → Audio & Subtitles → the Subtitle style page (`SettingsPage::boot_trail`).
+        "subtitle-style" => SettingsPage::SubtitleStyle,
+        "watch-party" => SettingsPage::WatchParty,
+        "watch-party-join" => SettingsPage::WatchPartyJoin,
         _ => return None,
     })
 }
@@ -1439,6 +1443,14 @@ fn settings_boot_arm(app: &mut App, fr: &mut Frame) {
                 plx_base::eventlog::log(&format!("BADTRIGGER settings-boot target {target:?} unknown; opened root instead"));
                 plx_screens::family::SettingsPage::Root
             });
+            // `/tmp/plxnative-subfont=<inter|lg_display|arimo>`: the live subtitle font for
+            // this run (no write), so the subtitle style page's face preview can be captured on a dev boot,
+            // whose unseated profile cannot save a pick.
+            if let Some(font) = plx_base::devtrig::read("subfont")
+                .and_then(|v| serde_json::from_value::<plx_plex::plex::session::SubtitleFont>(serde_json::Value::String(v.trim().into())).ok())
+            {
+                plx_media::route::restore_subtitle_font(font);
+            }
             crate::app::bridge::open_settings_at(&mut app.pages, page);
         } else if fr.now.wrapping_sub(app.t0) > 12_000 {
             app.scenarios.settings_tried = true;
@@ -1665,19 +1677,6 @@ fn play_arm(app: &mut App, fr: &mut Frame) -> bool {
     }
     play_await_tick(app, fr);
     true
-}
-
-#[cfg(feature = "devtriggers")]
-fn watch_party_watch_arm(app: &mut App, fr: &mut Frame) {
-    let Some((machine, rk, resume_ns)) = app.runtime.bridge(&mut app.bridge).watch_party_take_watch(fr.now) else { return };
-    let Some(sid) = plx_plex::plex::id_of_machine(&machine) else {
-        plx_base::eventlog::log("watchparty: watch refused: the chosen copy's server is not in this profile");
-        return;
-    };
-    app.runtime.bridge(&mut app.bridge).metadata_run(plx_data::stores::metadata::MetadataCmd::RequestDetail { sid, rk: rk.clone() });
-    app.scenarios.play_await = Some((sid, rk, fr.now.wrapping_add(12_000)));
-    app.scenarios.play_resume_ns = resume_ns;
-    plx_base::eventlog::log(&format!("watchparty: watch opens the chosen copy{}", if resume_ns.is_some() { " at the room position" } else { "" }));
 }
 
 /// The landing half of [`play_arm`], run every frame while a request is outstanding.
@@ -2399,8 +2398,6 @@ pub(crate) unsafe fn each_frame(app: &mut App, fr: &mut Frame) -> bool {
     #[cfg(feature = "devtriggers")]
     phcount::tick(fr.now);
     autoplay_arm(app, fr);
-    #[cfg(feature = "devtriggers")]
-    watch_party_watch_arm(app, fr);
     grid_library_search_heroidx_arm(app, fr);
     settings_boot_arm(app, fr);
     press_arm(app, fr);

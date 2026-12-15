@@ -27,6 +27,9 @@ pub(crate) struct Observed {
 pub(crate) trait PlayerPort {
     fn file(&self) -> Option<PlayingFile>;
     fn observe(&self) -> Observed;
+    fn seeks_abandoned(&self) -> u32 {
+        0
+    }
     fn run(&mut self, action: PlayerAction) -> Result<Option<Expect>, HostError>;
     fn can_set_rate(&self) -> bool;
     fn in_player(&self) -> bool;
@@ -69,10 +72,8 @@ impl PlayerPort for LivePlayer<'_> {
     fn file(&self) -> Option<PlayingFile> {
         let ps = &*self.session;
         let watchable = self.in_player
-            && !plx_media::route::is_live(ps)
-            && !plx_media::route::is_preview(ps)
-            && matches!(plx_media::route::cur_kind(ps), "movie" | "episode" | "clip")
-            && !matches!(plx_media::player::state(ps), PlaybackState::Error | PlaybackState::Resolving)
+            && plx_appkit::watch_party::shareable(ps)
+            && plx_media::player::state(ps) != PlaybackState::Resolving
             && !plx_media::route::play_pending();
         if !watchable {
             return None;
@@ -103,6 +104,10 @@ impl PlayerPort for LivePlayer<'_> {
                 rate_permille: plx_media::player::applied_rate(ps),
             },
         }
+    }
+
+    fn seeks_abandoned(&self) -> u32 {
+        self.session.readout().seeks_abandoned()
     }
 
     fn run(&mut self, action: PlayerAction) -> Result<Option<Expect>, HostError> {
