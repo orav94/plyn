@@ -13934,7 +13934,8 @@ pub fn reissue_parked_request(
 /// `direct_play` replaces the failed attempt's Direct Play mode for this resolve (the failure read-out's *Play
 /// automatically*; `None` keeps it), and its `origin` is why the viewer asked: a Retry press is `user_retry`, a quality
 /// pick on the failure screen is `quality_change`. The new attempt is the NEXT open of the same session, so its
-/// ordinal continues the failed one's.
+/// ordinal continues the failed one's. An expired park returns with `Resume` and no overrides.
+/// Keep its audio enhancement because the previous route played successfully.
 pub fn retry_current_play(
     ps: &mut PlaybackSession,
     meta: &mut plx_data::stores::metadata::MetadataStore,
@@ -13957,7 +13958,16 @@ pub fn retry_current_play(
         "playback retry: resolving item again at quality {:?}",
         quality(),
     ));
-    let retry = retry_context_with(ps, resume_ns, direct_play);
+    let retry = if origin == crate::player::report::AttemptOrigin::Resume {
+        // As in restore_uri_original, begin_attempt clears the old admission.
+        // Keep the viewer's preferences but qualify the new source afresh.
+        RetryContext {
+            candidate_purpose: CandidatePurpose::NewCandidate,
+            ..current_retry_context(ps, resume_ns)
+        }
+    } else {
+        retry_context_with(ps, resume_ns, direct_play)
+    };
     // A retry repeats the attempt: it plans from the value that attempt began on.
     let caps = ps.attempt_caps();
     let (sid, rk) = (request.sid, request.rk.clone());
