@@ -622,6 +622,7 @@ fn halted_preview_in_fetching_landed_and_playing_hands_1_slot_to_viewer_play_wit
         "",
         None,
         "",
+        0,
     ));
     pms_fetching.release_holds();
     let _start_1 = pump_until_landing(&mut ps, &mut meta);
@@ -669,6 +670,7 @@ fn halted_preview_in_fetching_landed_and_playing_hands_1_slot_to_viewer_play_wit
         "",
         None,
         "",
+        0,
     ));
     let _start_2 = pump_until_landing(&mut ps, &mut meta);
     assert!(!ps.url.is_empty(), "film 2 must resolve after Landed halt");
@@ -718,6 +720,7 @@ fn halted_preview_in_fetching_landed_and_playing_hands_1_slot_to_viewer_play_wit
         "",
         None,
         "",
+        0,
     ));
     let _start_3 = pump_until_landing(&mut ps, &mut meta);
     assert!(!ps.url.is_empty(), "film 3 must resolve after Playing halt");
@@ -770,6 +773,7 @@ fn delayed_async_stop_after_back_recovers_via_one_shot_2007_retry() {
         "",
         None,
         "",
+        0,
     ));
 
     let _start = pump_until_landing(&mut ps, &mut meta);
