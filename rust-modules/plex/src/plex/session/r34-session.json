@@ -1,0 +1,155 @@
+{
+  "client_id": "synthetic-client",
+  "account_token": "synthetic-account",
+  "user": {
+    "uuid": "kid",
+    "id": 7,
+    "title": "Kid",
+    "thumb": "",
+    "token": "synthetic-profile"
+  },
+  "server": {
+    "machine_id": "mock",
+    "token": "synthetic-server"
+  },
+  "relay_address": "http://relay.example.test:18790",
+  "animation_speed": "faster",
+  "profile_prefs": [
+    {
+      "prefs": {
+        "subtitle_background": "solid",
+        "relay_engine": "on",
+        "relay_fallback": "standard",
+        "relay_cache": "file",
+        "relay_preset": "ca",
+        "relay_window_min": 14,
+        "subtitle_timing_scope": "show",
+        "hide_spoilers": "blur_and_text",
+        "under_posters": {
+          "title": false,
+          "details": "year_length",
+          "show_details": "year_length",
+          "detail_parts": [
+            "year",
+            "length"
+          ],
+          "show_detail_parts": [
+            "year",
+            "seasons",
+            "unwatched"
+          ],
+          "unwatched_badge": true
+        },
+        "relay_libraries": [
+          {
+            "key": 1,
+            "machine_id": "mock"
+          },
+          {
+            "key": 2,
+            "machine_id": "mock"
+          }
+        ]
+      },
+      "account": "ab2c1c4a6a6399a5",
+      "user": "kid"
+    }
+  ],
+  "track_memory": [
+    {
+      "items": [
+        {
+          "show_rk": "50001",
+          "audio": {
+            "lang": "jpn",
+            "tag": "ja-JP",
+            "commentary": false,
+            "ad": false,
+            "codec": "aac",
+            "channels": 6,
+            "title": "Japanese"
+          },
+          "subtitle": {
+            "mode": "forced_only",
+            "lang": "eng"
+          },
+          "machine_id": "mock"
+        }
+      ],
+      "account": "ab2c1c4a6a6399a5",
+      "user": "kid"
+    }
+  ],
+  "movie_track_memory": [
+    {
+      "items": [
+        {
+          "rating_key": "40001",
+          "audio": {
+            "lang": "jpn",
+            "tag": "ja-JP",
+            "commentary": false,
+            "ad": false,
+            "codec": "aac",
+            "channels": 6,
+            "title": "Japanese"
+          },
+          "subtitle": {
+            "mode": "track",
+            "lang": "eng",
+            "tag": "en-US",
+            "forced": false,
+            "sdh": true,
+            "kind": "text",
+            "external": false,
+            "title": "English SDH"
+          },
+          "machine_id": "mock"
+        }
+      ],
+      "account": "ab2c1c4a6a6399a5",
+      "user": "kid"
+    }
+  ],
+  "subtitle_offsets": [
+    {
+      "items": [
+        {
+          "rating_key": "50011",
+          "show_rk": "50001",
+          "offset_ms": -1250,
+          "subtitle": {
+            "lang": "eng",
+            "tag": "en-US",
+            "forced": false,
+            "sdh": true,
+            "kind": "text",
+            "external": false,
+            "title": "English SDH"
+          },
+          "machine_id": "mock"
+        }
+      ],
+      "account": "ab2c1c4a6a6399a5",
+      "user": "kid"
+    }
+  ],
+  "relay_choices": [
+    {
+      "items": [
+        {
+          "rating_key": "50001",
+          "relay": "relay",
+          "machine_id": "mock"
+        },
+        {
+          "rating_key": "40001",
+          "relay": "never",
+          "machine_id": "mock"
+        }
+      ],
+      "account": "ab2c1c4a6a6399a5",
+      "user": "kid"
+    }
+  ]
+}
