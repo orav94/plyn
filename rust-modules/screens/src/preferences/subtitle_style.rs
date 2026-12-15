@@ -378,7 +378,7 @@ impl SubtitleStylePage {
     /// The profile changed under the page since it opened. A write lands on whoever is seated when the app takes it, so
     /// from then on nothing the page holds may be written. The account transaction cannot say so alone: it holds a
     /// request only once an account load has landed, and the page opens from an `Audio & subtitles` page whose load
-    /// failed (only Retry and the Style editor row) with none.
+    /// failed (Retry and the local Style rows) with none.
     fn stale(&self) -> bool {
         let profile = &self.inputs.profile;
         (profile.seat(), profile.generation) != self.opened_for
@@ -935,7 +935,7 @@ pub(super) mod tests {
 
     /// **A profile switch under the page writes nothing for the profile seated next** (PR #1650 review). The account
     /// transaction holds a request only once an account load has landed; opened from an `Audio & subtitles` page whose
-    /// load failed (only Retry and the Style editor row) it holds none, so the page itself keeps whose settings it opened
+    /// load failed (Retry and the local Style rows) it holds none, so the page itself keeps whose settings it opened
     /// on. A switch with a write in flight and a step waiting behind it pops the page and writes neither, nor does the
     /// teardown that follows.
     #[test]
@@ -1101,6 +1101,139 @@ pub(super) mod tests {
             page.inputs.system_face = Some(plx_media::player::text_style::Drawn { scripts: 0, cjk: false });
             assert_eq!(page.font_note(), said.then(|| note.clone()), "{code:?}: the set's face as read");
         }
+    }
+
+    /// The editor replaces the colour picker. Its read-out and typed write must agree before
+    /// the receipt arrives.
+    #[test]
+    fn the_color_stepper_chooses_yellow_and_updates_its_readout() {
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("style-color-yellow");
+        let mut page = page();
+        assert_eq!(page.tone, SubtitleTone::White);
+        assert_eq!(page.value(Field::Color), plx_os::i18n::msg::widgets_tracks_tone_white());
+        let mut out = Vec::new();
+        let mut present = plx_machine::present::Present::new();
+        page.run(Out::Picked(Field::Color), &mut Effects::new(&mut out, MachineId::Instance(InstanceId(0)), &mut present));
+        assert_eq!(super::super::tests::preference_commands(&out), 1);
+        assert!(out.iter().any(|e| matches!(&e.fx,
+            Fx::App(AppFx::Preferences(PreferenceCmd::Choose(Choice::SubtitleTone(SubtitleTone::Yellow), _))))));
+        assert_eq!(page.tone, SubtitleTone::Yellow);
+        assert_eq!(page.menu.form().table.sections[0].rows[Field::Color.index()].value.as_deref(),
+            Some(plx_os::i18n::msg::widgets_tracks_tone_yellow()));
+    }
+
+    #[test]
+    fn the_style_page_reads_the_published_color_when_reopened() {
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("style-parent-color");
+        let mut inputs = seated("style", 1);
+        for tone in SubtitleTone::LADDER {
+            inputs.preferences = Some(plx_plex::plex::session::ProfilePrefs { subtitle_tone: Some(tone), ..Default::default() });
+            let page = SubtitleStylePage::new(EntryId(1), &inputs);
+            let rows = &page.menu.form().table.sections[0].rows;
+            assert_eq!(Field::Color.index(), Field::Font.index() + 1);
+            assert_eq!(rows[Field::Color.index()].value.as_deref(), Some(plx_appkit::track_menu::subtitle_tone_label(tone)));
+        }
+    }
+
+    /// The readout follows the step before its receipt. Publishing that value and then
+    /// acknowledging the local write keeps the editor open without a second write.
+    #[test]
+    fn size_and_position_readouts_follow_the_live_steps_before_the_receipt() {
+        use super::super::tests::{drive_preferences, popped, preference_commands};
+        use plx_plex::plex::session::ProfilePrefs;
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("style-live-steps");
+        let size = SubtitleSize::from_px(38);
+        let position = SubtitlePosition::from_gap_px(110);
+        for (field, expected, live) in [
+            (Field::Size, plx_appkit::track_menu::subtitle_size_px_label(size),
+                ProfilePrefs { subtitle_size: Some(size), ..Default::default() }),
+            (Field::Position, plx_appkit::track_menu::subtitle_gap_label(position),
+                ProfilePrefs { subtitle_position: Some(position), ..Default::default() }),
+        ] {
+            let mut page = SubtitleStylePage::new(EntryId(1), &crate::registry::capture_fixture());
+            let focus = field.key().0;
+            assert_eq!(preference_commands(&drive_preferences(&mut page, tick(), focus, ProfilePrefs::default())), 0);
+            assert_ne!(page.value(field), expected);
+            let mut out = Vec::new();
+            let mut present = plx_machine::present::Present::new();
+            page.run(Out::Stepped(field, 1), &mut Effects::new(&mut out, MachineId::Instance(InstanceId(0)), &mut present));
+            assert_eq!(preference_commands(&out), 1);
+            let reply = out.into_iter().find_map(|e| match e.fx {
+                Fx::App(AppFx::Preferences(PreferenceCmd::Choose(Choice::SubtitleSize(s), reply)))
+                    if field == Field::Size && s == size => Some(reply),
+                Fx::App(AppFx::Preferences(PreferenceCmd::Choose(Choice::SubtitlePosition(p), reply)))
+                    if field == Field::Position && p == position => Some(reply),
+                _ => None,
+            }).expect("one exact local step");
+            let published = drive_preferences(&mut page, tick(), focus, live.clone());
+            assert!(!popped(&published) && page.state.io.busy);
+            assert_eq!(preference_commands(&published), 0);
+            assert_eq!(page.menu.form().table.sections[0].rows[field.index()].value.as_deref(), Some(expected.as_str()));
+            reply.send(true).unwrap();
+            let landed = drive_preferences(&mut page, tick(), focus, live);
+            assert!(!popped(&landed) && !page.state.io.busy);
+            assert_eq!(preference_commands(&landed), 0);
+            assert_eq!(page.value(field), expected);
+        }
+    }
+
+    /// A failed write keeps the live size. The next change retries it even if the host has
+    /// already published the optimistic value.
+    #[test]
+    fn the_next_step_retries_the_unsaved_live_size() {
+        use super::super::tests::{drive_preferences, popped, preference_commands};
+        use plx_plex::plex::session::ProfilePrefs;
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("style-size-retry");
+        let mut page = SubtitleStylePage::new(EntryId(1), &crate::registry::capture_fixture());
+        let mut out = Vec::new();
+        let mut present = plx_machine::present::Present::new();
+        let press = |page: &mut SubtitleStylePage, field, out: &mut Vec<_>, present: &mut _| {
+            page.run(Out::Stepped(field, 1), &mut Effects::new(out, MachineId::Instance(InstanceId(0)), present));
+        };
+        press(&mut page, Field::Size, &mut out, &mut present);
+        let size = page.size;
+        assert_eq!(size, SubtitleSize::from_px(38));
+        let reply = out.into_iter().find_map(|e| match e.fx {
+            Fx::App(AppFx::Preferences(PreferenceCmd::Choose(Choice::SubtitleSize(s), reply))) if s == size => Some(reply),
+            _ => None,
+        }).expect("the stepped size");
+        reply.send(false).unwrap();
+        let live = ProfilePrefs { subtitle_size: Some(size), ..Default::default() };
+        let landed = drive_preferences(&mut page, tick(), Field::Size.key().0, live);
+        assert!(!popped(&landed));
+        assert!(!page.state.io.status.is_empty());
+        assert_eq!(page.size, size);
+        assert_eq!(page.changes(), vec![Value::SubtitleSize(size)]);
+        let mut retry = Vec::new();
+        press(&mut page, Field::Font, &mut retry, &mut present);
+        assert!(!popped(&retry));
+        assert_eq!(preference_commands(&retry), 1);
+        assert!(retry.iter().any(|e| matches!(&e.fx,
+            Fx::App(AppFx::Preferences(PreferenceCmd::Choose(Choice::SubtitleSize(s), _))) if *s == size)));
+    }
+
+    #[test]
+    fn a_durable_profile_size_leaves_without_rewriting_the_legacy_default() {
+        let _serial = plx_base::testlock::serial();
+        let mut inputs = seated("style", 1);
+        let mut saved = plx_plex::plex::session::Session::default();
+        assert!(plx_plex::plex::session::put_own::<SubtitleSizePref>(
+            &mut saved.prefs.profile_prefs, "style", "account", SubtitleSize::Large));
+        assert_eq!(saved.subtitle_size(), SubtitleSize::Medium);
+        inputs.session = std::sync::Arc::new(saved);
+        inputs.preferences = None;
+        let mut page = SubtitleStylePage::new(EntryId(1), &inputs);
+        assert_eq!(page.size, SubtitleSize::Large);
+        assert!(page.changes().is_empty());
+        let mut out = Vec::new();
+        let mut present = plx_machine::present::Present::new();
+        page.run(Out::Dismiss, &mut Effects::new(&mut out, MachineId::Instance(InstanceId(0)), &mut present));
+        assert!(super::super::tests::popped(&out));
+        assert_eq!(super::super::tests::preference_commands(&out), 0);
     }
 
     /// A profile's own pick that differs from the legacy install-wide key is what the page opens on.
