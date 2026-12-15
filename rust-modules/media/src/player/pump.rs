@@ -274,6 +274,7 @@ fn pictured_seek(ps: &crate::route::PlaybackSession) -> bool {
 fn open_facts(ps: &crate::route::PlaybackSession, native_audio: Option<plx_os::devcaps::Facet>) -> super::recovery::OpenFacts {
     super::recovery::OpenFacts {
         now_ms: 0,
+        remux_burn_failure: None,
         offset_ns: super::intended_pos_ns(ps).max(0),
         // A recovered Load resets the landing epoch. A nonzero one here
         // means the viewer has since moved, possibly behind the old outage.
@@ -1541,7 +1542,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         }
         // Only the remux transport can ask for a burn. An early EOS alone, a
         // lost relay and a source outage already being retried belong to the ladder.
-        if ps.readout().raw().flags.demux_io_failed
+        if !early
             && !crate::route::is_relayed(ps)
             && !ps.open_recovery().in_outage()
             && crate::route::adopt_remux_side_reader_transport_failure(ps)
@@ -5731,6 +5732,7 @@ mod flight_tests {
             rig.frames_until("the unanswered burn", |_| !crate::route::flight_outstanding());
             rig.frame();
             assert!(rig.ps.open_recovery().in_outage());
+            assert!(!crate::route::flight_outstanding(), "slot zero was the unanswered burn");
             assert_eq!(rig.flight.decisions(), 1);
             assert_eq!(burn_decisions(&rig), 1);
             assert_eq!(crate::route::subtitle_presenter(&rig.ps), crate::route::SubtitlePresenter::ClientOverRemux);
