@@ -274,7 +274,7 @@ fn pictured_seek(ps: &crate::route::PlaybackSession) -> bool {
 fn open_facts(ps: &crate::route::PlaybackSession, native_audio: Option<plx_os::devcaps::Facet>) -> super::recovery::OpenFacts {
     super::recovery::OpenFacts {
         now_ms: 0,
-        remux_burn_failure: None,
+        remux_burn_failure: crate::route::remux_burn_failure(ps),
         offset_ns: super::intended_pos_ns(ps).max(0),
         // A recovered Load resets the landing epoch. A nonzero one here
         // means the viewer has since moved, possibly behind the old outage.

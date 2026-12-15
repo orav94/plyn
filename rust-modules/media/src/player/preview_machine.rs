@@ -550,14 +550,25 @@ impl PreviewMachine {
                 }
             }
             PreviewInput::WaitForLoad { now_ms } => {
-                if let State::Abandoning { wait, .. } = &mut self.state {
-                    match *wait {
-                        LoadWait::Unpolled => *wait = LoadWait::Since(now_ms),
-                        LoadWait::Since(since) if now_ms.wrapping_sub(since) >= ABANDON_WAIT_MS => {
-                            *wait = LoadWait::Overdue;
-                            self.breaker = true;
-                        }
-                        LoadWait::Since(_) | LoadWait::Overdue => {}
+                match std::mem::replace(&mut self.state, State::Idle) {
+                    State::Abandoning { wait, key, admitted, started_ms } => {
+                        let wait = match wait {
+                            LoadWait::Unpolled => LoadWait::Since(now_ms),
+                            LoadWait::Since(since) if now_ms.wrapping_sub(since) >= ABANDON_WAIT_MS => {
+                                self.breaker = true;
+                                LoadWait::Overdue
+                            }
+                            LoadWait::Since(_) | LoadWait::Overdue => wait,
+                        };
+                        self.state = State::Abandoning { wait, key, admitted, started_ms };
+                    }
+                    other @ (State::Idle
+                    | State::Fetching { .. }
+                    | State::Loading { .. }
+                    | State::Binding { .. }
+                    | State::Playing { .. }
+                    | State::Stopping { .. }) => {
+                        self.state = other;
                     }
                 }
             }
