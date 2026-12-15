@@ -125,7 +125,7 @@ fn caption_geometry_for_block(
 }
 
 /// A sample plain-text caption as the player places one with the transport down: `text` (wrapped as a
-/// cue is) in the viewer's `size`, `tone` and `font`, the bottom of its last line box `position`'s gap
+/// cue is) with the viewer's size, tone, font and background, the bottom of its last line box `position`'s gap
 /// above the bottom edge. Settings' subtitle style page draws it over its sample pictures through
 /// `p`, so it fades with the page. Unlike [`draw_subtitle_message`] it is never shrunk towards the
 /// screen's margin: a synthesized text track (libass) is not either, at any gap.
@@ -144,6 +144,7 @@ pub fn draw_caption_sample(
     position: plx_plex::plex::session::SubtitlePosition,
     tone: plx_plex::plex::session::SubtitleTone,
     font: plx_plex::plex::session::SubtitleFont,
+    background: plx_plex::plex::session::SubtitleBackground,
     measure: &dyn Measure,
 ) {
     let scale = size_scale(size);
@@ -154,12 +155,29 @@ pub fn draw_caption_sample(
     let baseline = SUB_BASE_Y - position_lift(position);
     let lay = caption_layout(lines.len(), scale, baseline, SCR_H);
     let ink = subtitle_ink_for(tone);
+    // One box around the whole cue, as in the synthesized BorderStyle=4 header. Use the
+    // widths of the runs we actually draw (including the fallback when a face is unavailable).
+    let draw_box = |width: f32| {
+        use plx_media::player::text_style::{box_padding, OUTLINE_PX};
+        use plx_plex::plex::session::SubtitleBackground;
+        let alpha = match background {
+            SubtitleBackground::None => return,
+            // ASS BackColour counts transparency from opaque (text_style::box_colour).
+            SubtitleBackground::Translucent => (255 - 0x60) as f32 / 255.0,
+            SubtitleBackground::Solid => 1.0,
+        };
+        let pad = (OUTLINE_PX + box_padding(scale)) as f32;
+        let rect = Rect::new(((SCR_W - width) * 0.5).round() - pad, lay.top - pad,
+            width + 2.0 * pad, lay.lines as f32 * lay.pitch + 2.0 * pad);
+        p.rrect(rect, 0.0, 0.0, theme::scrim_black(alpha));
+    };
     if let Some(path) = sample_face_file(font).filter(|_| !p.is_recording()) {
         let face = plx_media::player::text_style::FontFace::of(font);
         let px = (lay.face as f64 * plx_media::player::text_style::INTER_CAP_EM / face.cap_em).round() as i32;
         let runs: Option<Vec<plx_gfx::caption_run::CaptionRun>> =
             lines.iter().map(|line| plx_gfx::caption_run::caption_run(&path, px, line)).collect();
         if let Some(runs) = runs {
+            draw_box(runs.iter().map(|run| run.w as f32).fold(0.0, f32::max));
             let outline = theme::scrim_black(0.85);
             for (i, run) in runs.iter().enumerate() {
                 let base = lay.line_top(i) + CAPTION_TEXT_INSET
@@ -173,6 +191,9 @@ pub fn draw_caption_sample(
             }
             return;
         }
+    }
+    if !background.is_default() {
+        draw_box(lines.iter().map(|line| measure.width_str(line, lay.face, true)).fold(0.0, f32::max));
     }
     draw_caption_lines(p, &lines, &lay, ink);
 }
