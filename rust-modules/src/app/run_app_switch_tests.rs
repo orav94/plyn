@@ -25,9 +25,15 @@ mod app_switch {
 
     fn interrupted_request(resume: i64, relayed: bool) {
         let _serial = plx_base::testlock::serial();
-        // Use the fixture clock sink so the native Load can actually settle.
+        // Home traffic can reach the fixture before the resolve worker runs.
+        // Park its queue request so cancellation must retire an actual plan.
         let relay;
-        let mut rig = Rig::new().unwrap();
+        let mut rig = Rig::serving_with_gates(
+            "lifecycle-fixture",
+            |request| queue_body(request, true).to_owned(),
+            None,
+            |request| request.starts_with("POST /playQueues"),
+        ).unwrap();
         relay = RelayRig::install(&mut rig, RelayScript::Accepting);
         if !relayed {
             route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
