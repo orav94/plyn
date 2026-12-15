@@ -23,12 +23,12 @@ Subtitles menu's Color page reads to dim the colours that would do nothing.
 
 Embedded TEXT tracks (SubRip, WebVTT, mov_text, SAMI and the other text codecs) render through the same
 libass worker. They have no header in the file, so `player::ass_source` synthesizes one
-(`player::text_ass::header`) from the viewer's size, position and colour picks and keeps each cue as it arrived;
+(`player::text_ass::header`) from the viewer’s size, position, font, colour and background picks and keeps each cue as it arrived;
 `player::text_ass::convert` turns the cue's text into an ASS event body in the track's dialect (italic,
 bold, underline, colour and `{\an}` placement honoured, everything else shown as plain text; a SubRip
 `<font color>` that is plain white is the file's default ink spelled out, so it is dropped and the viewer's colour pick applies). Such a
 source has `Origin::Text`: it renders into the full 1920x1080 logical screen, not the video viewport,
-and the screen lifts its bottom-anchored cues clear of the transport. A change of the size, position, font or colour
+and the screen lifts its bottom-anchored cues clear of the transport. A change of the size, position, font, colour or background
 pick (a gray tone is a draw-time tint, so only a colour counts) re-synthesizes the header of the selected track lazily (the revision bumps once; the renderer swaps
 the track in place). The track's events are a newest-wins view of the cues: a cue's end is clipped to
 the start of the next cue of the same alignment class, so an overlap never leaves the old text up beside
@@ -39,9 +39,9 @@ track. A long or large converted script is fed to libass a window at a time (`as
 lines and 8 MiB per window, except a single line larger than that, which the renderer refuses); only a script loaded whole is bound by 8 MiB. The one thing the sidecar still
 draws itself is the failure notice (`sidecar::notice()`, drawn by `draw_subtitle_message`).
 
-The background pick (Settings > Audio & subtitles > Look > Subtitle background, `SubtitleBackground`:
-None, Translucent, Solid) is a fourth input of that synthesized header and of nothing else. With None
-the header is byte for byte the one every earlier build wrote (`BorderStyle` 1, a transparent
+The background pick (Settings > Audio & subtitles, `SubtitleBackground` with choices None,
+Translucent and Solid) applies to the synthesized text header. With None the header uses the
+outline-only style (`BorderStyle` 1, a transparent
 `BackColour`, `Shadow` 0; a test pins it). With a box every style is `BorderStyle` 4, libass's box behind
 the whole event: ONE rectangle around all the lines of a cue (so wrapped lines have no gap between
 them), drawn first, in `BackColour` (`text_style::box_colour`: black at alpha `60` or `00`), padded by
