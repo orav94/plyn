@@ -247,6 +247,7 @@ mod extension_door_tests {
             start_caps(),
             &row,
             "",
+            0,
         ));
         assert_eq!(plx_media::route::request_sid(&ps), Some(sid));
 
