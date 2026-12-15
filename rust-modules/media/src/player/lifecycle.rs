@@ -1594,6 +1594,32 @@ mod foreground_resume_tests {
     }
 
     #[test]
+    fn park_expiry_after_recovery_flight_uses_the_position_before_rewind() {
+        let mut lifecycle = ForegroundLifecycle::<u64>::IDLE;
+        let mut fx = Vec::new();
+        let saved_ns = 63_000_000_000;
+        let duration_ns = 120_000_000_000;
+        lifecycle.step(&ForegroundEvent::ParkStarted {
+            saved_ns, duration_ns, viewer_paused: false, now_ms: 100,
+        }, &mut fx);
+        let mut ps = crate::route::PlaybackSession::IDLE;
+        let mut actuator = FakeActuator {
+            prepare: vec![crate::player::ResumeOutcome::Prepared],
+            loads: vec![ForegroundLoadStart::Pending],
+            ..FakeActuator::default()
+        };
+        let _ = drive_foreground(&mut lifecycle, &mut ps, ForegroundInput::DidForeground, &mut actuator);
+        assert!(matches!(lifecycle.state, ForegroundState::RecoveryPending { .. }));
+        assert!(park_flight(&mut lifecycle));
+        fx.clear();
+        lifecycle.step(&ForegroundEvent::ParkTick { now_ms: 100 + PARK_LIMIT_MS }, &mut fx);
+        assert_eq!(fx, [ForegroundEffect::Expire { saved_ns, duration_ns }]);
+        assert_eq!(lifecycle.state, ForegroundState::Request {
+            resume_ns: saved_ns, clock: ForegroundClock::Playing, kind: ParkedRequest::Expired,
+        });
+    }
+
+    #[test]
     fn pending_load_failure_retains_prepared_route_and_retry_skips_resume_preparation() {
         let mut ps = crate::route::PlaybackSession::IDLE;
         let mut lifecycle = ForegroundLifecycle::IDLE;
