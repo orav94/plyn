@@ -497,6 +497,79 @@ mod app_switch {
     }
 
     #[test]
+    fn park_expiry_keeps_the_normalized_audio_on_the_new_decision() {
+        use plx_plex::plex::AudioEnhancements;
+        let _serial = plx_base::testlock::serial();
+        struct RestoreAudio(AudioEnhancements);
+        impl Drop for RestoreAudio {
+            fn drop(&mut self) {
+                player::restore_audio_enhancements(self.0);
+            }
+        }
+        let _audio = RestoreAudio(player::audio_enhancements());
+        let _sink;
+        let mut rig = Rig::serving_with(|r| {
+            if r.contains("/decision?") && !r.contains("hasMDE=1") {
+                return r#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"decision":"transcode","Stream":[{"streamType":1,"codec":"h264","decision":"copy"},{"streamType":2,"codec":"ac3","decision":"transcode"}]}]}]}]}}"#.into();
+            }
+            queue_body(r, true).replace(r#""selected":true"#, r#""selected":true,"channels":2,"canNormalizeLoudness":true"#)
+        }).unwrap();
+        _sink = RelayRig::install(&mut rig, RelayScript::Accepting);
+        route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
+        let pref = AudioEnhancements { normalize_loudness: true, boost_dialog: false };
+        player::restore_audio_enhancements(pref);
+        rig.request();
+        rig.accept_start();
+        rig.release.send(()).unwrap();
+        started(&mut rig, &mut 0);
+        let mut t = show_picture_at(&mut rig, POSITION);
+        assert_eq!(route::applied_audio_enhancements(&rig.app.player.session), pref);
+        edge(&mut rig, t, 0x104);
+        t += 900_000;
+        backgrounded_iteration(&mut rig.app, &mut t);
+        route::drain_scrobble();
+        check_reports(&rig, &["paused", "stopped"]);
+        let from = rig.requests.lock().unwrap().len();
+        foreground(&mut rig, t);
+        started(&mut rig, &mut t);
+        assert!(rig.requests.lock().unwrap()[from..].iter().any(|r|
+            r.contains("/decision?") && r.contains("normalizeLoudness=1")),
+            "the fresh resolve lost the enhancement");
+        assert_eq!(route::applied_audio_enhancements(&rig.app.player.session), pref);
+    }
+
+    #[test]
+    fn park_expiry_after_home_during_a_transcode_restore() {
+        let _serial = plx_base::testlock::serial();
+        let _sink;
+        let mut rig = Rig::serving_with(|r| reload_queue(r, true)).unwrap();
+        _sink = RelayRig::install(&mut rig, RelayScript::Accepting);
+        route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
+        rig.request_at(POSITION);
+        rig.accept_start();
+        rig.release.send(()).unwrap();
+        started(&mut rig, &mut 0);
+        let start = show_picture_at(&mut rig, POSITION);
+        edge(&mut rig, start, 0x104);
+        route::drain_scrobble();
+        rig.hold_answers();
+        foreground(&mut rig, start + 1_000);
+        assert!(matches!(rig.app.player.lifecycle.state(), ForegroundState::PreparePending { .. }));
+        edge(&mut rig, start + 2_000, 0x104);
+        rig.answer_held();
+        assert!(matches!(rig.app.player.lifecycle.state(), ForegroundState::Suspended { .. }));
+        let mut t = start + 900_000 - 17;
+        backgrounded_iteration(&mut rig.app, &mut t);
+        route::drain_scrobble();
+        check_reports(&rig, &["paused"]);
+        for _ in 0..2 {
+            backgrounded_iteration(&mut rig.app, &mut t);
+        }
+        route::drain_scrobble();
+        check_reports(&rig, &["paused", "stopped"]);
+    }
+
+    #[test]
     fn expiry_closes_the_rebased_encoder_then_the_logical_session_once() {
         let _serial = plx_base::testlock::serial();
         let _sink;
