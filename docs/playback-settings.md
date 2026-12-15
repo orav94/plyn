@@ -1,30 +1,7 @@
 # Playback settings
 
 Settings has **Video & playback** and **Audio & subtitles** pages. **Video & playback** holds
-<<<<<<< HEAD
 Video (quality, Direct Play, Dolby Vision, Playback engine, Relay player), Player (skip interval, D-pad seeking, HDR overlay,
-intro and credits skip, Player HUD) and Up next (next episode, Continue Watching). Subtitle size,
-position, color and background live in the Look group of **Audio & subtitles**: this app's own settings, kept per profile
-and never sent to the account. So does **Subtitle timing**, the last row of that page's Subtitles group
-(listed once the account rows have loaded): how far a correction made with the player's Timing control
-reaches. **Per episode** (the default, what every earlier build did) keeps a correction on the episode or
-film it was made on. **Whole show** also starts an episode that has no correction of its own at the one last
-made on another episode of the same show, for a subtitle of the same language, the same origin (in the
-video file or a separate file), the same kind (text or picture) and the same forced-ness; the Timing
-control opens on that value and can change it, and it is held to how far that subtitle can be moved
-(see `docs/player-submenus.md`). An episode's own correction always wins, and under Whole show setting an
-episode back to 0 is remembered as its own choice. A film never shares its correction. **Subtitle color** is White (the default, the look of every earlier
-build), Yellow (a bright yellow for readability) or one of five grays that only dim the caption
-for HDR; it is the same pick as the Color section of the player's Subtitles menu. A color
-||||||| cd41566e9
-Video (quality, Direct Play, Dolby Vision, Playback engine), Player (skip interval, D-pad seeking, HDR overlay,
-intro and credits skip, Player HUD) and Up next (next episode, Continue Watching). Subtitle size,
-position and color live in the Look group of **Audio & subtitles**: this app's own settings, kept per profile
-and never sent to the account. **Subtitle color** is White (the default, the look of every earlier
-build), Yellow (a bright yellow for readability) or one of five grays that only dim the caption
-for HDR; it is the same pick as the Color section of the player's Subtitles menu. A color
-=======
-Video (quality, Direct Play, Dolby Vision, Playback engine), Player (skip interval, D-pad seeking, HDR overlay,
 intro and credits skip, Player HUD) and Up next (next episode, Continue Watching). Subtitle position,
 size, font and color live in the Style group of **Audio & subtitles**, on one **Subtitle style** page (its row there
 is **Style editor**, the name the player's menu gives it too): this app's own settings, kept per profile and
@@ -54,23 +31,30 @@ is said. A change to the four settings is saved as it is made (the page has no s
 fails says so in a note under the four settings until the next one lands. **Subtitle color** is White (the
 default, the look of every earlier build), Yellow (a bright yellow for readability) or one of five grays
 that only dim the caption for HDR. A color
->>>>>>> 2e30bc15e
 (yellow) is the default color of text subtitles (SubRip, WebVTT and the other text codecs), so a
 cue's own inline colors still win (except an explicit white `<font color="#ffffff">`, which many SubRip files
-<<<<<<< HEAD
-wrap every cue in: that is the file's default ink spelled out, so the pick still applies); styled ASS/SSA scripts keep their own colors, except that text in a style whose color is pure white (the default ink) follows the pick (signs drawn in white too), and picture subtitles (PGS, VobSub) never take a color, only a gray dims them. This row has no subtitle on screen to judge, so it offers every color; the player's Subtitles menu, which knows the active track, shows the colors that track cannot take dimmed with the reason (the stored pick stays). The dark outline stays under every color. **Subtitle background** is None (the default, the
+wrap every cue in: that is the file's default ink spelled out, so the pick still applies); styled ASS/SSA scripts keep their own colors, except that text in a style whose color is pure white (the default ink) follows the pick (signs drawn in white too), and picture subtitles (PGS, VobSub) never take a color, only a gray dims them. The style page has no subtitle on screen to judge, so it offers every color; the player's Subtitles menu, which knows the active track, says on its Style page and dims in its Color picker what that track does not take (the stored pick stays). The dark outline stays under every color.
+
+**Subtitle background** is None (the default, the
 outline-only look of every earlier build), Translucent (a dark box that lets some of the picture
 through) or Solid (an opaque dark box): one box behind each subtitle, around all of its lines, padded
 with the text size. Like Size and Position it reaches text subtitles only (SubRip, WebVTT and the
 other text codecs, which the app styles itself); styled ASS/SSA scripts and picture subtitles keep
 their own look. A color pick colors the text and never the box, and a gray dims both. With the
 player's controls up, a boxed subtitle rises a little further than an unboxed one, so its box clears
-the control row as the text does. It is not in the player's Subtitles menu. These settings are saved on this television, **per profile**: each
-||||||| cd41566e9
-wrap every cue in: that is the file's default ink spelled out, so the pick still applies); styled ASS/SSA scripts keep their own colors, except that text in a style whose color is pure white (the default ink) follows the pick (signs drawn in white too), and picture subtitles (PGS, VobSub) never take a color, only a gray dims them. This row has no subtitle on screen to judge, so it offers every color; the player's Subtitles menu, which knows the active track, shows the colors that track cannot take dimmed with the reason (the stored pick stays). The dark outline stays under every color. These settings are saved on this television, **per profile**: each
-=======
-wrap every cue in: that is the file's default ink spelled out, so the pick still applies); styled ASS/SSA scripts keep their own colors, except that text in a style whose color is pure white (the default ink) follows the pick (signs drawn in white too), and picture subtitles (PGS, VobSub) never take a color, only a gray dims them. The style page has no subtitle on screen to judge, so it offers every color; the player's Subtitles menu, which knows the active track, says on its Style page and dims in its Color picker what that track does not take (the stored pick stays). The dark outline stays under every color. These settings are saved on this television, **per profile**: each
->>>>>>> 2e30bc15e
+the control row as the text does. It is not in the player's Subtitles menu.
+
+**Subtitle timing**, a row in the Subtitles group of **Audio & subtitles**
+(listed once the account rows have loaded): how far a correction made with the player's Timing control
+reaches. **Per episode** (the default, what every earlier build did) keeps a correction on the episode or
+film it was made on. **Whole show** also starts an episode that has no correction of its own at the one last
+made on another episode of the same show, for a subtitle of the same language, the same origin (in the
+video file or a separate file), the same kind (text or picture) and the same forced-ness; the Timing
+control opens on that value and can change it, and it is held to how far that subtitle can be moved
+(see `docs/player-submenus.md`). An episode's own correction always wins, and under Whole show setting an
+episode back to 0 is remembered as its own choice. A film never shares its correction.
+
+These settings are saved on this television, **per profile**: each
 Plex Home profile keeps its own picks, and a profile that has not chosen yet starts from the value
 the television held before profiles had their own. The page follows a profile switch (Settings itself closes on one). Each row states its own
 explanation beside the table; the page's fallback sentence ("Playback settings for Maya.", naming

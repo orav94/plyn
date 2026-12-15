@@ -155,6 +155,13 @@ arguments, and its time is the `dt` it is handed.
      plan_names, names_row}` (`names_row` is the ONE assembly: labels at room, visit slot, right cluster, ⋯ per `MoreOpener`; `joined_name` and `fit_name` are the shared name fit); never re-pack names by hand.
    - **Springs**: `Spring` (`lib.rs`) stepped at the shared stiffness (`consts::K_SCALE`,
      `K_SCROLL`, `K_SNAP`; `popover::K_APPEAR`), not a new constant or a hand-made easing.
+     Settings → System → Animation speed scales every spring's ω in the integrators
+     (`plx_machine::motion::omega`), so a spring needs nothing. Motion that is TIMED rather than
+     sprung and drives a move or a fade tied to one runs on animation time: a `dt` accumulator takes
+     `motion::anim_dt(dt)`, a ramp length `motion::anim_ms`, a lag `motion::anim_secs`, a kick or a
+     velocity threshold `motion::anim_vel` (all exact at 1x). A wait on the viewer (a hold, a dwell,
+     a countdown, a linger), the marquee and a spinner stay on real time. Never scale the frame's
+     `dt` or the `Tick` itself, and never add a per-screen multiplier.
 
 ## Card shelves and grids: `cards::Shelf` / `cards::Grid`
 
@@ -934,6 +941,13 @@ its ground participate in backdrop discovery, including texture changes and UV c
   100 px, shrinking to 64);
   `resume_bar` (the full-bleed band) is for posters and `StillFooter::Shelf` stills.
 - A **`✓`** means **finished** — likewise a state, not a promise.
+- The **unwatched count badge** is not a fourth state: it is a COUNT, opt-in (Settings > Under posters >
+  Unwatched count badge, off by default), on a TV show's or a season's poster with episodes left to watch
+  (`widgets::unwatched_badge`; the number is `plx_base::detail_parts::unwatched_leaves`, the details line's
+  Unwatched part's rule too). It is the versions mark's object (`widgets::corner_count`: the mirrored veil,
+  `TILE_MARK_INK`, `size::CAPTION`) in the TOP-LEFT corner, never amber, never beside the `✓` (a tile the tick
+  is on wears no count), "99+" past 99. Only a section handed a caption policy draws it (`cards::count_badge`,
+  from `CaptionPolicy::count_badge`), so stills, headshots and the Episodes listing never wear it.
 
 **What a press does is a fact of the route, not of a mark**: an episode navigates to its own detail page,
 except on Continue Watching, where it opens the SHOW on the card's season

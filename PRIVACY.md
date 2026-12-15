@@ -33,7 +33,6 @@ To browse and play media, update watch progress and use server features, Płyń 
 directly with the Plex Media Servers you select. Those requests are handled by the selected server
 and its operator. Płyń’s developer does not receive them.
 
-<<<<<<< HEAD
 ## Relay player
 
 The relay player is off unless you turn it on (Settings > Video & playback > Relay player). When it
@@ -42,8 +41,7 @@ for the libraries you selected and for shows you turned the relay on for in the 
 identifier, the file's path on that server, the position playback starts from, your cache mode and
 window length, the preset if you chose a fixed one, and the player's client and session identifiers. It sends no account credential. The relay is a program you run on your own computer; Płyń’s developer
 receives nothing from it.
-||||||| cd41566e9
-=======
+
 ## Watch Party
 
 Watch Party lets people in different places watch the same title together, each playing their own
@@ -65,7 +63,6 @@ keeps in memory only. Anyone with the room code can join until the host locks th
 
 Płyń’s developer receives none of it, and the room code, names and titles are never written to the
 event log.
->>>>>>> 2e30bc15e
 
 ## Data stored on this television
 
