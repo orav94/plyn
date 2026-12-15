@@ -16237,14 +16237,18 @@ fn retranscode_outstanding() -> bool {
 /// and a successful replacement runs under its own key.
 pub fn remux_burn_failure(ps: &PlaybackSession) -> Option<RemuxBurnFailure> {
     let control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
-    let burn = control.burn_asked_for.as_ref()?;
-    (burn.encoder == ps.tsession).then_some(burn.failure).flatten()
+    control.burn_asked_for.as_ref().filter(|burn| burn.encoder == ps.tsession)?.failure
+}
+
+fn remux_burn_asked(ps: &PlaybackSession) -> bool {
+    let control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
+    control.burn_asked_for.as_ref().is_some_and(|burn| burn.encoder == ps.tsession)
 }
 
 /// Called only by a current claim landing. The snapshot identifies the original request even
 /// when a later edit (such as Off) arrived while PMS was answering it.
 pub(super) fn settle_remux_burn(
-    ps: &PlaybackSession,
+    ps: &mut PlaybackSession,
     action: &ClaimedRouteAction,
     refusal: Option<RetranscodeRefusal>,
 ) {
@@ -16263,6 +16267,9 @@ pub(super) fn settle_remux_burn(
         return;
     }
     drop(control);
+    // The claim snapshot already contains the proposed refusal. Publish it on the live
+    // session only now that this encoder was actually replaced by the burn.
+    ps.side_subs_refused = true;
     if matches!(subtitle_presenter(ps), SubtitlePresenter::ServerBurn(_)) {
         crate::player::log(READER_BURN_LOG);
         crate::player::log(
@@ -16279,13 +16286,7 @@ pub(super) fn settle_remux_burn(
 /// a burn queued here would skip that rollback while the claim waits for `Stable`. A burn this
 /// encoder already handed off is still the answer after subtitles go Off and the reader stops.
 pub fn adopt_remux_side_reader_transport_failure(ps: &mut PlaybackSession) -> bool {
-    let session = ps.tsession.clone();
-    // Drop the lock before `retranscode_outstanding`, which takes `PLAYER_CONTROL` itself.
-    let burn_asked = {
-        let control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
-        control.burn_asked_for.as_ref().is_some_and(|burn| burn.encoder == session)
-    };
-    if burn_asked {
+    if remux_burn_asked(ps) {
         // Still queued or in flight: keep waiting, even with the reader stopped. Refused: the
         // failure ladder runs, and this encoder is not asked for a second burn.
         return retranscode_outstanding();
@@ -16299,21 +16300,22 @@ pub fn adopt_remux_side_reader_transport_failure(ps: &mut PlaybackSession) -> bo
     if retranscode_outstanding() {
         return true;
     }
-    if !can_burn_side_subtitle(ps) {
+    if ps.tsession.is_empty() || !can_burn_side_subtitle(ps) {
         return false;
     }
+    // Plan the same contract as a reader failure, but keep the live projection intact
+    // between queueing, dispatch and the server's answer.
     request_side_subtitle_burn(ps);
+    ps.side_subs_refused = false;
     if !retranscode_outstanding() {
         return false;
     }
-    if !session.is_empty() {
-        let mut control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
-        control.burn_asked_for = Some(RemuxBurn {
-            encoder: session,
-            revision: control.desired_revision,
-            failure: None,
-        });
-    }
+    let mut control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
+    control.burn_asked_for = Some(RemuxBurn {
+        encoder: ps.tsession.clone(),
+        revision: control.desired_revision,
+        failure: None,
+    });
     true
 }
 
@@ -16329,9 +16331,9 @@ fn can_burn_side_subtitle(ps: &PlaybackSession) -> bool {
 /// then reads `ServerBurn(AudioConversion)` and the menu's dimmed Style/Timing rows say why. Does
 /// nothing when the reader was not drawing the selected subtitle (the dev trigger's run).
 pub fn side_subtitles_failed(ps: &mut PlaybackSession) {
-    // The old reader can give up between a rejected provisional burn and the next pump
-    // frame opening the outage. That encoder already asked and received its answer.
-    if !can_burn_side_subtitle(ps) || remux_burn_failure(ps).is_some() {
+    // The old reader can give up during a provisional burn or just after its rejection,
+    // before the next pump opens the outage. That encoder has already asked.
+    if !can_burn_side_subtitle(ps) || remux_burn_asked(ps) {
         return;
     }
     crate::player::log(READER_BURN_LOG);
@@ -16765,14 +16767,26 @@ pub fn execute_retranscode_claim(
     pending_seek: i64,
     user_target: i64,
 ) -> RetranscodeClaimDispatch {
+    // Only the matching claim plans with the proposed refusal. The worker owns its
+    // inputs and the claim snapshot, so no frame waiting for it sees a premature burn.
+    let provisional = {
+        let control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
+        control.burn_asked_for.as_ref().is_some_and(|burn| {
+            burn.encoder == action.ticket.encoder() && burn.revision == control.desired_revision
+        })
+    };
+    let current = ps.side_subs_refused;
+    ps.side_subs_refused |= provisional;
     let dispatch = claim_dispatch(enhancement_step(ps), action.displaced_pick);
-    plan_claim_flight(
+    let result = plan_claim_flight(
         ps,
         action,
         FlightPlan { offset_secs, pending_seek, user_target },
         dispatch,
         OriginalAttempt { cause: RecoveryCause::EnhancementReleased, rejected: ENHANCEMENT_REJECTED },
-    )
+    );
+    ps.side_subs_refused = current;
+    result
 }
 
 /// Where a claim's flight is flying to: the offset its PMS half builds at, and the seek state the
