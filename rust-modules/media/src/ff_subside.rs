@@ -443,27 +443,13 @@ pub(crate) fn read_once(
     }
     if cfg.clock_only { return RunEnd::Measured; }
     let delta_ns = delta.unwrap_or(0);
-<<<<<<< HEAD
-    if !job.seek_video(resume_part_ns(delta_ns)) {
-        return if stop.is_set() { RunEnd::Stopped } else { RunEnd::Failed { reached_ns: None } };
-||||||| cd41566e9
-    if !job.seek_video(resume_part_ns(delta_ns)) {
-        return if stop.is_set() { RunEnd::Stopped } else { RunEnd::Failed };
-=======
     let from_ns = resume_part_ns(delta_ns);
     if !job.seek_video(from_ns) {
-        return if stop.is_set() { RunEnd::Stopped } else { RunEnd::Failed };
->>>>>>> 2e30bc15e
+        return if stop.is_set() { RunEnd::Stopped } else { RunEnd::Failed { reached_ns: None } };
     }
     let tracks = tracks.expect("embedded extractor has tracks");
-<<<<<<< HEAD
-    let mut delivery = Delivery::new();
-    let mut reached_ns = None;
-||||||| cd41566e9
-    let mut delivery = Delivery::new();
-=======
     let mut delivery = Delivery { read_from: Some(from_ns.saturating_sub(delta_ns)), ..Delivery::new() };
->>>>>>> 2e30bc15e
+    let mut reached_ns = None;
     let judged = || {
         let (pts_shift, disp_base) = clock();
         let anchor_playhead = playhead_of(anchor_fed_pts(anchor.pts_ns, pts_shift), pts_shift, disp_base);
@@ -614,6 +600,23 @@ mod tests {
         assert_eq!(judged_clock(40 * S, 111 * S, 0), 111 * S, "a stale pre-seek position is behind it");
         assert_eq!(judged_clock(130 * S, 111 * S, 0), 130 * S, "the live playhead once it has advanced");
         assert_eq!(judged_clock(130 * S, 111 * S, 3 * S), 127 * S, "a delay keeps cues due that long");
+    }
+
+    #[test]
+    fn a_delayed_reopen_learns_the_cue_span_and_shows_the_set_at_the_delayed_clock() {
+        let _g = plx_base::testlock::serial();
+        SHARED.sub_bitmaps.lock().unwrap().clear();
+        crate::player::request_subtitle(0);
+        let playhead = 114 * S;
+        let clock = judged_clock(playhead, 111 * S, 3 * S);
+        let r = retention(playhead);
+        let mut d = Delivery { read_from: Some(106 * S), ..Delivery::new() };
+        assert_eq!(d.deliver(set(0, 110 * S + DELTA), DELTA, clock, 0, r), None);
+        assert_eq!(d.deliver(clear(0, 113 * S + DELTA), DELTA, clock, 0, r), Some(3 * S));
+        assert_eq!(shown_at(clock), Some(110 * S));
+        assert_eq!(shown_at(playhead), None);
+        crate::player::request_subtitle(-1);
+        SHARED.sub_bitmaps.lock().unwrap().clear();
     }
 
     /// **An advance judges against the subtitle clock, not the playhead** (issue #1284). Under a
@@ -982,7 +985,7 @@ mod tests {
             let cfg = ReadCfg { url: &url, offset_ns: 10_000_000_000, ordinal: 0, kbps, clock_only: true };
             let end = read_once(
                 &cfg, &SideStop::new(), &Anchor::of(0, &[0]), &mut None, &|_| 0, &|| 0,
-                &|| (0, 0), &|| retention(0), &|_| panic!("no keyframe matches"),
+                &|| (0, 0), &|| retention(0), &|_| panic!("no keyframe matches"), &|_| panic!("clock only"),
             );
             assert_eq!(end, RunEnd::Measured);
             let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap();
