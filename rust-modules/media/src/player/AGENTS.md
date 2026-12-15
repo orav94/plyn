@@ -743,7 +743,11 @@ something.
   rollback, which narrows the attempt first by the facet the refusal named, because its rebase, the next
   retry and a quality change must plan from the narrowed value. Next, a source failure after a
   picture on a library play (including Forced Direct Play) retries the same route at the intended
-  playhead at 0, 2, 5, 10 and 20 seconds. Both this retry and relay release use an unresolved
+  playhead at 0, 2, 5, 10 and 20 seconds. The exception is a remux whose side reader is up when no
+  outage is running: its first failure asks the server once to burn the subtitle at the playhead
+  (`adopt_remux_side_reader_transport_failure`). If PMS refuses the burn, the read-out follows at
+  once. If the burn gets no answer, it counts as the 0 s slot and the remux retries keep local
+  subtitles. Both this retry and relay release use an unresolved
   seek's target, then the reported clock after landing, even during Buffering. Direct plays reload locally. Progressive and HLS server
   sessions use the recovery flight to rebuild the same contract. The replacement's first picture
   stops the timer. A repeat failure before the playhead advances more than one second past the
