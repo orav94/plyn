@@ -1380,28 +1380,6 @@ pub(super) mod tests {
         let mut page = page();
         page.size = SubtitleSize::Medium;
         page.font = SubtitleFont::Inter;
-        // Temporary geometry trace for review r3.
-        for px in [36, 38, 40, 42, 44, 45, 46, 48, 50, 52, 54, 56, 64, 72] {
-            page.size = SubtitleSize::from_px(px);
-            page.position = SubtitlePosition::HIGH;
-            for background in [SubtitleBackground::Translucent, SubtitleBackground::Solid] {
-                page.background = background;
-                page.rebuild();
-                let panel = page.menu.panel_rect(&ShippedMeasure);
-                let fills = plx_ui::draw_census::capture_rrects(|| {
-                    plx_appkit::player_hud::draw_caption_sample(
-                        plx_ui::Painter::recording(), msg::settings_subtitle_style_sample(),
-                        page.size, page.position, page.tone, page.font, background, &ShippedMeasure,
-                    );
-                });
-                let sample = fills[0].rect;
-                let table = &mut page.menu.form_mut().table;
-                table.sections[0].rows.remove(Field::Background.index());
-                let six = plx_ui::popover::corner_panel(table.menu_panel_width(&ShippedMeasure), table.measured_height()).rect;
-                eprintln!("geometry {px} {background:?} seven={panel:?} six={six:?} box={sample:?} right={}", sample.x + sample.w);
-            }
-        }
-        page.size = SubtitleSize::Medium;
         let mut collisions = Vec::new();
         for background in SubtitleBackground::LADDER {
             page.background = background;
