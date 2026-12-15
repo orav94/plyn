@@ -14063,7 +14063,9 @@ impl RelayAbsence {
                 .filter(|r| r.reason != super::RelayReason::Unreachable)
                 .and_then(super::RelayNotice::of_refusal);
         }
-        if !plan.relay_closes.is_empty() || plan.relay.as_ref()?.relayed().is_some() {
+        if plan.relay_accepted_before_retry || !plan.relay_closes.is_empty()
+            || plan.relay.as_ref()?.relayed().is_some()
+        {
             self.since = None;
             return None;
         }
