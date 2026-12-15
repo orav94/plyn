@@ -5,12 +5,12 @@
 //!
 //! **The panel is the shared menu** ([`plx_ui::menu::Menu`], [`Host::Page`]): a standard table on the page's own
 //! picture as live glass, under the page's header (`‹ SUBTITLE STYLE`, whose back mark, like BACK, leaves the
-//! page). Its rows are steppers ([`RowKind::Stepper`]): Position, Size, Font, Color and Subtitle background, the saved settings, then a
+//! page). Its rows are steppers ([`RowKind::Stepper`]): Position, Size, Font, Color and Background, the saved settings, then a
 //! **Preview** section with Scene and Aspect, which only change the picture and are never saved. New options
 //! (such as an edge style) are more rows, so the list grows downwards.
 //!
 //! **Keys.** Up and Down move between the rows; Left and Right step the focused row's value (a held key walks it)
-//! and the picture follows at once; OK steps a row that is a list (Font, Color, Subtitle background, Scene, Aspect) forward. Every
+//! and the picture follows at once; OK steps a row that is a list (Font, Color, Background, Scene, Aspect) forward. Every
 //! change of a saved setting is written as it is made, through the same local transaction the pickers use
 //! ([`Txn::save_local`], one write in flight at a time; whatever changed meanwhile is written after it lands),
 //! so the page has no save button: BACK leaves. A write that fails says so in a note under the saved settings

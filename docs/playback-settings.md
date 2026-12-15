@@ -11,13 +11,13 @@ which pauses the playback first; that menu's own Size, Position, Color and Font 
 sample picture and draws a two-line sample subtitle over it exactly as the player draws a plain-text cue. At
 the top right stands a list panel, the shared menu (`ui::menu::Host::Page`): frosted live glass over the
 page's own picture, under the header `‹ SUBTITLE STYLE` (its back mark, like BACK, leaves the page). Its
-rows are steppers (`RowKind::Stepper`). **Position**, **Size**, **Font**, **Color** and **Subtitle background** come first, followed by a **Preview**
+rows are steppers (`RowKind::Stepper`). **Position**, **Size**, **Font**, **Color** and **Background** come first, followed by a **Preview**
 section with **Scene** (Auto, the default, shows the three bundled 1920x1080 pictures, Day, Night and Dusk,
 in turn through the shared `widgets::ArtCycle`, each held and then crossfaded into the next as the HUD preview
 cycles; or one of them held; or Neutral, a plain ground drawn in code, `theme::SUBTITLE_SAMPLE_GROUND`) and **Aspect** (16:9, 1.85:1, 2.00:1, 2.39:1, 4:3, the
 picture letterboxed or pillarboxed to it), which only change the picture and are never saved. Up and Down
 move between the rows; Left and Right step the focused row's value (a held key walks it), and OK steps a
-list (Font, Color, Subtitle background, Scene, Aspect) forward; the sample follows at once. The focused row wears a `‹` and a `›`
+list (Font, Color, Background, Scene, Aspect) forward; the sample follows at once. The focused row wears a `‹` and a `›`
 around its value, the one toward the end of a range dimmed.
 **Position** is the gap between the caption's last line and the screen's bottom edge, 10 to 420 px in
 10 px steps (the named Low, Middle and High are 100, 260 and 420); **Size** is the caption's px size,
@@ -35,7 +35,7 @@ that only dim the caption for HDR. A color
 cue's own inline colors still win (except an explicit white `<font color="#ffffff">`, which many SubRip files
 wrap every cue in: that is the file's default ink spelled out, so the pick still applies); styled ASS/SSA scripts keep their own colors, except that text in a style whose color is pure white (the default ink) follows the pick (signs drawn in white too), and picture subtitles (PGS, VobSub) never take a color, only a gray dims them. The style page has no subtitle on screen to judge, so it offers every color; the player's Subtitles menu, which knows the active track, says on its Style page and dims in its Color picker what that track does not take (the stored pick stays). The dark outline stays under every color.
 
-The **Subtitle background** stepper on **Subtitle style** offers None (the default,
+The **Background** stepper on **Subtitle style** offers None (the default,
 with an outline around the text), Dim (a dark box that lets some of the picture
 through) or Solid (an opaque dark box): one box behind each subtitle, around all of its lines, padded
 with the text size. Like Size and Position it reaches text subtitles only (SubRip, WebVTT and the
