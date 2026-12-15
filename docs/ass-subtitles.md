@@ -40,7 +40,7 @@ lines and 8 MiB per window, except a single line larger than that, which the ren
 draws itself is the failure notice (`sidecar::notice()`, drawn by `draw_subtitle_message`).
 
 The background pick (Settings > Audio & subtitles, `SubtitleBackground` with choices None,
-Translucent and Solid) applies to the synthesized text header. With None the header uses the
+Dim and Solid) applies to the synthesized text header. With None the header uses the
 outline-only style (`BorderStyle` 1, a transparent
 `BackColour`, `Shadow` 0; a test pins it). With a box every style is `BorderStyle` 4, libass's box behind
 the whole event: ONE rectangle around all the lines of a cue (so wrapped lines have no gap between
