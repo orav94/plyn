@@ -35,18 +35,17 @@ that only dim the caption for HDR. A color
 cue's own inline colors still win (except an explicit white `<font color="#ffffff">`, which many SubRip files
 wrap every cue in: that is the file's default ink spelled out, so the pick still applies); styled ASS/SSA scripts keep their own colors, except that text in a style whose color is pure white (the default ink) follows the pick (signs drawn in white too), and picture subtitles (PGS, VobSub) never take a color, only a gray dims them. The style page has no subtitle on screen to judge, so it offers every color; the player's Subtitles menu, which knows the active track, says on its Style page and dims in its Color picker what that track does not take (the stored pick stays). The dark outline stays under every color.
 
-**Subtitle background** is None (the default, the
-outline-only look of every earlier build), Translucent (a dark box that lets some of the picture
+The **Subtitle background** setting under **Audio & subtitles** offers None (the default,
+with an outline around the text), Translucent (a dark box that lets some of the picture
 through) or Solid (an opaque dark box): one box behind each subtitle, around all of its lines, padded
 with the text size. Like Size and Position it reaches text subtitles only (SubRip, WebVTT and the
 other text codecs, which the app styles itself); styled ASS/SSA scripts and picture subtitles keep
 their own look. A color pick colors the text and never the box, and a gray dims both. With the
 player's controls up, a boxed subtitle rises a little further than an unboxed one, so its box clears
-the control row as the text does. It is not in the player's Subtitles menu.
+the control row as the text does.
 
-**Subtitle timing**, a row in the Subtitles group of **Audio & subtitles**
-(listed once the account rows have loaded): how far a correction made with the player's Timing control
-reaches. **Per episode** (the default, what every earlier build did) keeps a correction on the episode or
+**Subtitle timing** in **Audio & subtitles** controls how far a correction made with the player’s
+Timing control reaches. The row appears after the account rows load. **Per episode** (the default, what every earlier build did) keeps a correction on the episode or
 film it was made on. **Whole show** also starts an episode that has no correction of its own at the one last
 made on another episode of the same show, for a subtitle of the same language, the same origin (in the
 video file or a separate file), the same kind (text or picture) and the same forced-ness; the Timing
