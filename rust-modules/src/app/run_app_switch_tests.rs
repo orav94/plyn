@@ -517,6 +517,7 @@ mod app_switch {
         _sink = RelayRig::install(&mut rig, RelayScript::Accepting);
         route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
         let pref = AudioEnhancements { normalize_loudness: true, boost_dialog: false };
+        plx_plex::plex::client_for(rig.sid).unwrap().set_link(plx_plex::plex::probe::Location::Local);
         serverinfo::store_for_test(rig.sid, serverinfo::Subscription::Yes, "1.43.4");
         player::restore_audio_enhancements(pref);
         rig.request();
