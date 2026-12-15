@@ -36,7 +36,7 @@ cue's own inline colors still win (except an explicit white `<font color="#fffff
 wrap every cue in: that is the file's default ink spelled out, so the pick still applies); styled ASS/SSA scripts keep their own colors, except that text in a style whose color is pure white (the default ink) follows the pick (signs drawn in white too), and picture subtitles (PGS, VobSub) never take a color, only a gray dims them. The style page has no subtitle on screen to judge, so it offers every color; the player's Subtitles menu, which knows the active track, says on its Style page and dims in its Color picker what that track does not take (the stored pick stays). The dark outline stays under every color.
 
 The **Subtitle background** stepper on **Subtitle style** offers None (the default,
-with an outline around the text), Translucent (a dark box that lets some of the picture
+with an outline around the text), Dim (a dark box that lets some of the picture
 through) or Solid (an opaque dark box): one box behind each subtitle, around all of its lines, padded
 with the text size. Like Size and Position it reaches text subtitles only (SubRip, WebVTT and the
 other text codecs, which the app styles itself); styled ASS/SSA scripts and picture subtitles keep

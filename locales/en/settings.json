@@ -976,7 +976,7 @@
     "description": "Subtitle background stepper option (the default): no box, the text keeps only its thin dark outline."
   },
   "settings.playback.subtitle_background.translucent": {
-    "value": "Translucent",
+    "value": "Dim",
     "description": "Subtitle background stepper option: a dark, partly see-through box behind each subtitle."
   },
   "settings.playback.subtitle_background.solid": {
