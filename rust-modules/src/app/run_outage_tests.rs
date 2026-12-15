@@ -579,9 +579,16 @@ mod outage {
                     && is_started(ps) == Some(true)
             });
             // The shared paused-reload preroll runs at the head of the next pump.
-            for _ in 0..2 {
+            let sample = |r: &Rig| {
+                let raw = r.app.player.session.readout().raw();
+                (raw.load.stage, raw.diag.load_completed, plx_play_feed::shared::FEED_TX.feed_allowed())
+            };
+            let mut samples = [sample(&rig); 3];
+            for next in &mut samples[1..] {
                 relay_step(&mut rig, &mut t);
+                *next = sample(&rig);
             }
+            eprintln!("replacement (stage, load_completed, feed_allowed): {samples:?}");
             assert_eq!(origin.read_stream(None, 4).len(), 4);
             let ps = &rig.app.player.session;
             if !long {
