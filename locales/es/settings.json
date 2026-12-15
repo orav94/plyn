@@ -213,7 +213,7 @@
   "settings.playback.subtitle_size.copy": "El tamaño del texto de los subtítulos. Los subtítulos de imagen y con estilo mantienen el suyo. También en Estilo, dentro del menú Subtítulos del reproductor.",
   "settings.playback.subtitle_position.copy": "A qué altura aparecen los subtítulos en la imagen. Los de imagen y con estilo mantienen su posición. También en Estilo, dentro del menú Subtítulos del reproductor.",
   "settings.playback.subtitle_color.copy": "El color del texto de los subtítulos. Los subtítulos con estilo mantienen sus colores y el texto blanco de ellos sigue tu elección; los de imagen, nunca. Los grises atenúan todos los subtítulos. También en Color, dentro del menú Subtítulos del reproductor.",
-  "settings.playback.subtitle_background": "Fondo de los subtítulos",
+  "settings.playback.subtitle_background": "Fondo",
   "settings.playback.subtitle_background.none": "Ninguno",
   "settings.playback.subtitle_background.translucent": "Translúcido",
   "settings.playback.subtitle_background.solid": "Opaco",
