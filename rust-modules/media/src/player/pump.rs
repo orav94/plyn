@@ -5830,6 +5830,92 @@ mod flight_tests {
         assert_eq!(stops, 1, "the session is stopped once: {:?}", rig.flight.stopped());
     }
 
+    /// Hold the replacement across repeated failed frames. Only the first frame may
+    /// stop rig-1 for the Range reopen. Retirement belongs to a later, accepted landing.
+    fn land_failed_range_flight(rig: &mut Rig) {
+        rig.flight.hold_answers();
+        cut_the_transport(true);
+        for _ in 0..3 {
+            rig.frame();
+            assert!(crate::route::flight_outstanding());
+            assert_eq!(crate::route::transcode_session(&rig.ps), "rig-1");
+        }
+        rig.flight.release_answers();
+        rig.flight.wait_for("the Range stop before landing", |f| f.stopped().iter().any(|s| s == "rig-1"));
+        rig.frames_until("the failed Range flight's landing", |_| !crate::route::flight_outstanding());
+    }
+
+    fn assert_range_replacement(rig: &mut Rig, epoch: Option<u32>, rejected: Option<&str>) {
+        assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
+        assert_ne!(engine_epoch(rig).expect("replacement Engine"), epoch.expect("original Engine"));
+        let new_key = crate::route::transcode_session(&rig.ps);
+        assert!(!new_key.is_empty() && new_key != "rig-1");
+        rig.flight.wait_for("Range stop and retirement", |f| {
+            f.stopped().iter().filter(|s| *s == "rig-1").count() >= 2
+        });
+        plx_base::task::drain_workers_for_test();
+        let stopped = rig.flight.stopped();
+        let stops = |key: &str| stopped.iter().filter(|s| *s == key).count();
+        assert_eq!(stops("rig-1"), 2, "{stopped:?}");
+        assert_eq!(stops(&new_key), 0, "{stopped:?}");
+        if let Some(key) = rejected {
+            assert_eq!(stops(key), 1, "{stopped:?}");
+        }
+        assert_eq!(stopped.len(), 2 + usize::from(rejected.is_some()), "{stopped:?}");
+    }
+
+    #[test]
+    fn a_failed_range_reopen_that_recovers_by_source_rebase_retires_the_old_encoder() {
+        let mut rig = Rig::new(40);
+        let epoch = engine_epoch(&mut rig);
+        land_failed_range_flight(&mut rig);
+        assert_eq!(rig.flight.decisions(), 1);
+        assert_eq!(burn_decisions(&rig), 0);
+        assert_range_replacement(&mut rig, epoch, None);
+    }
+
+    #[test]
+    fn a_failed_range_reopen_with_side_reader_retires_the_old_encoder_on_burn() {
+        let mut rig = remux_with_side_reader(40);
+        let epoch = engine_epoch(&mut rig);
+        land_failed_range_flight(&mut rig);
+        assert_eq!(burn_decisions(&rig), 1);
+        assert!(matches!(crate::route::subtitle_presenter(&rig.ps), crate::route::SubtitlePresenter::ServerBurn(_)));
+        assert_range_replacement(&mut rig, epoch, None);
+    }
+
+    #[test]
+    fn a_failed_range_reopen_after_unanswered_burn_recovers_and_retires_once_more() {
+        let mut rig = remux_with_side_reader(40);
+        let epoch = engine_epoch(&mut rig);
+        rig.flight.answer_decisions_with(b"");
+        let log = plx_base::eventlog::with_private_log(|| {
+            land_failed_range_flight(&mut rig);
+            rig.frame();
+            assert!(rig.ps.open_recovery().in_outage());
+            assert!(!crate::route::flight_outstanding(), "the burn spent slot zero");
+            assert_eq!(rig.flight.decisions(), 1);
+            assert_eq!(burn_decisions(&rig), 1);
+            assert_eq!(crate::route::subtitle_presenter(&rig.ps), crate::route::SubtitlePresenter::ClientOverRemux);
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert!(!log.contains("the server burns the subtitle"), "{log}");
+        let rejected = rig.flight.decision_sessions().pop().expect("the unanswered burn's session");
+        assert_ne!(rejected, "rig-1");
+        rig.flight.wait_for("the unused burn's stop", |f| f.stopped().contains(&rejected));
+        assert_eq!(rig.flight.stopped().iter().filter(|s| **s == rejected).count(), 1);
+
+        rig.flight.restore_decisions();
+        rig.now += 2_000;
+        rig.frame();
+        assert!(crate::route::recovery_flight_outstanding());
+        rig.frames_until("the remux rebase", |_| !crate::route::flight_outstanding());
+        assert_eq!(rig.flight.decisions(), 2);
+        assert_eq!(burn_decisions(&rig), 1);
+        assert_eq!(crate::route::subtitle_presenter(&rig.ps), crate::route::SubtitlePresenter::ClientOverRemux);
+        assert_range_replacement(&mut rig, epoch, Some(&rejected));
+    }
+
     /// How many live `/decision` lines asked the server to burn a subtitle.
     fn burn_decisions(rig: &Rig) -> usize {
         rig.flight.decision_requests().iter().filter(|r| r.contains("subtitles=burn")).count()
