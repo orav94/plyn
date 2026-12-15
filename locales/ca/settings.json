@@ -180,6 +180,7 @@
   "settings.audio.detail": "Preferències d'idioma sincronitzades amb el teu compte de Plex.",
   "settings.playback.quality": "Qualitat predeterminada",
   "settings.playback.direct_play": "Reproducció directa",
+  "settings.playback.subtitle_size": "Mida dels subtítols",
   "settings.playback.hdr_overlay": "Brillantor de la interfície en HDR",
   "settings.playback.hdr_overlay.full": "100 %",
   "settings.playback.hdr_overlay.three_quarters": "75 %",
@@ -209,7 +210,6 @@
   "settings.playback.unseated": "Tria un perfil per modificar aquesta opció",
   "settings.playback.quality.copy": "La qualitat màxima a la qual es reprodueix un vídeo. El teu servidor Plex converteix els fitxers que la superen. També es troba al menú Més del reproductor.",
   "settings.playback.direct_play.copy": "Automàtic reprodueix el fitxer original si el televisor ho permet; si no, el teu servidor Plex el converteix. Desactivat sempre el converteix. Forçar omet les comprovacions: només per diagnosticar problemes.",
-<<<<<<< HEAD
   "settings.playback.subtitle_size.copy": "La mida del text dels subtítols. Els subtítols d'imatge i els que tenen estil propi conserven la seva mida. També es troba a Estil, dins del menú Subtítols del reproductor.",
   "settings.playback.subtitle_position.copy": "A quina altura apareixen els subtítols a la imatge. Els subtítols d'imatge i els que tenen estil propi conserven la seva posició. També es troba a Estil, dins del menú Subtítols del reproductor.",
   "settings.playback.subtitle_color.copy": "El color del text dels subtítols. Els subtítols amb estil conserven els seus colors, i el text blanc que hi ha segueix l'opció triada; els d'imatge, mai. Els grisos atenuen tots els subtítols. També es troba a Color, dins del menú Subtítols del reproductor.",
@@ -218,12 +218,6 @@
   "settings.playback.subtitle_background.translucent": "Translúcid",
   "settings.playback.subtitle_background.solid": "Opac",
   "settings.playback.subtitle_background.copy": "Un requadre fosc darrere del text dels subtítols, perquè es llegeixi bé sobre una imatge clara. Els subtítols d'imatge i els que tenen estil propi conserven el seu aspecte.",
-||||||| cd41566e9
-  "settings.playback.subtitle_size.copy": "La mida del text dels subtítols. Els subtítols d'imatge i els que tenen estil propi conserven la seva mida. També es troba a Estil, dins del menú Subtítols del reproductor.",
-  "settings.playback.subtitle_position.copy": "A quina altura apareixen els subtítols a la imatge. Els subtítols d'imatge i els que tenen estil propi conserven la seva posició. També es troba a Estil, dins del menú Subtítols del reproductor.",
-  "settings.playback.subtitle_color.copy": "El color del text dels subtítols. Els subtítols amb estil conserven els seus colors, i el text blanc que hi ha segueix l'opció triada; els d'imatge, mai. Els grisos atenuen tots els subtítols. També es troba a Color, dins del menú Subtítols del reproductor.",
-=======
->>>>>>> 2e30bc15e
   "settings.playback.hdr_overlay.copy": "La brillantor dels controls i dels subtítols del reproductor amb HDR i Dolby Vision, quan el televisor els mostra molt més brillants. Redueix-la si enlluernem. El 100 % els deixa tal com estan.",
   "settings.playback.next_episode.copy": "Compte enrere de A continuació mostra un botó d'Episodi següent quan comencen els crèdits. Després dels crèdits els deixa acabar i inicia l'episodi següent. Desactivat tanca el reproductor.",
   "settings.playback.deck_press.copy": "En prémer OK, «Obre els detalls» obre la fitxa i «Reprodueix» inicia o reprèn la reproducció. Mantén premut OK per triar l'altra opció al menú.",
@@ -423,17 +417,14 @@
   "settings.playback.group_up_next": "A continuació",
   "settings.audio.group_audio": "Àudio",
   "settings.audio.group_subtitles": "Subtítols",
+  "settings.audio.group_look": "Aspecte",
   "settings.audio.group_style": "Estil",
   "settings.playback.overridden_value": "Substituïda",
   "settings.audio.page_copy": "Les preferències d'idioma de l'àudio i dels subtítols se sincronitzen amb el teu compte de Plex. Els paràmetres de reproducció pertanyen a cada perfil.",
-<<<<<<< HEAD
   "settings.playback.subtitle_timing_scope": "Sincronia dels subtítols",
   "settings.playback.subtitle_timing_scope.episode": "Per episodi",
   "settings.playback.subtitle_timing_scope.show": "Tota la sèrie",
-  "settings.playback.subtitle_timing_scope.copy": "Si una correcció de sincronia feta en un episodi també s’aplica en començar els altres episodis de la sèrie. «Tota la sèrie» comença un episodi sense corregir amb l’última correcció d’un altre episodi, per a subtítols del mateix idioma i origen. Un episodi corregit conserva la seva."
-||||||| cd41566e9
-  "settings.audio.page_copy": "Les preferències d'idioma de l'àudio i dels subtítols se sincronitzen amb el teu compte de Plex. Els paràmetres de reproducció pertanyen a cada perfil."
-=======
+  "settings.playback.subtitle_timing_scope.copy": "Si una correcció de sincronia feta en un episodi també s’aplica en començar els altres episodis de la sèrie. «Tota la sèrie» comença un episodi sense corregir amb l’última correcció d’un altre episodi, per a subtítols del mateix idioma i origen. Un episodi corregit conserva la seva.",
   "settings.subtitle_style.title": "Estil dels subtítols",
   "settings.subtitle_style.editor": "Editor d'estil",
   "settings.subtitle_style.copy": "Posició, mida, tipus de lletra i color dels subtítols de text, ajustats en una sola pàgina sobre imatges de mostra de diverses relacions d’aspecte. Els subtítols d’imatge i els que tenen estil propi conserven el seu aspecte, tot i que el gris també els atenua. També es troba a Estil, dins del menú Subtítols del reproductor.",
@@ -442,9 +433,11 @@
   "settings.playback.subtitle_size.large": "Gran",
   "settings.playback.subtitle_size.extra_large": "Molt gran",
   "settings.playback.subtitle_size.huge": "Enorme",
+  "settings.playback.subtitle_position": "Posició dels subtítols",
   "settings.playback.subtitle_position.low": "Baixa",
   "settings.playback.subtitle_position.middle": "Mitjana",
   "settings.playback.subtitle_position.high": "Alta",
+  "settings.playback.subtitle_color": "Color dels subtítols",
   "settings.subtitle_style.aspect": "Format",
   "settings.subtitle_style.preview": "Previsualització",
   "settings.subtitle_style.scene": "Escena",
@@ -458,5 +451,4 @@
   "settings.subtitle_style.font.lg_display": "LG Display (la del televisor)",
   "settings.subtitle_style.font.lg_display.short": "LG Display (TV)",
   "settings.subtitle_style.font.arimo": "Arimo (estil Arial)"
->>>>>>> 2e30bc15e
 }
