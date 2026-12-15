@@ -898,3 +898,26 @@ fn relay_carried_sidecar_must_be_the_one_the_direct_landing_restores() {
         assert!(opener.asked.lock().unwrap().is_empty());
     }
 }
+
+/// A discarded acceptance is still proof that the relay answered. Its close
+/// was sent before the PMS retry, so there is no close left on this landing.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_stream_limit_retry_remembers_the_discarded_relay_answer() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let (port, opener) = relay(accepted());
+    let discarded = RelayOutcome::NotOffered(RelayNotOffered::Audio);
+    let r = resolve(&mut ps, hd_item, |env| {
+        env.relay = relay_on(RelayFallback::Next, SECTION);
+        env.relay_port = Some(port);
+        env.relay_before_stream_limit = Some(discarded.clone());
+    });
+    assert!(opener.asked.lock().unwrap().is_empty(), "one open per resolve");
+    assert_eq!(r.plan.relay, Some(discarded));
+    assert!(r.plan.relay_toggle.is_none());
+    assert!(r.plan.relay_closes.is_empty());
+    let mut absence = RelayAbsence { since: Some(0), ..RelayAbsence::CLEAR };
+    assert_eq!(absence.land(&r.plan, RELAY_ABSENCE_MS, false), None);
+    assert_eq!(absence.since, None, "a successful open clears the old outage");
+}
