@@ -130,12 +130,19 @@ mod app_switch {
     fn parked_request_keeps_direct_play_disabled() {
         let _serial = plx_base::testlock::serial();
         let _sink;
-        let mut rig = Rig::serving_with(|r| {
-            if r.contains("/decision?") && r.contains("directPlay=0") {
-                return reload_queue(r, true);
-            }
-            queue_body(r, true).into()
-        })
+        // Both batches below must contain a decision. Park the original
+        // decision itself so Home cannot cancel it before dispatch.
+        let mut rig = Rig::serving_with_gates(
+            "lifecycle-fixture",
+            |r| {
+                if r.contains("/decision?") && r.contains("directPlay=0") {
+                    return reload_queue(r, true);
+                }
+                queue_body(r, true).into()
+            },
+            None,
+            |request| request.contains("/decision?"),
+        )
         .unwrap();
         _sink = RelayRig::install(&mut rig, RelayScript::Accepting);
         route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
