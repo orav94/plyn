@@ -1369,45 +1369,85 @@ pub(super) mod tests {
         assert_eq!((page.size, page.font), (own, SubtitleFont::Arimo));
     }
 
-    /// The added row must leave the default two-line subtitle clear even at the highest gap.
-    /// Measure the actual menu and the box the sample painter submits, including its padding.
+    /// The default sample must always be clear. At larger sizes the seventh row itself can
+    /// cover the sample. Where upstream was clear, the middle value must add no overlap over
+    /// Solid, and neither end of the stepper may grow its existing overlap.
     #[test]
     fn the_english_panel_clears_the_boxed_sample_at_every_position() {
         use plx_base::fontcov::advances::ShippedMeasure;
+        use plx_machine::machine::Measure;
         use plx_os::i18n::{language_on_this_thread_for_test, msg, Preference};
+        use SubtitleBackground::{None as Clear, Solid, Translucent};
         let _serial = plx_base::testlock::serial();
         let _en = language_on_this_thread_for_test(Preference::En);
         let mut page = page();
-        page.size = SubtitleSize::Medium;
         page.font = SubtitleFont::Inter;
         let mut collisions = Vec::new();
-        for background in SubtitleBackground::LADDER {
-            page.background = background;
+        for px in SubtitleSize::MIN_PX..=SubtitleSize::MAX_PX {
+            page.size = SubtitleSize::from_px(px);
+            let mut residuals = std::collections::BTreeMap::new();
             for position in SubtitlePosition::LADDER {
                 page.position = position;
-                page.rebuild();
-                // With no box, reserve the same padded area around the unboxed text.
-                let boxed = if background.is_default() { SubtitleBackground::Solid } else { background };
-                let fills = plx_ui::draw_census::capture_rrects(|| {
-                    plx_appkit::player_hud::draw_caption_sample(
-                        plx_ui::Painter::recording(), msg::settings_subtitle_style_sample(),
-                        page.size, position, page.tone, page.font, boxed, &ShippedMeasure,
-                    );
-                });
-                assert_eq!(fills.len(), 1);
-                let sample = fills[0].rect;
-                for field in [Field::Background, Field::Position] {
-                    page.menu.step(Event::Focused(field.key().0), &mut plx_ui::menu::no_pages);
-                    assert_eq!(page.menu.form().selected_id(), Some(&field));
-                    let panel = page.menu.panel_rect(&ShippedMeasure);
-                    let overlap = panel.intersect(sample);
-                    if overlap.w > 0.0 && overlap.h > 0.0 {
-                        collisions.push((background, field, position.gap_px(), panel, sample));
+                // Reconstruct upstream's six-row corner panel with this exact pair of readouts.
+                // At High it just touches the 48 px box. At lower gaps even larger boxes clear it.
+                let mut menu: Menu<Infallible, Field, Field> = Menu::new(Host::Page, Class::Picker, BAND);
+                menu.step(Event::ReplaceRoot { slide: None }, &mut |_| Some(style_page(&page.readouts())));
+                menu.form_mut().table.sections[0].rows.remove(Field::Background.index());
+                let six = menu.panel_rect(&ShippedMeasure);
+
+                let mut solid_overlap = [0.0; 2];
+                for background in [Solid, Clear, Translucent] {
+                    page.background = background;
+                    page.rebuild();
+                    // With no box, reserve the same padded area around the unboxed text.
+                    let boxed = if background.is_default() { Solid } else { background };
+                    let fills = plx_ui::draw_census::capture_rrects(|| {
+                        plx_appkit::player_hud::draw_caption_sample(
+                            plx_ui::Painter::recording(), msg::settings_subtitle_style_sample(),
+                            page.size, position, page.tone, page.font, boxed, &ShippedMeasure,
+                        );
+                    });
+                    assert_eq!(fills.len(), 1);
+                    let sample = fills[0].rect;
+                    let old = six.intersect(sample);
+                    for (field, limit) in [Field::Background, Field::Position].into_iter().zip(&mut solid_overlap) {
+                        page.menu.step(Event::Focused(field.key().0), &mut plx_ui::menu::no_pages);
+                        assert_eq!(page.menu.form().selected_id(), Some(&field));
+                        let panel = page.menu.panel_rect(&ShippedMeasure);
+                        let overlap = panel.intersect(sample);
+                        if old.w > 0.0 && old.h > 0.0 && page.size != SubtitleSize::Medium {
+                            continue;
+                        }
+                        let area = overlap.w * overlap.h;
+                        if background == Solid {
+                            *limit = area;
+                        }
+                        if area == 0.0 {
+                            continue;
+                        }
+                        residuals.entry((background.index(), field.index())).or_insert_with(Vec::new).push(position.gap_px());
+                        // Pin the two existing end labels' overlap to their measured bounds.
+                        // The extra row ends at y=620, 60 px below the six-row panel.
+                        let worse = match background {
+                            Clear => panel.x < 1375.0 || panel.y + panel.h > 620.0,
+                            Solid => panel.x < 1379.0 || panel.y + panel.h > 620.0,
+                            Translucent => area > *limit,
+                        };
+                        if page.size == SubtitleSize::Medium || worse {
+                            collisions.push((px, position.gap_px(), background, field, panel, sample));
+                        }
                     }
                 }
             }
+            for ((bg, field), gaps) in residuals {
+                eprintln!("{px} px {:?} {:?} overlaps at {gaps:?}", SubtitleBackground::from_index(bg), FIELDS[field]);
+            }
         }
-        assert!(collisions.is_empty(), "panel covers the English sample: {collisions:?}");
+        let width = |bg| ShippedMeasure.width_str(subtitle_background_label(bg), theme::size::LABEL, true);
+        eprintln!("middle value {} vs Solid {} px", width(Translucent), width(Solid));
+        assert!(collisions.is_empty() && width(Translucent) <= width(Solid),
+            "middle value {} vs Solid {} px, {} regressions, first: {:?}",
+            width(Translucent), width(Solid), collisions.len(), collisions.first());
     }
 
     /// **Every row, value and note of the panel fits it in every shipped language**, through the real builder
