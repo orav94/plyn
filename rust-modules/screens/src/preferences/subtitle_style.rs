@@ -1381,23 +1381,29 @@ pub(super) mod tests {
         page.size = SubtitleSize::Medium;
         page.font = SubtitleFont::Inter;
         let mut collisions = Vec::new();
-        for background in [SubtitleBackground::Translucent, SubtitleBackground::Solid] {
+        for background in SubtitleBackground::LADDER {
             page.background = background;
             for position in SubtitlePosition::LADDER {
                 page.position = position;
                 page.rebuild();
-                let panel = page.menu.panel_rect(&ShippedMeasure);
+                // With no box, reserve the same padded area around the unboxed text.
+                let boxed = if background.is_default() { SubtitleBackground::Solid } else { background };
                 let fills = plx_ui::draw_census::capture_rrects(|| {
                     plx_appkit::player_hud::draw_caption_sample(
                         plx_ui::Painter::recording(), msg::settings_subtitle_style_sample(),
-                        page.size, position, page.tone, page.font, background, &ShippedMeasure,
+                        page.size, position, page.tone, page.font, boxed, &ShippedMeasure,
                     );
                 });
                 assert_eq!(fills.len(), 1);
                 let sample = fills[0].rect;
-                let overlap = panel.intersect(sample);
-                if overlap.w > 0.0 && overlap.h > 0.0 {
-                    collisions.push((background, position.gap_px(), panel, sample));
+                for field in [Field::Background, Field::Position] {
+                    page.menu.step(Event::Focused(field.key().0), &mut plx_ui::menu::no_pages);
+                    assert_eq!(page.menu.form().selected_id(), Some(&field));
+                    let panel = page.menu.panel_rect(&ShippedMeasure);
+                    let overlap = panel.intersect(sample);
+                    if overlap.w > 0.0 && overlap.h > 0.0 {
+                        collisions.push((background, field, position.gap_px(), panel, sample));
+                    }
                 }
             }
         }
