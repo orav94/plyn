@@ -5718,14 +5718,46 @@ mod flight_tests {
         assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
     }
 
-    /// **The same drop with no side reader is the failure read-out.** Nothing is rebuilt and the
-    /// encoder is not stopped: no range reopen started a second transcoder.
+    /// A provisional burn got no decision. The next outage slot retries the
+    /// remux with local subtitles, without a second burn or an immediate retry.
+    #[test]
+    fn an_unanswered_burn_spends_the_first_outage_slot_and_keeps_local_subtitles() {
+        let mut rig = remux_with_side_reader(40);
+        rig.flight.answer_decisions_with(b"");
+        let log = plx_base::eventlog::with_private_log(|| {
+            cut_the_transport(false);
+            rig.frame();
+            assert!(crate::route::flight_outstanding());
+            rig.frames_until("the unanswered burn", |_| !crate::route::flight_outstanding());
+            rig.frame();
+            assert!(rig.ps.open_recovery().in_outage());
+            assert_eq!(rig.flight.decisions(), 1);
+            assert_eq!(burn_decisions(&rig), 1);
+            assert_eq!(crate::route::subtitle_presenter(&rig.ps), crate::route::SubtitlePresenter::ClientOverRemux);
+            assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
+            rig.now += 2_000;
+            rig.frame();
+            rig.flight.wait_for("the first remux retry", |f| f.decisions() >= 2);
+            assert_eq!(rig.flight.decisions(), 2);
+            assert_eq!(burn_decisions(&rig), 1);
+            assert!(rig.flight.decision_requests()[1].contains(PLAYHEAD_OFFSET));
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert!(!log.contains("the server burns the subtitle"), "{log}");
+        assert!(!log.contains("no rung left"), "{log}");
+    }
+
+    /// Without a side reader the outage can expire without a replacement.
+    /// No range reopen started a second transcoder, so the encoder stays up.
     #[test]
     fn a_remux_that_dies_without_the_side_reader_is_the_failure_read_out() {
         let mut rig = Rig::new(40);
         let epoch = engine_epoch(&mut rig);
         let log = plx_base::eventlog::with_private_log(|| {
             cut_the_transport(false);
+            rig.frame();
+            assert!(rig.ps.open_recovery().in_outage());
+            rig.now += crate::player::recovery::OUTAGE_BOUND_MS;
             rig.frame();
             rig.frame();
             std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
@@ -5762,13 +5794,19 @@ mod flight_tests {
             FEED_SHARED.seen_frame.store(true, Release);
             FEED_SHARED.demux_io_failed.store(true, Release);
             rig.frame();
+            assert!(rig.ps.open_recovery().in_outage());
+            rig.flight.wait_for("the burned stream's outage retry", |f| f.decisions() > decisions);
+            rig.now += crate::player::recovery::OUTAGE_BOUND_MS;
+            rig.frame();
             rig.frame();
             std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
         });
         assert!(log.contains("open recovery: no rung left"), "{log}");
         assert_eq!(log.matches("the server burns the subtitle from here").count(), 0, "{log}");
         assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error, "{log}");
-        assert_eq!(rig.flight.decisions(), decisions, "the second failure asks for no further rebuild");
+        assert_eq!(rig.flight.decisions(), decisions + 1, "only the outage's same-route rebase");
+        let retry = &rig.flight.decision_requests()[decisions];
+        assert!(retry.contains("subtitles=burn") && retry.contains("subtitleStreamID=77"), "{retry}");
         let now = engine_epoch(&mut rig);
         assert!(now.is_none() || now == epoch, "nothing is reloaded: {now:?}");
     }
@@ -5781,8 +5819,11 @@ mod flight_tests {
         let mut rig = Rig::new(40);
         cut_the_transport(true);
         rig.frame();
-        assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
         rig.flight.wait_for("the failed reopen's stop", |f| f.stopped().iter().any(|s| s == "rig-1"));
+        assert!(rig.ps.open_recovery().in_outage());
+        rig.now += crate::player::recovery::OUTAGE_BOUND_MS;
+        rig.frame();
+        assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
         let stops = rig.flight.stopped().into_iter().filter(|s| s == "rig-1").count();
         assert_eq!(stops, 1, "the session is stopped once: {:?}", rig.flight.stopped());
     }
