@@ -33,6 +33,19 @@ mod app_switch {
             route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
         }
         rig.request_at(resume);
+        let trace = |rig: &Rig| {
+            let requests = rig.requests.lock().unwrap().iter().map(|req| {
+                if req.contains("closeResourceSession=1") { "close" }
+                else if req.contains("/decision?") { "decision" }
+                else if req.contains("/playQueues") { "queue" }
+                else if req.contains("/library/metadata/") { "metadata" }
+                else if req.contains("/:/timeline") { "timeline" }
+                else { "other" }
+            }).collect::<Vec<_>>();
+            eprintln!("interrupted resume={resume} relayed={relayed} requests={requests:?} opens={} closes={}",
+                relay.opens().len(), relay.closes().len());
+        };
+        trace(&rig);
         rig.accept_start();
         assert!(route::play_pending());
         let mut t = 16;
@@ -41,6 +54,7 @@ mod app_switch {
         rig.release.send(()).unwrap();
         poll_until("the abandoned plan did not close", || {
             backgrounded_iteration(&mut rig.app, &mut t);
+            if t == 16 * 201 { trace(&rig); }
             if relayed {
                 !relay.closes().is_empty()
             } else {
