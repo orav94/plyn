@@ -350,9 +350,16 @@ pub(super) fn clear_engine_for_play(
     }
 }
 
-<<<<<<< HEAD
 /// A play from a scenario (including Watch) has no page return spot.
 pub(crate) fn play_feature(app: &mut App, play: plx_screens::registry::PlayIntent, resume_ns: i64) -> bool {
+    let _gate = super::run::ExtensionGateGuard::enter(&mut *app.extension, &mut app.pending_extension_play);
+    if !super::run::admit_door_play(&mut app.pages, false, crate::app::clock::now(), || {
+        Some(super::PendingExtensionPlay::Intent {
+            play: play.clone(), resume_ns, ret: None, hud_ms: HUD_LINGER_MS,
+        })
+    }) {
+        return false;
+    }
     play_feature_with(&mut app.player.session, &mut app.adapters.player, &mut app.pages,
         &mut app.runtime.bridge(&mut app.bridge), &mut super::playback::LivePlaybackResources,
         play, resume_ns, HUD_LINGER_MS, None)
@@ -400,8 +407,8 @@ fn refuse_overdue_play(
 ) {
     ps.native_start_refused = Some(plx_media::route::StartRefusal::LoadTimeout);
     super::playback::enter_player(pages, bridge, super::playback::Origin::Here, ret);
-||||||| cd41566e9
-=======
+}
+
 fn drain_taken_held_feature(
     held: HeldFeature,
     ps: &mut plx_media::route::PlaybackSession,
@@ -423,7 +430,11 @@ fn drain_taken_held_feature(
         return;
     }
     drop(gate);
-    if !request_play_intent(ps, bridge.metadata_mut(), &held.play) {
+    if plx_media::player::preview::load_overdue() {
+        refuse_overdue_play(ps, pages, bridge, held.ret);
+        return;
+    }
+    if !request_play_intent(ps, bridge.metadata_mut(), &held.play, held.resume_ns) {
         return;
     }
     start_playback(
@@ -436,7 +447,6 @@ fn drain_taken_held_feature(
         pages,
         bridge,
     );
->>>>>>> 2e30bc15e
 }
 
 fn drain_held_feature(app: &mut App) {
@@ -450,37 +460,6 @@ fn drain_held_feature(app: &mut App) {
     }
     let held = HELD_FEATURE.with(|slot| slot.borrow_mut().take());
     let Some(held) = held else { return };
-<<<<<<< HEAD
-    let mut bridge = app.runtime.bridge(&mut app.bridge);
-    if overdue {
-        refuse_overdue_play(&mut app.player.session, &mut app.pages, &mut bridge, held.ret);
-        return;
-    }
-    if !request_play_intent(&mut app.player.session, bridge.metadata_mut(), &held.play, held.resume_ns) {
-        return;
-    }
-    start_playback(
-        &mut app.player.session,
-        &mut app.adapters.player,
-        held.resume_ns,
-        super::playback::Origin::Here,
-        held.hud_ms,
-        held.ret,
-        &mut app.pages,
-||||||| cd41566e9
-    let mut bridge = app.runtime.bridge(&mut app.bridge);
-    if !request_play_intent(&mut app.player.session, bridge.metadata_mut(), &held.play) {
-        return;
-    }
-    start_playback(
-        &mut app.player.session,
-        &mut app.adapters.player,
-        held.resume_ns,
-        super::playback::Origin::Here,
-        held.hud_ms,
-        held.ret,
-        &mut app.pages,
-=======
     let App { runtime, bridge, player, adapters, pages, extension, pending_extension_play, .. } = app;
     let mut bridge = runtime.bridge(bridge);
     drain_taken_held_feature(
@@ -488,7 +467,6 @@ fn drain_held_feature(app: &mut App) {
         &mut player.session,
         &mut adapters.player,
         pages,
->>>>>>> 2e30bc15e
         &mut bridge,
         &mut **extension,
         pending_extension_play,
@@ -866,48 +844,10 @@ fn content_command(app: &mut ScreenCommandApp<'_, '_>, source: MachineId, reques
                     return AppCommandOutcome::Refused;
                 }
                 app.theme_music.stop_immediate();
-                let hud_ms = if crate::dev::scenarios::detailplay_forces_headless_hud() {
-                    HUD_HEADLESS_MS
-                } else {
-                    HUD_LINGER_MS
-                };
                 if !play_feature_with(&mut app.player.session, &mut app.adapters.player, app.pages,
                     app.bridge, &mut super::playback::LivePlaybackResources, play, resume_ns, hud_ms, Some(ret)) {
                     return AppCommandOutcome::Refused;
                 }
-<<<<<<< HEAD
-||||||| cd41566e9
-                // The PAGE decided which item; the LOOP performs the request, because
-                // `route::request_play` takes the playback session's `&mut` and a screen is only
-                // ever shown the frame's publication (§2.2). A refusal (a PMS/native route
-                // transition still owns the reducer) leaves the page exactly where it was, which
-                // is what the page's own discarded `started` bool used to decide.
-                // Held-feature drain uses this same helper: a trailer Play pressed while a
-                // preview still occupies must install the Info-card descriptor too.
-                if !request_play_intent(&mut app.player.session, app.bridge.metadata_mut(), &play) { return AppCommandOutcome::Refused; }
-                // The page's own `ReturnState` rides the push, so BACK out of the playback finds
-                // the spot the Play was pressed from. It was `Trail::set_top_spot` plus a
-                // second, hand-written `NavOp::Push` after the fact.
-                start_playback(&mut app.player.session, &mut app.adapters.player, resume_ns,
-                    super::playback::Origin::Here,
-                    if crate::dev::scenarios::detailplay_forces_headless_hud() { HUD_HEADLESS_MS } else { HUD_LINGER_MS },
-                    Some(ret), &mut app.pages, &mut app.bridge);
-=======
-                // The PAGE decided which item; the LOOP performs the request, because
-                // `route::request_play` takes the playback session's `&mut` and a screen is only
-                // ever shown the frame's publication (§2.2). A refusal (a PMS/native route
-                // transition still owns the reducer) leaves the page exactly where it was, which
-                // is what the page's own discarded `started` bool used to decide.
-                // Held-feature drain uses this same helper: a trailer Play pressed while a
-                // preview still occupies must install the Info-card descriptor too.
-                if !request_play_intent(&mut app.player.session, app.bridge.metadata_mut(), &play) { return AppCommandOutcome::Refused; }
-                // The page's own `ReturnState` rides the push, so BACK out of the playback finds
-                // the spot the Play was pressed from. It was `Trail::set_top_spot` plus a
-                // second, hand-written `NavOp::Push` after the fact.
-                start_playback(&mut app.player.session, &mut app.adapters.player, resume_ns,
-                    super::playback::Origin::Here, hud_ms,
-                    Some(ret), &mut app.pages, &mut app.bridge);
->>>>>>> 2e30bc15e
             }
             ContentReq::PreviewStart { sid, rk, part, vcodec, acodec, title } => {
                 if !super::run::admit_door_play(app.pages, true, now, || None) {
@@ -3318,7 +3258,6 @@ mod failed_pick_tests {
     }
 }
 
-<<<<<<< HEAD
 #[cfg(all(test, feature = "sim", feature = "play-feed"))]
 mod trailer_doors {
     use super::*;
@@ -3435,8 +3374,9 @@ mod trailer_doors {
             assert!(!preview::occupies() && route::play_pending());
             assert!(HELD_FEATURE.with(|slot| slot.borrow().is_none()));
         });
-||||||| cd41566e9
-=======
+    }
+}
+
 #[cfg(test)]
 mod extension_door_tests {
     use super::*;
@@ -3714,6 +3654,5 @@ mod extension_door_tests {
         plx_media::player::preview::restore_trailer_autoplay(true);
         HELD_FEATURE.with(|s| *s.borrow_mut() = None);
         plx_plex::plex::reset_servers_for_test();
->>>>>>> 2e30bc15e
     }
 }

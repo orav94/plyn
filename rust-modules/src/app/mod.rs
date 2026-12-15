@@ -187,6 +187,12 @@ pub(crate) enum PendingExtensionPlay {
         rk: String,
         version: Option<plx_plex::plex::MediaId>,
     },
+    Shuffle {
+        sid: plx_plex::plex::ServerId,
+        page: String,
+        rk: String,
+    },
+    ShuffleWait(input::MenuPlayAwait),
     ShowSeasonHero {
         sid: plx_plex::plex::ServerId,
         transient: Option<deeplink::TransientPreflight>,
@@ -214,6 +220,8 @@ impl PendingExtensionPlay {
     pub(crate) fn parked_sid(&self) -> Option<plx_plex::plex::ServerId> {
         match self {
             Self::QueueRow { row, .. } => Some(row.sid),
+            Self::Shuffle { sid, .. } => Some(*sid),
+            Self::ShuffleWait(wait) => Some(wait.sid()),
             Self::ShowSeasonHero { sid, transient: None, .. } if sid.is_set() => Some(*sid),
             _ => None,
         }

@@ -471,22 +471,12 @@ impl MenuPlayAwait {
         self.from_companion
     }
 
-<<<<<<< HEAD
     /// The wait a Shuffle press arms (`apply_item_action`): `ticket` is the queue being asked for,
     /// and `page` the show whose page a press with no queue lands on.
     pub(crate) fn for_shuffle(sid: plx_plex::plex::ServerId, page: String, ticket: super::shuffle::Ticket, hud_ms: u32, now: u32) -> Self {
         Self { phase: MenuPlayPhase::Shuffle(ticket), ..Self::new(sid, page, None, hud_ms, now) }
     }
 
-    #[cfg(feature = "devtriggers")]
-    pub(super) fn for_api(sid: plx_plex::plex::ServerId, rk: String, now: u32) -> Self {
-        Self { api: true, hud_ms: plx_screens::player::input::HUD_HEADLESS_MS, ..Self::for_link(sid, rk, false, now) }
-||||||| cd41566e9
-    #[cfg(feature = "devtriggers")]
-    pub(super) fn for_api(sid: plx_plex::plex::ServerId, rk: String, now: u32) -> Self {
-        Self { api: true, hud_ms: plx_screens::player::input::HUD_HEADLESS_MS, ..Self::for_link(sid, rk, false, now) }
-=======
-    #[cfg(test)]
     pub(crate) fn sid(&self) -> plx_plex::plex::ServerId {
         self.sid
     }
@@ -494,7 +484,6 @@ impl MenuPlayAwait {
     pub(crate) fn outlasting_player(mut self) -> Self {
         self.outlasts_player = true;
         self
->>>>>>> 2e30bc15e
     }
 
     #[cfg(feature = "devtriggers")]
@@ -734,6 +723,14 @@ pub(crate) unsafe fn menu_play_tick_with(
         match ticket.poll() {
             super::shuffle::Poll::Asking if !expired => return, // still asking — try again next frame
             super::shuffle::Poll::Landed => {
+                // Recheck admission just like a season landing. Retain the settled ticket
+                // through consent so resuming neither posts nor shuffles the queue again.
+                if !super::run::admit_door_play(pages, false, now, || {
+                    Some(super::PendingExtensionPlay::ShuffleWait(wait.clone()))
+                }) {
+                    *menu_play_await = None;
+                    return;
+                }
                 if !play_door_open(ps, pa, pages, bridge, menu_play_await, (sid, expect, stay_on_miss), expired) {
                     return;
                 }
@@ -1482,6 +1479,11 @@ pub(super) unsafe fn apply_item_action<R: super::playback::PlaybackResources>(
         // on is the show: a season tab's show, else the row's own key (a show card, the show page).
         Action::Shuffle(rk) => {
             let page = season.as_ref().map_or_else(|| rk.clone(), |(show, _)| show.clone());
+            if !super::run::admit_door_play(pages, false, now, || {
+                Some(super::PendingExtensionPlay::Shuffle { sid, page: page.clone(), rk: rk.clone() })
+            }) {
+                return;
+            }
             retire_menu_play_await(menu_play_await);
             *menu_play_await = Some(MenuPlayAwait::for_shuffle(sid, page, super::shuffle::ask(sid, &rk), HUD_LINGER_MS, now));
         }
@@ -1544,36 +1546,6 @@ pub(super) unsafe fn apply_item_action<R: super::playback::PlaybackResources>(
                 version: None,
                 show_rk: String::new(),
             };
-<<<<<<< HEAD
-            // Opening the menu only began abandonment. Use the page's own hold and refusal.
-            super::content::play_feature_with(ps, pa, pages, bridge, playback.0, intent, 0, HUD_LINGER_MS, None);
-||||||| cd41566e9
-            // A press-and-hold context menu can reach here within the same beat as opening it,
-            // which only STARTED the open preview's abandonment (`ContentReq::ItemMenu`'s own
-            // `halt_preview`) — its Load thread may still hold the engine installed. Starting a
-            // second Load against that installed engine hits the double-start conflict guard and
-            // silently refuses instead of playing, exactly the ordinary Play path's own race
-            // (`ContentReq::Play` in `app::content`), so this takes the same hold-until-released
-            // path rather than calling `request_play`/`start_playback_with` directly.
-            if !super::content::clear_engine_for_play(ps, pa, super::bridge::player(pages).is_some()) {
-                super::content::hold_feature(intent, 0, None);
-                return;
-            }
-            if !super::content::request_play_intent(ps, bridge.metadata_mut(), &intent) {
-                return;
-            }
-            super::playback::start_playback_with(
-                ps,
-                pa,
-                0,
-                Origin::Here,
-                HUD_LINGER_MS,
-                None,
-                pages,
-                bridge,
-                playback.0,
-            );
-=======
             if !super::run::admit_door_play(pages, false, now, || {
                 Some(super::PendingExtensionPlay::Intent {
                     play: intent.clone(),
@@ -1584,32 +1556,8 @@ pub(super) unsafe fn apply_item_action<R: super::playback::PlaybackResources>(
             }) {
                 return;
             }
-            // A press-and-hold context menu can reach here within the same beat as opening it,
-            // which only STARTED the open preview's abandonment (`ContentReq::ItemMenu`'s own
-            // `halt_preview`) — its Load thread may still hold the engine installed. Starting a
-            // second Load against that installed engine hits the double-start conflict guard and
-            // silently refuses instead of playing, exactly the ordinary Play path's own race
-            // (`ContentReq::Play` in `app::content`), so this takes the same hold-until-released
-            // path rather than calling `request_play`/`start_playback_with` directly.
-            if !super::content::clear_engine_for_play(ps, pa, super::bridge::player(pages).is_some()) {
-                super::content::hold_feature(intent, 0, None);
-                return;
-            }
-            if !super::content::request_play_intent(ps, bridge.metadata_mut(), &intent) {
-                return;
-            }
-            super::playback::start_playback_with(
-                ps,
-                pa,
-                0,
-                Origin::Here,
-                HUD_LINGER_MS,
-                None,
-                pages,
-                bridge,
-                playback.0,
-            );
->>>>>>> 2e30bc15e
+            // Opening the menu only began abandonment. Use the page's own hold and refusal.
+            super::content::play_feature_with(ps, pa, pages, bridge, playback.0, intent, 0, HUD_LINGER_MS, None);
         }
     }
 }
@@ -1619,14 +1567,12 @@ pub(super) unsafe fn apply_item_action<R: super::playback::PlaybackResources>(
 mod menu_play_season_tests;
 
 #[cfg(test)]
-<<<<<<< HEAD
 #[path = "menu_play_shuffle_tests.rs"]
 mod menu_play_shuffle_tests;
-||||||| cd41566e9
-=======
+
+#[cfg(test)]
 #[path = "menu_play_wait_tests.rs"]
 mod menu_play_wait_tests;
->>>>>>> 2e30bc15e
 
 #[cfg(all(test, feature = "sim"))]
 #[path = "item_menu_player_return_tests.rs"]
