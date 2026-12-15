@@ -49,9 +49,9 @@ fn text_native(style: &TextStyle, cues: &[Cue]) -> Native {
             cue.style, cue.body
         ));
     }
-    let mut native = native_with(&[], &script);
+    let mut native = Native::open_data(&[], script.as_bytes(), 1, Some(style.font)).expect("a text renderer");
     assert!(native.set_wrap_unicode(true));
-    assert!(native.set_line_spacing(text_style::line_spacing(style.scale())));
+    assert!(native.set_line_spacing(text_style::line_spacing_for(style.scale(), style.font)));
     native
 }
 
@@ -671,8 +671,13 @@ fn painted(rects: &[Rect]) -> (i32, i32, i32, i32) {
 #[ignore = "requires the pinned native host libass artifact and packaged fonts"]
 fn native_a_background_is_one_box_behind_the_cue_and_leaves_the_ink_where_it_was() {
     let cues = [cue("Hxg and a longer first line\nShort")];
-    for size in SIZES {
-        let plain = style(size, SubtitlePosition::Low);
+    let preset_styles = SIZES.map(|size| style(size, SubtitlePosition::LOW));
+    let arimo = TextStyle {
+        font: SubtitleFont::Arimo,
+        ..style(SubtitleSize::from_px(39), SubtitlePosition::from_gap_px(130))
+    };
+    for plain in preset_styles.into_iter().chain([arimo]) {
+        let size = plain.size;
         let bare = text_frame(&plain, &cues);
         let bands = fill_bands(&bare);
         assert_eq!(bands.len(), 2, "{size:?}: two lines");
@@ -740,7 +745,7 @@ fn native_a_yellow_pick_colours_the_ink_and_not_the_box() {
 fn native_a_hard_space_cue_draws_no_box() {
     for background in SubtitleBackground::LADDER {
         for size in SIZES {
-            let picks = TextStyle { background, ..style(size, SubtitlePosition::Low) };
+            let picks = TextStyle { background, ..style(size, SubtitlePosition::LOW) };
             let clear = text_ass::convert("<P Class=ENCC>&nbsp;</P>", TextDialect::Sami).expect("a clear packet is an event");
             let rects = text_frame(&picks, &[Cue { style: text_ass::style_name(clear.align), body: clear.body }]);
             assert!(pixels(&rects).all(|(_, _, px)| px[3] == 0), "{size:?} {background:?}: a hard-space cue is invisible");
@@ -819,12 +824,12 @@ fn native_the_background_restyles_a_text_track_live_and_leaves_an_authored_one_a
 #[ignore = "requires the pinned native host libass artifact and packaged fonts"]
 fn native_hud_up_a_lifted_box_clears_the_transport_controls() {
     for band in [HudBand::CLASSIC, HudBand::from_controls_top(700.0)] {
-        for position in POSITIONS {
+        for position in POSITIONS.into_iter().chain([SubtitlePosition::from_gap_px(70)]) {
             for size in SIZES {
                 let picks = TextStyle { background: SubtitleBackground::Solid, ..style(size, position) };
                 let (_, _, _, bottom) = painted(&text_frame(&picks, &[cue("Hxg")]));
-                let lifted = bottom as f32 - band.lift - text_style::box_reach(&picks);
-                let anchor = text_style::bottom_anchor_y(position) - band.lift;
+                let lifted = bottom as f32 - band.lift_for(position) - text_style::box_reach(&picks);
+                let anchor = text_style::bottom_anchor_y(position) - band.lift_for(position);
                 assert!(lifted <= anchor + 1.0, "{size:?} {position:?}: the lifted box ends at {lifted}, the lifted line box at {anchor}");
                 assert!(lifted <= band.controls_top_y, "{size:?} {position:?}: the lifted box ends at {lifted}, controls start at {}", band.controls_top_y);
             }

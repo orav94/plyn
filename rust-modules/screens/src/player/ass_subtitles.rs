@@ -234,7 +234,7 @@ fn frame_geometry(
 
 /// How far (vertical px, negative is up) each region of a Text-origin frame moves while the HUD is
 /// up (`lift`); an authored frame never moves. `regions` are `(y, height)` in frame pixels. Plan §2.4:
-/// - every active cue bottom-aligned: all regions move by the band's fixed `lift`, and by the `rise` that
+/// - every active cue bottom-aligned: all regions move by the band's `lift_for(position)`, and by the `rise` that
 ///   clears an open section (zero with none), plus a boxed style's box reach below its line box
 ///   (`text_style::box_reach`, zero with no background) as far as the safe area's top allows;
 /// - no bottom cue: nothing moves;
@@ -314,18 +314,12 @@ fn lift_dys(
     let position = style.position;
     let height = (moving_bottom(regions, dys).unwrap_or(top) - top) as f32;
     let rise = HudBand::clear_rise(band.rise_for(position), band.rest_limit(position), height);
-<<<<<<< HEAD
     // A boxed cue rises by its box's reach below the line box too, so the box clears the control row
     // the ink clears (0 with no box), but never so far that the block's top crosses the safe area's top
     // it would not cross without it (a band at the highest row top a HUD may report).
-    let base = band.lift + rise;
+    let base = band.lift_for(position) + rise;
     let reach = reach.min((top as f32 - base - text_style::CAPTION_SAFE_TOP_Y).max(0.0));
     let lift = (base + reach).min(top.max(0) as f32);
-||||||| cd41566e9
-    let lift = (band.lift + rise).min(top.max(0) as f32);
-=======
-    let lift = (band.lift_for(position) + rise).min(top.max(0) as f32);
->>>>>>> 2e30bc15e
     for dy in dys.iter_mut().filter(|d| **d != 0.0) {
         *dy = -lift;
     }
@@ -475,7 +469,6 @@ mod tests {
         }
     }
 
-<<<<<<< HEAD
     /// A boxed cue rises by the lift and its box's reach below the line box, so the box ends where an
     /// unboxed line box would; with no background the lift is exactly the band's.
     #[test]
@@ -483,7 +476,7 @@ mod tests {
         use plx_plex::plex::session::SubtitleBackground;
         for size in SubtitleSize::LADDER {
             for background in SubtitleBackground::LADDER {
-                let style = TextStyle { background, ..style(size, SubtitlePosition::Low) };
+                let style = TextStyle { background, ..style(size, SubtitlePosition::LOW) };
                 let reach = text_style::box_reach(&style);
                 assert_eq!(reach == 0.0, background == SubtitleBackground::None, "{size:?} {background:?}");
                 let dys = dys_of(ass::Origin::Text(style), true, &[line_at(style, 0)], BOTTOM);
@@ -521,7 +514,7 @@ mod tests {
                         for aligns in [TOP_AND_BOTTOM, UNKNOWN_ALIGNS] {
                             assert_eq!(
                                 dys_of(text(style), true, &[top_cue, block], aligns),
-                                [0.0, -(HudBand::CLASSIC.lift + reach)],
+                                [0.0, -(HudBand::CLASSIC.lift_for(position) + reach)],
                                 "{background:?} {position:?} {size:?} {lines} lines {aligns:?}"
                             );
                         }
@@ -560,25 +553,18 @@ mod tests {
                     let block = boxed_block(style, text_style::CAPTION_ANCHOR_LINES as i32);
                     let dy = dys_in(band, text(style), true, &[block], BOTTOM)[0];
                     let lifted = block.0 as f32 + dy;
-                    let without_box = block.0 as f32 - band.lift;
+                    let without_box = block.0 as f32 - band.lift_for(position);
                     assert!(lifted >= without_box.min(text_style::CAPTION_SAFE_TOP_Y),
                         "{background:?} {position:?} {size:?}: the block's top rises to {lifted}");
-                    assert!(-dy >= band.lift.min(block.0 as f32), "{background:?} {position:?} {size:?}: it still rises by the band's lift");
+                    assert!(-dy >= band.lift_for(position).min(block.0 as f32), "{background:?} {position:?} {size:?}: it still rises by the band's lift");
                 }
             }
         }
     }
 
-    /// A band that is not classic's lifts a bottom block by ITS lift: exactly the band's
-    /// difference more than classic's, at every position and size.
-||||||| cd41566e9
-    /// A band that is not classic's lifts a bottom block by ITS lift: exactly the band's
-    /// difference more than classic's, at every position and size.
-=======
     /// A band that is not classic's lifts a bottom block by ITS lift (plus, for a pick below Low, the
     /// distance to Low's line): exactly the band's difference more than classic's, at every position
     /// and size.
->>>>>>> 2e30bc15e
     #[test]
     fn bottom_cues_rise_exactly_the_bands_lift_for_a_non_classic_band() {
         let band = HudBand::from_controls_top(700.0);

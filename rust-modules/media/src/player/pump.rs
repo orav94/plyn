@@ -632,7 +632,7 @@ fn refused_native_audio(ps: &crate::route::PlaybackSession) -> Option<plx_os::de
 /// A named refusal and a stall both consume the native audio edge once. The driver
 /// supplies a writer for a named refusal and a no-op for a stall. A clean rescue
 /// counts one proof at the first picture without touching the edge. The return
-/// value says whether a write was queued and never affects the recovery decision.
+/// value says whether the learner changed and never affects the recovery decision.
 fn confirm_refusal(
     ps: &mut crate::route::PlaybackSession,
     facet: &plx_os::devcaps::Facet,
@@ -1510,7 +1510,11 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // A worker may publish a more specific terminal code immediately before this generic Release
     // flag. Acquire is the matching hand-off; the failure derivation can then report the transaction cause
     // instead of racing it into the generic producer bucket.
-<<<<<<< HEAD
+    // A remux whose side reader is up died with the reader. The burn rebuild is the answer
+    // for that failure; the ladder must not also fail the Engine while the rebuild is queued
+    // or in flight. Held across the `demux_failed` arm below, which a cold open (no frames yet)
+    // would otherwise take.
+    let mut burn_owns_transport = false;
     let early = ps.readout().early_end_pending();
     if early || ps.readout().raw().flags.demux_io_failed {
         if early {
@@ -1525,51 +1529,30 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
             // viewer gets PlaybackInterrupted even without an AVIO error.
             pa.feed_command(FeedCommand::NoteFailure(FailureFlag::DemuxIoFailed));
         }
-||||||| cd41566e9
-    if ps.readout().raw().flags.demux_io_failed {
-=======
-    // A remux whose side reader is up died with the reader. The burn rebuild is the answer
-    // for that failure; the ladder must not also fail the Engine while the rebuild is queued
-    // or in flight. Held across the `demux_failed` arm below, which a cold open (no frames yet)
-    // would otherwise take.
-    let mut burn_owns_transport = false;
-    if ps.readout().raw().flags.demux_io_failed {
->>>>>>> 2e30bc15e
         if crate::route::preview_request(ps) {
             finish_preview_open_failure(ps, pa);
             return;
         }
-<<<<<<< HEAD
-        let loading = ps.readout().raw().load.loading();
-        let refusal = if early { super::recovery::LoadRefusal::SourceFailed } else { source_refusal(ps) };
-        let run = recover_failed_open(ps, loading, now, refusal, None, "");
-        finish_open_recovery(ps, pa, run);
-        return;
-||||||| cd41566e9
-        let loading = ps.readout().raw().load.loading();
-        let run = recover_failed_open(ps, loading, source_refusal(ps), None, "");
-        if let OpenRecoveryRun::DecodeInApp { offset_ns } = run {
-            decode_in_app(ps, pa, offset_ns);
-        }
-        return;
-=======
         // A Range reopen of this server transcode failed. The reopen is a fresh GET of the
         // same start URL, and PMS starts another transcoder for its `session` even when it
         // answers the Range with 200. Stop that session before the failure is answered.
         if ps.attempt_view().facts().transport_reopen_failed == Some(true) {
             crate::route::stop_failed_reopen_session(ps);
         }
-        if crate::route::adopt_remux_side_reader_transport_failure(ps) {
+        // Only the remux transport can ask for a burn. An early EOS alone, a
+        // lost relay and a source outage already being retried belong to the ladder.
+        if ps.readout().raw().flags.demux_io_failed
+            && !crate::route::is_relayed(ps)
+            && !ps.open_recovery().in_outage()
+            && crate::route::adopt_remux_side_reader_transport_failure(ps)
+        {
             burn_owns_transport = true;
         } else {
             let loading = ps.readout().raw().load.loading();
-            let run = recover_failed_open(ps, loading, source_refusal(ps), None, "");
-            if let OpenRecoveryRun::DecodeInApp { offset_ns } = run {
-                decode_in_app(ps, pa, offset_ns);
-            }
+            let run = recover_failed_open(ps, loading, now, source_refusal(ps), None, "");
+            finish_open_recovery(ps, pa, run);
             return;
         }
->>>>>>> 2e30bc15e
     }
     if !burn_owns_transport && ps.readout().raw().flags.demux_failed && ps.readout().raw().frames == 0 {
         if crate::route::preview_request(ps) {
@@ -4291,7 +4274,7 @@ mod flight_tests {
     /// the replacement Engine has shown a picture.
     fn convert_stalled_dts(rig: &mut Rig) {
         rig.flight.begin_attempt(&rig.ps);
-        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
+        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals());
         assert!(start.audio_supports("dca", 6));
         FlightRig::plan_on(&mut rig.ps, start);
         FlightRig::declare_audio(&mut rig.ps, "dca", 6);
@@ -4321,44 +4304,14 @@ mod flight_tests {
         convert_stalled_dts(&mut rig);
         first_picture(&mut rig);
 
-<<<<<<< HEAD
         let rows = recorded_refusals();
         assert_eq!(rows.len(), 1, "{rows:?}");
-        assert!(!rows[0].applies(), "one stall taught the install: {rows:?}");
+        assert!(!rows[0].applies(), "one stall changed the next start: {rows:?}");
         assert_eq!(rows[0].proofs, Some(1));
-        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
+        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals());
         assert!(start.audio_supports("dca", 6), "the next play still tries native DTS");
         assert!(start.audio_supports("dca", 2));
         assert!(start.forced_feeds_audio_track("dca", 6));
-||||||| cd41566e9
-        arm_stalled_native_dts(&mut rig, 6);
-        let log = drive_native_stall(&mut rig);
-        assert!(log.contains("native audio: STALL, no picture"), "{log}");
-        assert!(crate::route::flight_outstanding(), "must dispatch a conversion flight");
-
-        rig.frames_until("the conversion's landing", |_| !crate::route::flight_outstanding());
-        assert_dts_converted_in_one_flight(&mut rig, epoch);
-
-        plx_base::storage_worker::drain_for_test();
-        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
-        assert!(!start.audio_supports("dca", 6), "next play must convert 5.1 DTS");
-        assert!(start.audio_supports("dca", 2), "5.1 refusal leaves stereo bound intact");
-        assert!(!start.forced_feeds_audio_track("dca", 6));
-=======
-        arm_stalled_native_dts(&mut rig, 6);
-        let log = drive_native_stall(&mut rig);
-        assert!(log.contains("native audio: STALL, no picture"), "{log}");
-        assert!(crate::route::flight_outstanding(), "must dispatch a conversion flight");
-
-        rig.frames_until("the conversion's landing", |_| !crate::route::flight_outstanding());
-        assert_dts_converted_in_one_flight(&mut rig, epoch);
-
-        plx_base::storage_worker::drain_for_test();
-        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals());
-        assert!(!start.audio_supports("dca", 6), "next play must convert 5.1 DTS");
-        assert!(start.audio_supports("dca", 2), "5.1 refusal leaves stereo bound intact");
-        assert!(!start.forced_feeds_audio_track("dca", 6));
->>>>>>> 2e30bc15e
     }
 
     #[test]
@@ -4373,23 +4326,26 @@ mod flight_tests {
         let _session = plx_plex::plex::session::TempSession::new("dts-stall-no-picture");
         convert_stalled_dts(&mut rig);
         let rows = recorded_refusals();
-        assert!(rows.is_empty(), "a conversion without a picture taught the install: {rows:?}");
+        assert!(rows.is_empty(), "a conversion without a picture taught the learner: {rows:?}");
     }
 
     #[test]
     fn two_native_dts_stall_rescues_change_the_third_start() {
         use plx_plex::plex::session;
-        let mut remembered: Option<std::sync::Arc<session::Session>> = None;
         for proofs in 1..=2 {
-            // Each Play has a new Engine and ladder. Only the install record survives.
+            // Each Play has a new Engine and ladder. Only in-memory proofs survive.
             let mut rig = Rig::new(40);
             let _watch = StallWatchGuard::enter();
             let _set = plx_os::devcaps::firmware_on_this_thread_for_test(
                 "fw", "B", (*measured_dts_start()).clone(),
             );
             let _session = session::TempSession::new("dts-stall-two-plays");
-            if let Some(previous) = remembered.take() {
-                session::save(&previous);
+            if proofs == 2 {
+                // TempSession isolates the process learner. Restore the first
+                // Play's single proof before driving a second real rescue.
+                let dts6 = plx_os::devcaps::Facet::Audio { codec: "dts".into(), channels: 6 };
+                assert!(session::record_refusal_proof(&dts6));
+                assert_eq!(recorded_refusals(), [dts_row(1)]);
             }
             convert_stalled_dts(&mut rig);
             assert_eq!(rig.ps.open_recovery().phase(), super::super::recovery::Phase::Proving);
@@ -4397,11 +4353,9 @@ mod flight_tests {
             let rows = recorded_refusals();
             assert_eq!(rows, [dts_row(proofs)]);
             assert_eq!(rows[0].applies(), proofs == 2);
-            let record = session::peek();
-            let start = plx_os::devcaps::start_caps(&record.applied_refusals());
+            let start = plx_os::devcaps::start_caps(&session::applied_audio_refusals());
             assert_eq!(start.audio_supports("dca", 6), proofs == 1);
             assert!(start.audio_supports("dca", 2));
-            remembered = Some(record);
         }
     }
 
@@ -4433,19 +4387,9 @@ mod flight_tests {
             assert!(!rig.ps.open_recovery().attempt().audio_has("dts"));
 
             plx_base::storage_worker::drain_for_test();
-<<<<<<< HEAD
-            let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
+            let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals());
             assert!(start.audio_has("dts"), "no picture proved the stereo DTS stall");
             assert!(start.forced_admits_dts());
-||||||| cd41566e9
-            let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
-            assert!(!start.audio_has("dts"), "stereo DTS refusal removes dts completely");
-            assert!(!start.forced_admits_dts());
-=======
-            let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals());
-            assert!(!start.audio_has("dts"), "stereo DTS refusal removes dts completely");
-            assert!(!start.forced_admits_dts());
->>>>>>> 2e30bc15e
         }
 
         {
@@ -4477,16 +4421,8 @@ mod flight_tests {
             );
 
             plx_base::storage_worker::drain_for_test();
-<<<<<<< HEAD
-            let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
-            assert!(start.audio_has("dts"), "Force has no conversion proof");
-||||||| cd41566e9
-            let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
-            assert!(!start.audio_has("dts"), "stereo DTS refusal also persists under Force");
-=======
             let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals());
-            assert!(!start.audio_has("dts"), "stereo DTS refusal also persists under Force");
->>>>>>> 2e30bc15e
+            assert!(start.audio_has("dts"), "Force has no conversion proof");
         }
     }
 
@@ -4520,28 +4456,12 @@ mod flight_tests {
             rig.flight.requests()
         );
 
-<<<<<<< HEAD
         assert_eq!(log.matches("native audio: feed stalled on").count(), 1);
         assert!(!rig.ps.readout().native_audio_refused(), "the watchdog edge was taken");
         let rows = recorded_refusals();
         assert!(rows.is_empty(), "Force has no rescue: {rows:?}");
-        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
-        assert!(start.forced_feeds_audio_track("dca", 6));
-||||||| cd41566e9
-        plx_base::storage_worker::drain_for_test();
-        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
-        assert!(
-            !start.forced_feeds_audio_track("dca", 6),
-            "next Forced 5.1 DTS play must refuse up-front before Load"
-        );
-=======
-        plx_base::storage_worker::drain_for_test();
         let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals());
-        assert!(
-            !start.forced_feeds_audio_track("dca", 6),
-            "next Forced 5.1 DTS play must refuse up-front before Load"
-        );
->>>>>>> 2e30bc15e
+        assert!(start.forced_feeds_audio_track("dca", 6));
     }
 
     /// **Slow `loadCompleted` guard**: while `eng.stage == Stage::Loading`, `tick_presentation` does

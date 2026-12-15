@@ -4056,15 +4056,11 @@ mod a11y_coverage_tests {
                 SettingsPage::HudDetail(_) => Covered("Settings::HudDetail", crate::hud_settings::tests::hud_detail_conforms),
                 SettingsPage::HudAbout(_) => Covered("Settings::HudAbout", crate::hud_settings::tests::hud_about_conforms),
                 SettingsPage::HudPreview(_) => Covered("Settings::HudPreview", crate::hud_settings::tests::hud_preview_conforms),
-<<<<<<< HEAD
-                SettingsPage::Relay => Covered("Settings::Relay", || surface(SettingsPage::Relay)),
-                SettingsPage::RelayLibraries => Covered("Settings::RelayLibraries", || surface(SettingsPage::RelayLibraries)),
-||||||| cd41566e9
-=======
                 SettingsPage::SubtitleStyle => Covered("Settings::SubtitleStyle", crate::preferences::subtitle_style_conforms),
                 SettingsPage::WatchParty => Covered("Settings::WatchParty", || surface(SettingsPage::WatchParty)),
                 SettingsPage::WatchPartyJoin => Covered("Settings::WatchPartyJoin", || surface(SettingsPage::WatchPartyJoin)),
->>>>>>> 2e30bc15e
+                SettingsPage::Relay => Covered("Settings::Relay", || surface(SettingsPage::Relay)),
+                SettingsPage::RelayLibraries => Covered("Settings::RelayLibraries", || surface(SettingsPage::RelayLibraries)),
             },
             AppArg::FirstRunConsent(_) => Covered("FirstRunConsent", crate::settings::root_navigation_tests::first_run_consent_conforms),
             AppArg::Extension(_) => Coverage::Pending("Extension", "external ProductExtension screen mounted outside public plyn-tv/plyn"),
@@ -4074,7 +4070,7 @@ mod a11y_coverage_tests {
     /// How many leaf arms the table has: the length of the census `every_arm()` builds, one entry per leaf arm of
     /// [`coverage`]. A new arm fails [`coverage`] to compile, and then this to pass until the census
     /// below holds it too.
-    const ARMS: usize = 58;
+    const ARMS: usize = 60;
 
     /// **A value of every leaf arm** the table names: the registry's own page and surface censuses, plus
     /// the arms those leave out (Filmography and every Settings page).
@@ -4114,6 +4110,8 @@ mod a11y_coverage_tests {
                 SettingsPage::SubtitleStyle,
                 SettingsPage::WatchParty,
                 SettingsPage::WatchPartyJoin,
+                SettingsPage::Relay,
+                SettingsPage::RelayLibraries,
             ]
             .map(AppArg::Settings),
         );

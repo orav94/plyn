@@ -10,6 +10,9 @@ use plx_plex::plex::ServerId;
 /// Admitted Loads per process, from source arithmetic (`preview.rs` doc). Not a device measurement.
 pub const CYCLE_BUDGET: u32 = 14;
 
+/// Four native Load budgets. The media layer has no production dependency on the Feed driver.
+pub(super) const ABANDON_WAIT_MS: u32 = 80_000;
+
 /// Per-item negative facts capacity.
 pub(super) const CACHE_CAP: usize = 64;
 
@@ -33,6 +36,7 @@ pub enum Phase {
     Fetching,
     Loading,
     Abandoning,
+    LoadOverdue,
     Binding,
     Playing,
     Stopping,
@@ -79,6 +83,13 @@ struct Entry {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+enum LoadWait {
+    Unpolled,
+    Since(u32),
+    Overdue,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum State {
     Idle,
     Fetching {
@@ -91,6 +102,7 @@ enum State {
         started_ms: u32,
     },
     Abandoning {
+        wait: LoadWait,
         key: Option<(u32, String)>,
         admitted: bool,
         started_ms: u32,
@@ -140,6 +152,9 @@ pub enum PreviewInput {
         num: u32,
     },
     Abandon,
+    WaitForLoad {
+        now_ms: u32,
+    },
     Bound,
     Picture {
         now_ms: u32,
@@ -178,6 +193,7 @@ fn phase_of(state: &State) -> Phase {
         State::Idle => Phase::Idle,
         State::Fetching { .. } => Phase::Fetching,
         State::Loading { .. } => Phase::Loading,
+        State::Abandoning { wait: LoadWait::Overdue, .. } => Phase::LoadOverdue,
         State::Abandoning { .. } => Phase::Abandoning,
         State::Binding { .. } => Phase::Binding,
         State::Playing { .. } => Phase::Playing,
@@ -491,6 +507,7 @@ impl PreviewMachine {
                     State::Idle => {}
                     State::Fetching { key, started_ms } => {
                         self.state = State::Abandoning {
+                            wait: LoadWait::Unpolled,
                             key: Some(key),
                             admitted: false,
                             started_ms,
@@ -507,17 +524,14 @@ impl PreviewMachine {
                         started_ms,
                     } => {
                         self.state = State::Abandoning {
+                            wait: LoadWait::Unpolled,
                             key,
                             admitted,
                             started_ms,
                         };
                     }
-                    State::Abandoning {
-                        key,
-                        admitted,
-                        started_ms,
-                    }
-                    | State::Playing {
+                    waiting @ State::Abandoning { .. } => self.state = waiting,
+                    State::Playing {
                         key,
                         admitted,
                         started_ms,
@@ -532,6 +546,18 @@ impl PreviewMachine {
                             admitted,
                             started_ms,
                         };
+                    }
+                }
+            }
+            PreviewInput::WaitForLoad { now_ms } => {
+                if let State::Abandoning { wait, .. } = &mut self.state {
+                    match *wait {
+                        LoadWait::Unpolled => *wait = LoadWait::Since(now_ms),
+                        LoadWait::Since(since) if now_ms.wrapping_sub(since) >= ABANDON_WAIT_MS => {
+                            *wait = LoadWait::Overdue;
+                            self.breaker = true;
+                        }
+                        LoadWait::Since(_) | LoadWait::Overdue => {}
                     }
                 }
             }
@@ -627,14 +653,13 @@ impl PreviewMachine {
                 if still_live {
                     let (key, admitted, started_ms) =
                         match std::mem::replace(&mut self.state, State::Idle) {
+                            waiting @ State::Abandoning { .. } => {
+                                self.state = waiting;
+                                return;
+                            }
                             State::Idle => (None, false, 0),
                             State::Fetching { key, started_ms } => (Some(key), false, started_ms),
                             State::Loading {
-                                key,
-                                admitted,
-                                started_ms,
-                            }
-                            | State::Abandoning {
                                 key,
                                 admitted,
                                 started_ms,
@@ -656,6 +681,7 @@ impl PreviewMachine {
                             } => (key, admitted, started_ms),
                         };
                     self.state = State::Abandoning {
+                        wait: LoadWait::Unpolled,
                         key,
                         admitted,
                         started_ms,

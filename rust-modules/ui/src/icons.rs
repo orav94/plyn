@@ -48,8 +48,7 @@ pub enum Icon {
     /// one [`ink_x`] entry and a row's drill-in chevron and a crumb's return chevron are visibly
     /// the same object pointing two ways.
     ChevronLeft,
-    /// A left and a right chevron side by side: the trailing mark of a stepped settings row
-    /// ([`crate::table::Row::stepper`]) whose value LEFT and RIGHT change. Same stroke as the chevrons.
+    /// A left and a right chevron in one mark. Table steppers use individual chevrons around the value.
     Stepper,
     /// The watch-state ACTIONS, as **filled** discs: a check knocked out of one for "Mark as
     /// Watched", a minus knocked out of one for "Mark as Unwatched" (`screens::item_menu::state_rows`).

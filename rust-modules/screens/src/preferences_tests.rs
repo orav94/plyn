@@ -197,13 +197,7 @@ fn every_field_row_pushes_its_picker_and_nothing_else() {
     let mut audio = loaded_audio_page(&account);
     for (page, fields) in [
         (&mut playback, vec![PickerKind::Quality, PickerKind::DirectPlay, PickerKind::HdrOverlay, PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::DolbyVision, PickerKind::UriEngine]),
-<<<<<<< HEAD
-        (&mut audio, vec![PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::SubtitleTimingScope, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor, PickerKind::SubtitleBackground]),
-||||||| cd41566e9
-        (&mut audio, vec![PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor]),
-=======
-        (&mut audio, vec![PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles]),
->>>>>>> 2e30bc15e
+        (&mut audio, vec![PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::SubtitleTimingScope, PickerKind::SubtitleBackground]),
     ] {
         for field in fields {
             let key = RowId::Field(field).key().0;
@@ -212,7 +206,7 @@ fn every_field_row_pushes_its_picker_and_nothing_else() {
             assert_eq!(preference_commands(&emitted), 0);
         }
     }
-    // Style's one row, Style editor, pushes the Subtitle style page
+    // Style editor pushes the Subtitle style page
     let key = RowId::SubtitleStyle.key().0;
     let emitted = drive(&mut audio, ScreenEvent::Activate(key), key);
     assert_eq!(pushed(&emitted), vec![SettingsPage::SubtitleStyle]);
@@ -258,14 +252,31 @@ fn the_field_list_rereads_a_local_value_a_picker_committed() {
     plx_media::route::restore_quality(previous);
 }
 
+/// A pick published elsewhere refreshes the parent and its Background read-out without
+/// another account load. Style editor has no trailing value of its own.
+#[test]
+fn the_field_list_rereads_a_subtitle_look_picked_elsewhere() {
+    use plx_plex::plex::session::ProfilePrefs;
+    let _serial = plx_base::testlock::serial();
+    let _session = plx_plex::plex::session::TempSession::new("pref-parent-look");
+    let account = Account::new("pref-parent-look", 14, AudioPreferences::default());
+    let mut parent = loaded_audio_page(&account);
+    let readout = |page: &PreferencesPage| {
+        let row = page.form.index_of(&RowId::Field(PickerKind::SubtitleBackground)).unwrap();
+        page.form.table.sections.iter().flat_map(|s| &s.rows).nth(row).unwrap().value.clone()
+    };
+    assert_eq!(readout(&parent).as_deref(), Some(subtitle_background_label(SubtitleBackground::None)));
+    let out = drive_preferences(&mut parent, tick(), 0, ProfilePrefs {
+        subtitle_size: Some(SubtitleSize::Large), subtitle_position: Some(SubtitlePosition::HIGH),
+        subtitle_background: Some(SubtitleBackground::Solid), ..Default::default()
+    });
+    assert_eq!(preference_commands(&out), 0);
+    assert_eq!((parent.look.0, parent.look.1), (SubtitleSize::Large, SubtitlePosition::HIGH));
+    assert_eq!(readout(&parent).as_deref(), Some(subtitle_background_label(SubtitleBackground::Solid)));
+}
+
 /// Every field belongs to exactly the page whose list shows it: the Audio & subtitles page lists
-<<<<<<< HEAD
-/// its four account fields, Subtitle timing and the Look rows (this app's own) and nothing else, the Video &
-||||||| cd41566e9
-/// its four account fields and the two Look rows (this app's own) and nothing else, the Video &
-=======
-/// its four account fields and the one Style row (Style editor, this app's own) and nothing else, the Video &
->>>>>>> 2e30bc15e
+/// its four account fields, Subtitle timing and the Style rows (this app's own) and nothing else, the Video &
 /// playback page the rest of the local ones, so a picker's
 /// `kind()` (its crumb, its copy, whether it loads the Plex account) can never disagree with the
 /// list that opened it.
@@ -281,13 +292,7 @@ fn every_field_reports_the_page_whose_list_shows_it() {
     }
     let audio = FieldListInputs { local: crate::registry::empty_fixture(), kind: Kind::AudioSubtitles, quality: Quality::Original, direct_play: DirectPlayMode::Auto,
         prefs: Some(&prefs), busy: false, show_retry: false, marker_prefs: Default::default(), read_only: false };
-<<<<<<< HEAD
-    assert_eq!(fields_of(&audio), &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::SubtitleTimingScope, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor, PickerKind::SubtitleBackground]);
-||||||| cd41566e9
-    assert_eq!(fields_of(&audio), &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor]);
-=======
-    assert_eq!(fields_of(&audio), &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles]);
->>>>>>> 2e30bc15e
+    assert_eq!(fields_of(&audio), &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::SubtitleTimingScope, PickerKind::SubtitleBackground]);
 }
 
 /// The Continue Watching row: shipped default is Open details, the picker lists the two options
@@ -477,35 +482,22 @@ fn playback_rows_are_read_only_while_no_profile_is_seated() {
         let row = audio.form.index_of(&RowId::Field(field)).expect("the account row is listed");
         assert!(!disabled_rows(&audio)[row], "{field:?}: the account fields are not read-only");
     }
-<<<<<<< HEAD
-    // …but the Look rows and Subtitle timing are this app's own per-profile picks, read-only like the Playback rows.
-    for field in [PickerKind::SubtitleTimingScope, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor, PickerKind::SubtitleBackground] {
+    // …but the Style rows and Subtitle timing are this app's own per-profile picks, read-only like the Playback rows.
+    for field in [PickerKind::SubtitleTimingScope, PickerKind::SubtitleBackground] {
         let key = RowId::Field(field).key().0;
-        let row = audio.form.index_of(&RowId::Field(field)).expect("the Look row is still listed");
+        let row = audio.form.index_of(&RowId::Field(field)).expect("the local row is still listed");
         assert!(disabled_rows(&audio)[row], "{field:?}: dimmed");
         let ok = drive(&mut audio, ScreenEvent::Activate(key), key);
         let right = drive(&mut audio, right_at_edge(), key);
         assert!(pushed(&ok).is_empty() && pushed(&right).is_empty(), "{field:?}: OK and RIGHT open nothing");
     }
-||||||| cd41566e9
-    // …but the Look rows are this app's own per-profile picks, read-only like the Playback rows.
-    for field in [PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor] {
-        let key = RowId::Field(field).key().0;
-        let row = audio.form.index_of(&RowId::Field(field)).expect("the Look row is still listed");
-        assert!(disabled_rows(&audio)[row], "{field:?}: dimmed");
-        let ok = drive(&mut audio, ScreenEvent::Activate(key), key);
-        let right = drive(&mut audio, right_at_edge(), key);
-        assert!(pushed(&ok).is_empty() && pushed(&right).is_empty(), "{field:?}: OK and RIGHT open nothing");
-    }
-=======
-    // …but the Style row (Style editor) is this app's own per-profile picks, read-only like the Playback rows.
+    // The Style editor follows the same profile rule.
     let key = RowId::SubtitleStyle.key().0;
     let row = audio.form.index_of(&RowId::SubtitleStyle).expect("the Style editor row is still listed");
     assert!(disabled_rows(&audio)[row], "Subtitle style: dimmed");
     let ok = drive(&mut audio, ScreenEvent::Activate(key), key);
     let right = drive(&mut audio, right_at_edge(), key);
     assert!(pushed(&ok).is_empty() && pushed(&right).is_empty(), "Subtitle style: OK and RIGHT open nothing");
->>>>>>> 2e30bc15e
 }
 
 /// **The Player HUD row is read-only with the rest of the Profile rows while nobody is seated**: the row stays on the
@@ -621,15 +613,8 @@ fn video_and_playback_lists_video_player_and_up_next() {
     assert_eq!(groups.iter().map(|(h, _)| h.as_str()).collect::<Vec<_>>(),
         [msg::settings_playback_group_video(), msg::settings_playback_group_player(), msg::settings_playback_group_up_next()]);
     assert_eq!(groups[2].1, vec![PickerKind::NextEpisode, PickerKind::DeckPress], "Up next");
-<<<<<<< HEAD
-    assert!(!fields_of(&all).contains(&PickerKind::SubtitleSize) && !fields_of(&all).contains(&PickerKind::SubtitlePosition) && !fields_of(&all).contains(&PickerKind::SubtitleColor)
-        && !fields_of(&all).contains(&PickerKind::SubtitleBackground),
-        "subtitle size and position are on Audio & subtitles");
-||||||| cd41566e9
-    assert!(!fields_of(&all).contains(&PickerKind::SubtitleSize) && !fields_of(&all).contains(&PickerKind::SubtitlePosition) && !fields_of(&all).contains(&PickerKind::SubtitleColor),
-        "subtitle size and position are on Audio & subtitles");
-=======
->>>>>>> 2e30bc15e
+    assert!(!fields_of(&all).contains(&PickerKind::SubtitleBackground));
+    assert!(!fields_of(&all).contains(&PickerKind::SubtitleTimingScope));
     assert_eq!(["Video", "Player", "Up next"], [msg::settings_playback_group_video(), msg::settings_playback_group_player(), msg::settings_playback_group_up_next()]);
 }
 
@@ -661,38 +646,22 @@ fn audio_and_subtitles_lists_audio_subtitles_and_style_once_the_page_has_settled
     let loaded = inputs_of(Kind::AudioSubtitles, Some(&prefs));
     let groups = groups_listed(&loaded);
     let headers: Vec<&str> = groups.iter().filter(|(_, f)| !f.is_empty()).map(|(h, _)| h.as_str()).collect();
-    assert_eq!(headers, [msg::settings_audio_group_audio(), msg::settings_audio_group_subtitles()], "the pickers' groups");
+    assert_eq!(headers, [msg::settings_audio_group_audio(), msg::settings_audio_group_subtitles(), msg::settings_audio_group_style()], "the pickers' groups");
     let by_header = |h: &str| groups.iter().find(|(x, _)| x == h).map(|(_, f)| f.clone()).unwrap();
     assert_eq!(by_header(msg::settings_audio_group_audio()), vec![PickerKind::AudioLanguage]);
-<<<<<<< HEAD
     assert_eq!(by_header(msg::settings_audio_group_subtitles()), vec![PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::SubtitleTimingScope]);
-    assert_eq!(by_header(msg::settings_audio_group_look()), vec![PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor, PickerKind::SubtitleBackground]);
-||||||| cd41566e9
-    assert_eq!(by_header(msg::settings_audio_group_subtitles()), vec![PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles]);
-    assert_eq!(by_header(msg::settings_audio_group_look()), vec![PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor]);
-=======
-    assert_eq!(by_header(msg::settings_audio_group_subtitles()), vec![PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles]);
-    assert_eq!(style_labels(&loaded), vec![msg::settings_subtitle_style_editor().to_string()], "Style is the one Style editor row");
->>>>>>> 2e30bc15e
+    assert_eq!(by_header(msg::settings_audio_group_style()), vec![PickerKind::SubtitleBackground]);
+    let labels = vec![msg::settings_subtitle_style_editor().to_string(), PickerKind::SubtitleBackground.title().to_string()];
+    assert_eq!(style_labels(&loaded), labels);
     // loading: nothing listed, so the first landing seats the page's top row
     assert!(fields_of(&FieldListInputs { busy: true, show_retry: true, ..inputs_of(Kind::AudioSubtitles, None) }).is_empty());
     assert!(style_labels(&FieldListInputs { busy: true, show_retry: true, ..inputs_of(Kind::AudioSubtitles, None) }).is_empty());
     assert!(fields_of(&inputs_of(Kind::AudioSubtitles, None)).is_empty());
-<<<<<<< HEAD
-    // a failed load: Retry and the Look rows (they never needed the account); Subtitle timing stands
+    // a failed load: Retry and the Style rows (they never needed the account); Subtitle timing stands
     // with the account rows in the Subtitles group, so it waits with them
     assert_eq!(fields_of(&FieldListInputs { show_retry: true, ..inputs_of(Kind::AudioSubtitles, None) }),
-        vec![PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor, PickerKind::SubtitleBackground]);
-||||||| cd41566e9
-    // a failed load: Retry and the Look rows (they never needed the account)
-    assert_eq!(fields_of(&FieldListInputs { show_retry: true, ..inputs_of(Kind::AudioSubtitles, None) }),
-        vec![PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor]);
-=======
-    // a failed load: Retry and the Style editor row (it never needed the account)
-    assert!(fields_of(&FieldListInputs { show_retry: true, ..inputs_of(Kind::AudioSubtitles, None) }).is_empty());
-    assert_eq!(style_labels(&FieldListInputs { show_retry: true, ..inputs_of(Kind::AudioSubtitles, None) }),
-        vec![msg::settings_subtitle_style_editor().to_string()]);
->>>>>>> 2e30bc15e
+        vec![PickerKind::SubtitleBackground]);
+    assert_eq!(style_labels(&FieldListInputs { show_retry: true, ..inputs_of(Kind::AudioSubtitles, None) }), labels);
 }
 
 /// The labels of the Style group's rows as the page builds them.
@@ -714,6 +683,8 @@ fn the_retry_button_stands_between_the_account_groups_and_style() {
     let retry = form.index_of(&RowId::Retry).expect("Retry is listed after a failed load");
     let style = form.index_of(&RowId::SubtitleStyle).unwrap();
     assert!(retry < style);
+    assert_eq!(form.index_of(&RowId::Field(PickerKind::SubtitleBackground)), Some(style + 1));
+    assert_eq!(form.selected_id(), Some(&RowId::Retry));
     let mut playback: FormTable<RowId, Action, SettingsPage> = FormTable::new(BAND);
     playback.set(field_form(&FieldListInputs { show_retry: true, ..inputs_of(Kind::Playback, None) }), None);
     assert!(playback.index_of(&RowId::Retry).is_none(), "Video & playback has no account to retry");
@@ -748,24 +719,15 @@ fn every_field_list_row_states_its_own_sentence() {
         PickerKind::HdrOverlay, PickerKind::IntroSkip, PickerKind::CreditsSkip, PickerKind::RemoteControl, PickerKind::NextEpisode, PickerKind::DeckPress] {
         assert_eq!(sentence(Kind::Playback, Some(&RowId::Field(field)), false, false, &seated), field.copy(), "{field:?}");
     }
-<<<<<<< HEAD
-    for field in [PickerKind::SubtitleTimingScope, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor, PickerKind::SubtitleBackground] {
-        assert_eq!(sentence(Kind::AudioSubtitles, Some(&RowId::Field(field)), false, false, &seated), field.copy(), "{field:?}: the Look rows state their own");
+    for field in [PickerKind::SubtitleTimingScope, PickerKind::SubtitleBackground] {
+        assert_eq!(sentence(Kind::AudioSubtitles, Some(&RowId::Field(field)), false, false, &seated), field.copy(), "{field:?}: the local rows state their own");
         assert_eq!(sentence(Kind::AudioSubtitles, Some(&RowId::Field(field)), false, false, &Whose::Nobody), msg::settings_playback_unseated(),
             "{field:?}: nobody seated says a profile has to be chosen");
     }
-||||||| cd41566e9
-    for field in [PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor] {
-        assert_eq!(sentence(Kind::AudioSubtitles, Some(&RowId::Field(field)), false, false, &seated), field.copy(), "{field:?}: the Look rows state their own");
-        assert_eq!(sentence(Kind::AudioSubtitles, Some(&RowId::Field(field)), false, false, &Whose::Nobody), msg::settings_playback_unseated(),
-            "{field:?}: nobody seated says a profile has to be chosen");
-    }
-=======
     assert_eq!(sentence(Kind::AudioSubtitles, Some(&RowId::SubtitleStyle), false, false, &seated), msg::settings_subtitle_style_copy(),
         "the Style editor row states its own");
     assert_eq!(sentence(Kind::AudioSubtitles, Some(&RowId::SubtitleStyle), false, false, &Whose::Nobody), msg::settings_playback_unseated(),
         "and names the missing seat");
->>>>>>> 2e30bc15e
     for field in [PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles] {
         assert_eq!(sentence(Kind::AudioSubtitles, Some(&RowId::Field(field)), false, false, &seated), page, "{field:?}: the account rows have none of their own");
     }
@@ -809,18 +771,14 @@ fn retained_profile_identity_does_not_follow_an_ambient_seat_change() {
 fn the_field_rows_name_themselves_with_distinct_ids() {
     use PickerKind as K;
     let fields = [
-<<<<<<< HEAD
-        K::Quality, K::DirectPlay, K::SubtitleSize, K::SubtitlePosition, K::SubtitleColor, K::SubtitleBackground, K::HdrOverlay,
-||||||| cd41566e9
-        K::Quality, K::DirectPlay, K::SubtitleSize, K::SubtitlePosition, K::SubtitleColor, K::HdrOverlay,
-=======
-        K::Quality, K::DirectPlay, K::HdrOverlay,
->>>>>>> 2e30bc15e
+        K::Quality, K::DirectPlay, K::SubtitleBackground, K::HdrOverlay,
         K::NextEpisode, K::SkipInterval, K::DeckPress, K::AudioLanguage, K::SubtitleMode, K::SubtitleLanguage,
         K::ForcedSubtitles, K::UiResolution, K::InstantDpadSeeking, K::RemoteControl, K::UriEngine, K::DolbyVision, K::DetailAutoplay, K::IntroSkip,
-        K::CreditsSkip,
+        K::CreditsSkip, K::SubtitleTimingScope, K::AnimationSpeed, K::HideSpoilers,
+        K::RelayEngine, K::RelayCache, K::RelayFallback, K::RelayPreset,
     ];
     let mut names: Vec<&str> = fields.iter().map(|k| RowId::Field(*k).a11y().expect("a field names itself")).collect();
+    names.push(RowId::Relay.a11y().expect("the Relay row names itself"));
     names.push(RowId::PlayerHud.a11y().expect("the HUD row names itself"));
     names.push(RowId::SubtitleStyle.a11y().expect("the Subtitle style row names itself"));
     names.push(RowId::Retry.a11y().expect("Retry names itself"));

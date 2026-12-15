@@ -79,6 +79,7 @@ pub enum RowKind<Dest> {
     Button,
     /// **A stepper**: LEFT and RIGHT step the row's value one way or the other, pressed or held
     /// (`ui::menu` answers them with `Out::Stepped`), and OK is the page's own ([`Activation::Action`]).
+    /// A bounded numeric row ([`FormSection::stepped`]) takes LEFT and RIGHT alone and ignores OK.
     /// The row wears the stepper's chevrons ([`crate::table::Steps`]); a row declared without them is
     /// given both, as a Nav row is given its chevron.
     Stepper,
@@ -282,12 +283,16 @@ impl<Id: FormId, A, Dest> FormSection<Id, A, Dest> {
     }
     /// **A stepped value**: a row whose value LEFT and RIGHT change by `steps.step` inside
     /// `steps.min..=steps.max`, the shared control for a bounded number (a length in minutes). The
-    /// row shows `readout` (the page formats the value with its unit) and the left-right mark
-    /// ([`Row::stepper`]); a page asks [`FormTable::step`] what a LEFT or RIGHT on it changes the value
-    /// to and writes that. OK does nothing on it ([`FormTable::activate`] answers `None`). Declare it
+    /// row shows `readout` (the page formats the value with its unit) between the stepper chevrons
+    /// ([`Row::stepper`]), dimmed toward a limit. A page asks [`FormTable::step`] for the new value
+    /// and writes it. OK does nothing on it ([`FormTable::activate`] answers `None`). Declare it
     /// [`Self::disabled`] when the value does not apply now: then LEFT and RIGHT do not change it either.
     pub fn stepped(self, id: Id, action: A, row: Row, steps: Steps, readout: impl Into<String>) -> Self {
-        let mut out = self.item(id, RowKind::Button, action, row.stepper(readout));
+        let directions = crate::table::Steps {
+            back: steps.next(-1).is_some(),
+            fwd: steps.next(1).is_some(),
+        };
+        let mut out = self.item(id, RowKind::Stepper, action, row.value(readout).stepper(directions));
         if let Some(Slot::Item(b, ..)) = out.slots.last_mut() {
             b.steps = Some(steps);
         }

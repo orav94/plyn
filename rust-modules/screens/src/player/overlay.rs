@@ -343,16 +343,10 @@ impl PlayerOverlayScreen {
             // Quality section so there is no rung to land on, and so is a Speed entry when the
             // playback takes one speed only: `MoreMenuState::new_on` falls back to the root.
             OverlayKind::More { page } => {
-<<<<<<< HEAD
-                Panel::More(plx_appkit::more_menu::MoreMenuState::new_folded_with_quality(ps, page, folded, inputs.preference::<plx_plex::plex::session::QualityPref>(),
-                    inputs.preference::<plx_plex::plex::session::RelayPresetPref>(), anchor))
-||||||| cd41566e9
-                Panel::More(plx_appkit::more_menu::MoreMenuState::new_folded_with_quality(ps, page, folded, inputs.preference::<plx_plex::plex::session::QualityPref>(), anchor))
-=======
-                let mut more = plx_appkit::more_menu::MoreMenuState::new_folded_with_quality(ps, page, folded, inputs.preference::<plx_plex::plex::session::QualityPref>(), anchor);
+                let mut more = plx_appkit::more_menu::MoreMenuState::new_folded_with_quality(ps, page, folded, inputs.preference::<plx_plex::plex::session::QualityPref>(),
+                    inputs.preference::<plx_plex::plex::session::RelayPresetPref>(), anchor);
                 more.offer_room(ps, room_row(&inputs.watch_party, ps));
                 Panel::More(more)
->>>>>>> 2e30bc15e
             }
             OverlayKind::WatchParty => Panel::Room(super::room_panel::RoomMenuState::new(std::sync::Arc::clone(&inputs.watch_party), anchor)),
             OverlayKind::Timing => {
@@ -949,19 +943,12 @@ impl<H: crate::registry::PlayerLike + crate::registry::MetadataLike> Machine<H> 
                         p.update(dt, cx.measure, ps, H::metadata(cx))
                     }
                     Panel::More(p) => {
-<<<<<<< HEAD
                         let inputs = H::screen_inputs(cx);
+                        p.offer_room(ps, room_row(&inputs.watch_party, ps));
                         p.update_with_quality(dt, cx.measure, ps, inputs.preference::<plx_plex::plex::session::QualityPref>(),
                             inputs.preference::<plx_plex::plex::session::RelayPresetPref>())
                     }
-||||||| cd41566e9
-                    Panel::More(p) => p.update_with_quality(dt, cx.measure, ps, H::screen_inputs(cx).preference::<plx_plex::plex::session::QualityPref>()),
-=======
-                        p.offer_room(ps, room_row(&H::screen_inputs(cx).watch_party, ps));
-                        p.update_with_quality(dt, cx.measure, ps, H::screen_inputs(cx).preference::<plx_plex::plex::session::QualityPref>())
-                    }
                     Panel::Room(p) => p.update(dt, cx.measure, &H::screen_inputs(cx).watch_party),
->>>>>>> 2e30bc15e
                     Panel::Timing(p) => p.update(dt),
                 }
                 // The transport must not auto-hide out from under a panel a viewer is reading —

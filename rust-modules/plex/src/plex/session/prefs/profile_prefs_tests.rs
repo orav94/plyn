@@ -52,15 +52,9 @@ fn the_record_has_one_field_for_each_setting_with_a_legacy_fallback() {
         direct_play_mode: Some(DirectPlayMode::Forced),
         subtitle_tone: Some(SubtitleTone::Silver),
         subtitle_size: Some(SubtitleSize::Large),
-<<<<<<< HEAD
-        subtitle_position: Some(SubtitlePosition::High),
-        subtitle_background: Some(crate::plex::session::SubtitleBackground::Solid),
-||||||| cd41566e9
-        subtitle_position: Some(SubtitlePosition::High),
-=======
         subtitle_position: Some(SubtitlePosition::HIGH),
         subtitle_font: Some(crate::plex::session::SubtitleFont::Arimo),
->>>>>>> 2e30bc15e
+        subtitle_background: Some(crate::plex::session::SubtitleBackground::Solid),
         hdr_overlay_brightness: Some(HdrOverlayBrightness::Half),
         next_episode_mode: Some(NextEpisodeMode::AfterCredits),
         skip_interval: Some(SkipInterval::Seconds30),
@@ -98,13 +92,7 @@ fn the_record_has_one_field_for_each_setting_with_a_legacy_fallback() {
         .filter(|d| d.fallback == Fallback::LegacyInstallKey)
         .map(|d| d.key.to_string())
         .collect();
-<<<<<<< HEAD
-    assert_eq!(rows.len(), 29, "every per-profile setting has a legacy fallback");
-||||||| cd41566e9
-    assert_eq!(rows.len(), 21, "every per-profile setting has a legacy fallback");
-=======
-    assert_eq!(rows.len(), 22, "every per-profile setting has a legacy fallback");
->>>>>>> 2e30bc15e
+    assert_eq!(rows.len(), 30, "every per-profile setting has a legacy fallback");
     assert_eq!(fields, rows, "ProfilePrefs and the rows with a legacy fallback drifted");
     assert!(effective::<HudEndTimePref>(&Preferences::default(), None), "a profile with no pick defaults the end-time label on");
     assert!(!effective::<HudEndTimePref>(&Preferences::default(), Some(&full)), "a profile's explicit OFF overrides the default");
@@ -978,4 +966,58 @@ fn subtitle_background_is_a_profile_pick_with_the_legacy_key_as_its_fallback() {
     assert_eq!(SubtitleBackground::LADDER.map(SubtitleBackground::index), [0, 1, 2]);
     assert_eq!(SubtitleBackground::from_index(2), SubtitleBackground::Solid);
     assert_eq!(SubtitleBackground::from_index(99), SubtitleBackground::None);
+}
+
+#[test]
+fn subtitle_style_and_fork_picks_survive_profile_switch_and_fill() {
+    use crate::plex::session::{
+        RelayEngine, RelayEnginePref, SubtitleBackground, SubtitleBackgroundPref, SubtitleFont, SubtitleFontPref,
+        SubtitleTimingScope, SubtitleTimingScopePref,
+    };
+
+    let picks = json!({
+        "subtitle_size": 43, "subtitle_position": 170, "subtitle_font": "arimo",
+        "subtitle_background": "solid", "subtitle_timing_scope": "show",
+        "relay_engine": "on", "relay_preset": "ca", "relay_cache": "file", "relay_window_min": 13,
+        "relay_fallback": "standard", "relay_libraries": [{"machine_id": "mock", "key": 4}],
+        "hide_spoilers": "blur", "watch_party_notice": 2
+    });
+    let src: ProfilePrefs = serde_json::from_value(picks.clone()).unwrap();
+    let mut dest = ProfilePrefs::default();
+    fill_absent(&mut dest, &src);
+    assert_eq!(serde_json::to_value(&dest).unwrap(), picks);
+
+    let explicit = json!({
+        "subtitle_font": "inter", "subtitle_background": "none", "subtitle_timing_scope": "episode",
+        "relay_engine": "off", "watch_party_notice": 3
+    });
+    let mut own: ProfilePrefs = serde_json::from_value(explicit.clone()).unwrap();
+    fill_absent(&mut own, &src);
+    let mut expected = picks.clone();
+    expected.as_object_mut().unwrap().extend(explicit.as_object().unwrap().clone());
+    assert_eq!(serde_json::to_value(&own).unwrap(), expected, "explicit defaults win during adoption");
+
+    let tv: Session = serde_json::from_value(json!({
+        "subtitle_font": "lg_display", "subtitle_background": "translucent",
+        "profile_prefs": [
+            record("kid", STAMP, picks),
+            record("sibling", STAMP, expected),
+            record("other", STAMP, json!({"subtitle_font": "unknown", "subtitle_background": 7})),
+        ]
+    })).unwrap();
+    let check = |user: &str| {
+        let seat = Seat::Seated { user: user.into(), stamp: STAMP.into() };
+        (
+            stored_effective::<SubtitleFontPref>(&tv, &seat),
+            stored_effective::<SubtitleBackgroundPref>(&tv, &seat),
+            stored_effective::<SubtitleTimingScopePref>(&tv, &seat),
+            stored_effective::<RelayEnginePref>(&tv, &seat),
+            stored_watch_party_notice(&tv, &seat),
+        )
+    };
+    let kid = (SubtitleFont::Arimo, SubtitleBackground::Solid, SubtitleTimingScope::Show, RelayEngine::On, Some(2));
+    assert_eq!(check("kid"), kid);
+    assert_eq!(check("sibling"), (SubtitleFont::Inter, SubtitleBackground::None, SubtitleTimingScope::Episode, RelayEngine::Off, Some(3)));
+    assert_eq!(check("other"), (SubtitleFont::LgDisplay, SubtitleBackground::Translucent, SubtitleTimingScope::Episode, RelayEngine::Off, None));
+    assert_eq!(check("kid"), kid);
 }

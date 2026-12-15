@@ -24,13 +24,6 @@ where every caption setting is stepped in a list panel over sample pictures.
   chevron; it hands off to the timing capsule) and Style. **Other languages:** one row per
   language A-Z; a single-track language is a direct pick row, a multi-track one is a "French, 3
   tracks" drill-in. **Language page:** Full / SDH / Forced / Commentary ranked, identical ones
-<<<<<<< HEAD
-  numbered. **Style:** Size, Position and Color drill into picker pages with checkmarks (the
-  Subtitle background is a Settings > Audio & subtitles > Look row only, not a Style page; like Size
-  and Position it reaches a text subtitle, live, and never an image or a styled one). When
-||||||| cd41566e9
-  numbered. **Style:** Size, Position and Color drill into picker pages with checkmarks. When
-=======
   numbered. **Style:** Size, Position, Color and Font drill into picker pages with checkmarks; a size or
   position set between the named rungs in the editor reads its px ("40 px") on the Style page and adds
   its own checked row at the foot of its picker. The last row, **Style editor**, is a button (no
@@ -42,8 +35,9 @@ where every caption setting is stepped in a list panel over sample pictures.
   Font picker ("No Arabic letters, shown in Noto"). libass draws those letters in the bundled Noto faces,
   so picking the font changes nothing for them. Inter's and Arimo's letters are known from their shipped
   files; the set's own LG Display is read from the set's file at boot (`text_style::read_system_face`),
-  and nothing is said of it when that read fails. When
->>>>>>> 2e30bc15e
+  and nothing is said of it when that read fails. The Subtitle background control lives in
+  Settings. It updates plain-text subtitles live and preserves the look of authored ASS and
+  picture subtitles. When
   the host can run a subtitle search, the root ends with a **Search subtitles** row: its page
   has a Language row (defaulted to the viewer's subtitle preference; a picker of 2-letter
   languages overrides it) and the agent's results; OK on a result downloads it, and once the
