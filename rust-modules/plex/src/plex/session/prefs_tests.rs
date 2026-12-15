@@ -106,15 +106,9 @@ fn every_marker_names_its_own_field() {
     check_row::<DirectPlayModePref>(DirectPlayMode::Forced);
     check_row::<SubtitleTonePref>(SubtitleTone::Grey);
     check_row::<SubtitleSizePref>(SubtitleSize::Large);
-<<<<<<< HEAD
-    check_row::<SubtitlePositionPref>(SubtitlePosition::High);
-    check_row::<super::SubtitleBackgroundPref>(super::SubtitleBackground::Translucent);
-||||||| cd41566e9
-    check_row::<SubtitlePositionPref>(SubtitlePosition::High);
-=======
     check_row::<SubtitlePositionPref>(SubtitlePosition::HIGH);
     check_row::<crate::plex::session::SubtitleFontPref>(crate::plex::session::SubtitleFont::Arimo);
->>>>>>> 2e30bc15e
+    check_row::<super::SubtitleBackgroundPref>(super::SubtitleBackground::Translucent);
     check_row::<HdrOverlayBrightnessPref>(HdrOverlayBrightness::Half);
     check_row::<NextEpisodeModePref>(NextEpisodeMode::Off);
     check_row::<SkipIntervalPref>(SkipInterval::Seconds30);
@@ -143,13 +137,7 @@ fn every_marker_names_its_own_field() {
     check_row::<UiResolutionPref>(UiResolution::Hd720);
     check_row::<AnimationSpeedPref>(AnimationSpeed::Fastest);
     check_row::<HoldHintTaughtPref>(HoldHintTaught { card: true, pill: false });
-<<<<<<< HEAD
-    // The table lists these thirty-three `Setting` rows, the six list rows below, the five
-||||||| cd41566e9
-    // The table lists these twenty-four `Setting` rows, the six list rows below, the four
-=======
-    // The table lists exactly these twenty-five `Setting` rows, the five list rows below, the four
->>>>>>> 2e30bc15e
+    // The table lists these thirty-four `Setting` rows, the five list rows below, the five
     // memory-door rows (`TrackMemoryPref`, whose field check is
     // `track_memory_tests::the_list_row_names_its_own_field`, `MovieTrackMemoryPref`, checked by
     // `track_memory_tests::the_movie_row_names_its_own_field`, `RecentChannelsPref`, checked by
@@ -159,8 +147,7 @@ fn every_marker_names_its_own_field() {
     // `relay_choices_tests::the_relay_choices_row_names_its_own_field`) and the per-profile record list
     // (`ProfilePrefsPref`, `profile_prefs_tests::nothing_picked_serializes_to_no_key`): a row needs
     // its line in one of the four places.
-<<<<<<< HEAD
-    assert_eq!(DESCRIPTORS.len(), 33 + 6 + 5 + 1 + 1 + 1 + 1,
+    assert_eq!(DESCRIPTORS.len(), 34 + 5 + 5 + 1 + 1 + 1 + 1,
         "plus `HudSelectionPref`, a `String` row checked by `profile_prefs_tests`, and `RelayAddressPref`, checked by \
          `the_relay_address_row_names_its_own_field_is_install_wide_and_omitted_while_empty`");
 }
@@ -189,11 +176,6 @@ fn the_relay_address_row_names_its_own_field_is_install_wide_and_omitted_while_e
     assert_eq!((d.scope, d.account_bound, d.live, d.settings, d.parse, d.fallback),
         (Scope::Install, false, false, None, Parse::Soft, Fallback::None));
     assert!(!plx_os::storage::state::ACCOUNT_BOUND_PREFERENCES.contains(&"relay_address"));
-||||||| cd41566e9
-    assert_eq!(DESCRIPTORS.len(), 24 + 6 + 4 + 1 + 1, "plus `HudSelectionPref`, a `String` row checked by `profile_prefs_tests`");
-=======
-    assert_eq!(DESCRIPTORS.len(), 25 + 5 + 4 + 1 + 1, "plus `HudSelectionPref`, a `String` row checked by `profile_prefs_tests`");
->>>>>>> 2e30bc15e
 }
 
 /// The list rows do what `check_row` proves for the `Copy` ones: the marker names its own field
@@ -296,6 +278,8 @@ fn the_declared_live_and_settings_facts_are_the_ones_main_has() {
         ("subtitle_size", Some(Optimistic)),
         ("subtitle_position", Some(Optimistic)),
         ("subtitle_font", Some(Optimistic)),
+        ("subtitle_background", Some(Optimistic)),
+        ("subtitle_timing_scope", Some(Confirm)),
         ("hdr_overlay_brightness", Some(Optimistic)),
         ("subtitle_tone", Some(Optimistic)),
         ("audio_enhancements", None),
@@ -436,16 +420,10 @@ fn garbage_fixtures() -> Vec<(&'static str, Vec<Value>)> {
         ("direct_play_mode", generic()),
         ("subtitle_tone", generic()),
         ("subtitle_size", generic()),
-<<<<<<< HEAD
-        ("subtitle_position", generic()),
-        ("subtitle_background", generic()),
-||||||| cd41566e9
-        ("subtitle_position", generic()),
-=======
         // A number is a VALID value for the position (its gap in px), so its garbage has none.
         ("subtitle_position", vec![Value::Null, json!("zzz-not-a-spelling"), json!(-17), json!(1.5), json!(true), json!([1, "x"]), json!({"unexpected": 1})]),
         ("subtitle_font", vec![Value::Null, json!("zzz-not-a-spelling"), json!(-17), json!(1.5), json!(true), json!([1, "x"]), json!({"unexpected": 1})]),
->>>>>>> 2e30bc15e
+        ("subtitle_background", generic()),
         ("hdr_overlay_brightness", generic()),
         ("next_episode_mode", generic()),
         ("skip_interval", generic()),

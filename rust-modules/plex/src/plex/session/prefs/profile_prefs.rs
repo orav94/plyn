@@ -42,25 +42,11 @@
 //! * **No `extensions`**: a field a later build adds is not carried by this one.
 use super::{
     Fallback, Parse, ProfileKeyed, ProfileRecords, Preferences, Row, Scope, Setting, SettingsWrite,
-<<<<<<< HEAD
     IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, RelayEnginePref, RelayFallbackPref, RelayCachePref, RelayPresetPref, RelayWindowPref, AudioEnhancementsPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, HideSpoilersPref, NextEpisodeModePref, QualityPref, SkipIntervalPref,
-    HudSelectionPref, SubtitleBackgroundPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPostersPref,
-||||||| cd41566e9
-    IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, UriEnginePref, AudioEnhancementsPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref, SkipIntervalPref,
-    HudSelectionPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPostersPref,
-=======
-    IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, UriEnginePref, AudioEnhancementsPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref, SkipIntervalPref,
-    HudSelectionPref, SubtitleFontPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPostersPref,
->>>>>>> 2e30bc15e
+    HudSelectionPref, SubtitleBackgroundPref, SubtitleFontPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPostersPref,
 };
 use crate::plex::session::{
-<<<<<<< HEAD
-    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UriEngine, RelayCache, RelayEngine, RelayFallback, RelayLibrary, RelayPreset, RelayWindow, DeckPress, DirectPlayMode, HdrOverlayBrightness, HideSpoilers, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitleBackground, SubtitlePosition,
-||||||| cd41566e9
-    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitlePosition,
-=======
-    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitleFont, SubtitlePosition,
->>>>>>> 2e30bc15e
+    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UriEngine, RelayCache, RelayEngine, RelayFallback, RelayLibrary, RelayPreset, RelayWindow, DeckPress, DirectPlayMode, HdrOverlayBrightness, HideSpoilers, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitleBackground, SubtitleFont, SubtitlePosition,
     SubtitleSize, SubtitleTone, UnderPosters,
 };
 use crate::plex::AudioEnhancements;
@@ -325,12 +311,8 @@ profile_setting!(
     SubtitleTonePref = subtitle_tone,
     SubtitleSizePref = subtitle_size,
     SubtitlePositionPref = subtitle_position,
-<<<<<<< HEAD
     SubtitleBackgroundPref = subtitle_background,
-||||||| cd41566e9
-=======
     SubtitleFontPref = subtitle_font,
->>>>>>> 2e30bc15e
     HdrOverlayBrightnessPref = hdr_overlay_brightness,
     NextEpisodeModePref = next_episode_mode,
     SkipIntervalPref = skip_interval,
@@ -538,28 +520,12 @@ fn own_for<'a>(session: &'a Session, seat: &Seat) -> Option<&'a ProfilePrefs> {
 /// compile error here.
 pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
     let ProfilePrefs {
-<<<<<<< HEAD
-        playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_background,
-||||||| cd41566e9
-        playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position,
-=======
-        playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_font,
->>>>>>> 2e30bc15e
+        playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_background, subtitle_font,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
-<<<<<<< HEAD
         relay_engine, relay_fallback, relay_cache, relay_preset, relay_window_min,
         dolby_vision_mode, intro_skip, credits_skip, remote_control, subtitle_timing_scope, deck_press, under_posters, hide_spoilers, audio_enhancements,
-        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants,
-        server_catalog, relay_libraries,
-||||||| cd41566e9
-        dolby_vision_mode, intro_skip, credits_skip, remote_control, deck_press, under_posters, audio_enhancements,
-        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants,
-        server_catalog,
-=======
-        dolby_vision_mode, intro_skip, credits_skip, remote_control, deck_press, under_posters, audio_enhancements,
         trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants, watch_party_notice,
-        server_catalog,
->>>>>>> 2e30bc15e
+        server_catalog, relay_libraries,
     } = src;
     macro_rules! keep {
         ($($field:ident),* $(,)?) => {$(
@@ -567,25 +533,11 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
         )*};
     }
     keep!(
-<<<<<<< HEAD
-        playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_background,
-||||||| cd41566e9
-        playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position,
-=======
-        playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_font,
->>>>>>> 2e30bc15e
+        playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_background, subtitle_font,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
-<<<<<<< HEAD
         relay_engine, relay_fallback, relay_cache, relay_preset, relay_window_min,
         dolby_vision_mode, intro_skip, credits_skip, remote_control, subtitle_timing_scope, deck_press, under_posters, hide_spoilers, audio_enhancements,
-        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants,
-||||||| cd41566e9
-        dolby_vision_mode, intro_skip, credits_skip, remote_control, deck_press, under_posters, audio_enhancements,
-        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants,
-=======
-        dolby_vision_mode, intro_skip, credits_skip, remote_control, deck_press, under_posters, audio_enhancements,
         trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants, watch_party_notice,
->>>>>>> 2e30bc15e
     );
     if dest.server_catalog.is_empty() && !server_catalog.is_empty() {
         dest.server_catalog = server_catalog.clone();
