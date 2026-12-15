@@ -671,7 +671,6 @@ mod room_player {
         let mut app = run::lifecycle_regression_tests::app();
         let mut party = rig(Some(BASE));
         guest_with_choice(&mut party, 1000);
-        party.want_watch();
         app.runtime.watch_party.driver = party;
         route::mark_preview_for_test(&mut app.player.session);
         preview::hold_load_for_test(true);
@@ -679,8 +678,8 @@ mod room_player {
         assert!(preview::abandoning());
         let mut fr = run::Frame::begin(&app.player.session, app.runtime.metadata_view());
         fr.now = 1100;
-        assert!(unsafe { crate::dev::scenarios::each_frame(&mut app, &mut fr) });
-        assert!(app.scenarios.play_await.is_some());
+        crate::app::watch_party_ui::pump(&mut app, fr.now);
+        assert_eq!(app.menu_play_await.as_ref().map(crate::app::input::MenuPlayAwait::sid), Some(sid));
         {
             let mut bridge = app.runtime.bridge(&mut app.bridge);
             bridge.run_held_store_jobs_for_test();
@@ -688,12 +687,15 @@ mod room_player {
         }
         assert!(!app.runtime.metadata_view().current().unwrap().part.is_empty());
         fr.now += 16;
-        assert!(unsafe { crate::dev::scenarios::each_frame(&mut app, &mut fr) });
+        unsafe { run::update(&mut app, &mut fr) };
+        assert!(app.menu_play_await.is_some(), "the chosen copy must wait for the preview");
         assert!(!route::play_pending(), "Watch started a resolve while the preview still owns the engine");
         preview::hold_load_for_test(false);
         fr.now += 16;
         unsafe { run::playback_tick(&mut app, &mut fr) };
         content::content_requests(&mut app, &mut fr);
+        unsafe { run::update(&mut app, &mut fr) };
+        assert!(app.menu_play_await.is_none());
         assert!(!preview::occupies() && route::play_pending(), "Watch never started after release");
         assert_eq!(route::retry_rk(&app.player.session).as_deref(), Some("11"));
         route::cancel_play(&mut app.player.session);

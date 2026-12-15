@@ -350,7 +350,7 @@ pub(super) fn clear_engine_for_play(
     }
 }
 
-/// A play from a scenario (including Watch) has no page return spot.
+/// A play from a scenario has no page return spot.
 pub(crate) fn play_feature(app: &mut App, play: plx_screens::registry::PlayIntent, resume_ns: i64) -> bool {
     let _gate = super::run::ExtensionGateGuard::enter(&mut *app.extension, &mut app.pending_extension_play);
     if !super::run::admit_door_play(&mut app.pages, false, crate::app::clock::now(), || {

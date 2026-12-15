@@ -3942,6 +3942,7 @@ mod extension_door_tests {
             thumb: String::new(),
             dur_ms: 1_800_000,
             resume_ms: 0,
+            watched: false,
         };
         plx_media::route::seed_queue_for_test(
             &mut player.session,
