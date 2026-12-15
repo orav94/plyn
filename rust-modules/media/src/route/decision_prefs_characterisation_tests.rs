@@ -822,8 +822,7 @@ fn live_cell_indices_are_pinned() {
         restore_subtitle_position(position);
         assert_eq!(SUBTITLE_POSITION.raw(), index, "{position:?}");
     }
-<<<<<<< HEAD
-    assert_eq!(SubtitlePosition::from_index(250), SubtitlePosition::Low);
+    assert_eq!(SubtitlePosition::from_index(250), SubtitlePosition::LOW);
     {
         use plx_plex::plex::session::SubtitleBackground;
         for (background, index) in [(SubtitleBackground::None, 0), (SubtitleBackground::Translucent, 1), (SubtitleBackground::Solid, 2)] {
@@ -832,11 +831,6 @@ fn live_cell_indices_are_pinned() {
         }
         assert_eq!(SubtitleBackground::from_index(250), SubtitleBackground::None);
     }
-||||||| cd41566e9
-    assert_eq!(SubtitlePosition::from_index(250), SubtitlePosition::Low);
-=======
-    assert_eq!(SubtitlePosition::from_index(250), SubtitlePosition::LOW);
->>>>>>> 2e30bc15e
 
     // quality: the index is the rung's position in QUALITY_LADDER (Auto first, Original second)
     for (q, index) in [
@@ -877,8 +871,27 @@ fn live_cell_indices_are_pinned() {
     }
 }
 
+#[test]
+fn subtitle_cells_preserve_every_pixel_and_gap() {
+    let _g = plx_base::testlock::serial();
+    let _restore = Restore::take();
+    for px in SubtitleSize::MIN_PX..=SubtitleSize::MAX_PX {
+        restore_subtitle_size(SubtitleSize::from_px(px));
+        assert_eq!(SUBTITLE_SIZE.raw(), u32::from(px));
+        assert_eq!(subtitle_size().px(), px);
+    }
+    for position in SubtitlePosition::LADDER {
+        restore_subtitle_position(position);
+        assert_eq!(SUBTITLE_POSITION.raw(), u32::from(position.index()));
+        assert_eq!(subtitle_position(), position);
+    }
+    // High bits must not wrap to an unrelated valid size or position.
+    assert_eq!(SubtitleSize::from_bits(0x1_0028), SubtitleSize::Medium);
+    assert_eq!(SubtitlePosition::from_bits(0x101), SubtitlePosition::LOW);
+}
+
 /// **What a cell reads before anything has restored it** (the seeds): quality Original, skip 10 s,
-/// size Medium, everything else the first variant, tone White, enhancements none. The statics are
+/// size Medium, position Low, tone White, enhancements none. The statics are
 /// shared by the whole test binary, so this runs in a CHILD process that executes only this test
 /// (the pattern of `os::storage::diagnostics`'s umask test); the parent asserts the child ran
 /// and passed.
@@ -908,8 +921,8 @@ fn unrestored_cells_hold_their_seeds() {
     assert_eq!(NEXT_EPISODE_MODE.raw(), 0);
     assert_eq!(SKIP_INTERVAL.raw(), 1);
     assert_eq!(DECK_PRESS.raw(), 0);
-    assert_eq!(SUBTITLE_SIZE.raw(), SubtitleSize::Medium.px());
-    assert_eq!(SUBTITLE_POSITION.raw(), u16::from(SubtitlePosition::LOW.index()));
+    assert_eq!(SUBTITLE_SIZE.raw(), u32::from(SubtitleSize::Medium.px()));
+    assert_eq!(SUBTITLE_POSITION.raw(), u32::from(SubtitlePosition::LOW.index()));
     assert_eq!(QUALITY.raw(), 1);
     assert_eq!(quality(), Quality::Original);
     assert_eq!(direct_play_mode(), DirectPlayMode::Auto);
