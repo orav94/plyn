@@ -15,7 +15,7 @@
   "widgets.tracks.subtitles": "字幕",
   "widgets.tracks.unknown": "未知",
   "widgets.tracks.off": "关",
-  "widgets.tracks.forced_only": "Forced only",
+  "widgets.tracks.forced_only": "仅强制",
   "widgets.tracks.mono": "单声道",
   "widgets.tracks.stereo": "立体声",
   "widgets.tracks.original": "原声：{language}",
