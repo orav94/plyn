@@ -1757,7 +1757,10 @@ pub struct Plan {
     pub relay: Option<super::RelayOutcome>,
     /// A settings reset during the open invalidates its absence evidence.
     pub(super) relay_revision: u64,
-    /// Every acceptance from this resolve, including a stream discarded for audio.
+    /// A discarded acceptance already retired before a PMS retry still proves
+    /// the relay answered, even though its close no longer belongs to this plan.
+    pub(super) relay_accepted_before_retry: bool,
+    /// Every acceptance from this probe, including a stream discarded for audio.
     /// The landing transfers the selected one and retires the rest off the frame.
     pub(super) relay_closes: Vec<super::relay_open::RelayClose>,
     /// **The player menu's Relay row for this title** ([`super::RelayToggle`]): `Some` when the
@@ -2291,6 +2294,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 &env.relay_before_stream_limit
             {
                 // The discarded acceptance blocked Experimental and removed the toggle.
+                plan.relay_accepted_before_retry = true;
                 relay::RelayDecision { outcome: env.relay_before_stream_limit.clone(),
                     accepted: None, skip_experimental: true }
             } else if env.relay.is_on() {
