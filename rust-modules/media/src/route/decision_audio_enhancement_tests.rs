@@ -4684,6 +4684,46 @@ fn embedded_pick_from_a_live_burn_rebuilds_into_the_remux() {
 }
 
 #[test]
+fn a_provisional_remux_burn_reports_only_its_own_encoders_refusal() {
+    use crate::player::recovery::RemuxBurnFailure::{ServerRefused, Transport};
+    use flight_rig::FlightRig;
+
+    for (body, expected) in [
+        (b"".as_slice(), Transport),
+        (b"bad json".as_slice(), Transport),
+        (stream_limit_tests::STREAM_LIMIT_BODY, ServerRefused),
+    ] {
+        let mut ps = PlaybackSession::IDLE;
+        let rig = FlightRig::start(&mut ps, std::time::Duration::ZERO);
+        FlightRig::draw_embedded_subtitle(&mut ps);
+        ps.step_readout(crate::player::readout::ReadoutEvent::FactsIngested(
+            plx_playback_contract::feed::FeedRaw { side_reader_active: true, ..Default::default() },
+        ));
+        rig.answer_decisions_with(body);
+        let log = plx_base::eventlog::with_private_log(|| {
+            assert!(adopt_remux_side_reader_transport_failure(&mut ps));
+            assert_eq!(remux_burn_failure(&ps), None);
+            let (action, tail) = claim(&mut ps);
+            assert!(matches!(tail, ClaimTail::Rejected(_)));
+            assert!(settle(&mut ps, &action, tail));
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert!(!log.contains("the server burns the subtitle"), "{log}");
+        assert_eq!(subtitle_presenter(&ps), SubtitlePresenter::ClientOverRemux);
+        assert_eq!(remux_burn_failure(&ps), Some(expected));
+        assert!(!adopt_remux_side_reader_transport_failure(&mut ps));
+        assert_eq!(rig.decisions(), 1);
+        assert_eq!(rig.stopped(), rig.decision_sessions());
+        rig.restore_decisions();
+        // A late edge from this same reader cannot start a second burn on rollback.
+        side_subtitles_failed(&mut ps);
+        assert!(!pending_user_route_intent(UserRouteIntent::Retranscode));
+        ps.tsession = "replacement".into();
+        assert_eq!(remux_burn_failure(&ps), None);
+    }
+}
+
+#[test]
 fn reader_failure_rebuilds_as_burn_with_audio_conversion_reason() {
     let mut ps = PlaybackSession::IDLE;
     let _g = fresh_registry(&mut ps);
