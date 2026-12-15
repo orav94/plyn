@@ -413,6 +413,44 @@ mod app_switch {
     }
 
     #[test]
+    fn expired_relay_park_reopens_only_after_consent_and_restores_the_player() {
+        use crate::app::{NoProductExtension, PendingExtensionPlay};
+        use plx_screens::registry::ExtensionAction;
+        let _serial = plx_base::testlock::serial();
+        let relay;
+        let mut rig = Rig::new().unwrap();
+        relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        let mut t = picture(&mut rig);
+        edge(&mut rig, t, 0x104);
+        rig.app.extension = Box::new(BlockAfterPark);
+        t += 900_000;
+        foreground(&mut rig, t);
+        settle(&mut rig.app, &mut t);
+        route::drain_scrobble();
+        assert!(matches!(rig.app.pages.top_arg(), Some(AppArg::Extension(1))));
+        assert!(matches!(rig.app.pending_extension_play, Some(PendingExtensionPlay::ResumeKeyPlay)));
+        assert!(!route::play_pending());
+        assert_eq!(relay.opens().len(), 1);
+        assert_eq!(relay.closes().len(), 1);
+        check_reports(&rig, &["paused", "stopped"]);
+
+        rig.app.extension = Box::new(NoProductExtension);
+        rig.app.pending_ext_actions.push(ExtensionAction::ResumePendingPlay);
+        rig.app.drain_extension_actions(t);
+        poll_until("extension did not release the parked play", || {
+            relay_step(&mut rig, &mut t);
+            rig.app.drain_extension_actions(t);
+            rig.app.pending_extension_play.is_none()
+        });
+        started(&mut rig, &mut t);
+        assert!(crate::app::bridge::player(&rig.app.pages).is_some());
+        assert_eq!(relay.opens().len(), 2);
+        assert_eq!(relay.opens()[1].start_ms, 17_000);
+        assert_eq!(relay.closes().len(), 1);
+        check_reports(&rig, &["paused", "stopped"]);
+    }
+
+    #[test]
     fn expiry_uses_the_first_edge_across_wrap_and_reopen_waits_for_stop() {
         let _serial = plx_base::testlock::serial();
         let server = StopServer::new();

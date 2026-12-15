@@ -10741,21 +10741,21 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert_eq!(rig.app.player.lifecycle.state(), ForegroundState::Idle);
     }
 
+    struct BlockAfterPark;
+    impl crate::app::ProductExtension for BlockAfterPark {
+        fn on_boot(&mut self, _: &plx_os::tv::Services) {}
+        fn tick(&mut self, _: u32, _: &mut Vec<plx_screens::registry::ExtensionAction>) {}
+        fn admit_play(&mut self, _: bool, _: u32) -> crate::app::ExtensionGateOutcome {
+            crate::app::ExtensionGateOutcome::BlockOpenScreen(1)
+        }
+        fn allow_preview(&self) -> bool { true }
+        fn menu_row(&self) -> Option<plx_screens::registry::ExtensionMenuRow> { None }
+        fn mount_screen(&mut self, _: u32, _: plx_machine::machine::EntryId) -> Option<Box<dyn crate::app::ExtensionScreen>> { None }
+        fn before_wipe(&mut self) {}
+    }
+
     #[test]
     fn foreground_restore_is_gated_when_extension_blocks() {
-        struct BlockAfterPark;
-        impl crate::app::ProductExtension for BlockAfterPark {
-            fn on_boot(&mut self, _: &plx_os::tv::Services) {}
-            fn tick(&mut self, _: u32, _: &mut Vec<plx_screens::registry::ExtensionAction>) {}
-            fn admit_play(&mut self, _: bool, _: u32) -> crate::app::ExtensionGateOutcome {
-                crate::app::ExtensionGateOutcome::BlockOpenScreen(1)
-            }
-            fn allow_preview(&self) -> bool { true }
-            fn menu_row(&self) -> Option<plx_screens::registry::ExtensionMenuRow> { None }
-            fn mount_screen(&mut self, _: u32, _: plx_machine::machine::EntryId) -> Option<Box<dyn crate::app::ExtensionScreen>> { None }
-            fn before_wipe(&mut self) {}
-        }
-
         let _serial = plx_base::testlock::serial();
         let Some(mut rig) = linked_rig("foreground_restore_is_gated_when_extension_blocks") else { return };
         start_film(&mut rig);
