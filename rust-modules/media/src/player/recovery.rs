@@ -240,6 +240,14 @@ pub fn suspect(audio: Option<&StreamAudio>, video: Option<&StreamVideo>) -> Opti
     suspect_audio(audio).or_else(|| suspect_video(video))
 }
 
+/// The result of asking for a burn after a remux died while reading the
+/// subtitle Part. Only a real answer can rule out server downtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemuxBurnFailure {
+    ServerRefused,
+    Transport,
+}
+
 /// What the driver read, at the moment of a failure, that the ladder decides on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OpenFacts {
@@ -248,6 +256,8 @@ pub struct OpenFacts {
     pub offset_ns: i64,
     /// This Engine has a seek in flight after picture, or an in-place seek already landed.
     pub pictured_seek: bool,
+    /// Failure of this encoder's provisional burn, if it asked for one.
+    pub remux_burn_failure: Option<RemuxBurnFailure>,
     /// An HLS->Original trial holds a live encoder for exactly this outcome
     /// (`route::original_recovery_pending`).
     pub pending_original: bool,
@@ -926,6 +936,9 @@ impl OpenRecovery {
                 .filter(|f| self.start.without(f) != *self.start).cloned();
             return RecoveryDecision::Rollback { audio };
         }
+        if refusal == LoadRefusal::SourceFailed && facts.remux_burn_failure == Some(RemuxBurnFailure::ServerRefused) {
+            return RecoveryDecision::Error { codec: None };
+        }
         if refusal == LoadRefusal::SourceFailed && (!facts.no_frames || facts.pictured_seek || self.in_outage()) {
             let outage = match &self.state {
                 State::Outage(o) => *o,
@@ -934,7 +947,11 @@ impl OpenRecovery {
                 State::Playing(Some(o)) if !facts.pictured_seek
                     && facts.offset_ns.saturating_sub(o.offset_ns) <= OUTAGE_PROGRESS_NS => *o,
                 State::Opening | State::Proving { .. } | State::Playing(_) => Outage {
-                    since: facts.now_ms, offset_ns: facts.offset_ns, next: 0, stage: SourceStage::Waiting,
+                    since: facts.now_ms,
+                    offset_ns: facts.offset_ns,
+                    // The unanswered burn already asked this server at slot zero.
+                    next: usize::from(facts.remux_burn_failure == Some(RemuxBurnFailure::Transport)),
+                    stage: SourceStage::Waiting,
                 },
                 State::Flight { .. } | State::Failed => unreachable!("refusals are gated before decide"),
             };
@@ -2353,6 +2370,33 @@ mod tests {
         run(&mut m, RecoveryEvent::FirstPicture);
         assert_eq!(run(&mut m, cut(OUTAGE_BOUND_MS + 1, 3_000_000_000, true)).1,
             [RecoveryEffect::ReloadSource { offset_ns: 3_000_000_000, direct: true }]);
+    }
+
+    #[test]
+    fn a_burn_refusal_ends_once_but_an_unanswered_burn_spends_only_slot_zero() {
+        use RemuxBurnFailure::{ServerRefused, Transport};
+        let read = |now_ms, answer| refused(LoadRefusal::SourceFailed, OpenFacts {
+            now_ms, offset_ns: 17_000_000_000, remux_burn_failure: Some(answer),
+            ..facts(false, false, false)
+        });
+        let mut m = machine();
+        run(&mut m, RecoveryEvent::FirstPicture);
+        let terminal = [RecoveryEffect::ShowError { refusal: LoadRefusal::SourceFailed }];
+        assert_eq!(run(&mut m, read(0, ServerRefused)).1, terminal);
+        assert_eq!(run(&mut m, read(1, ServerRefused)), (Handled::No, vec![]));
+
+        let mut m = machine();
+        run(&mut m, RecoveryEvent::FirstPicture);
+        assert_eq!(run(&mut m, read(0, Transport)), (Handled::Yes, vec![]));
+        assert!(m.in_outage());
+        assert_eq!(run(&mut m, read(1_999, Transport)), (Handled::Yes, vec![]));
+        for now in [2_000, 5_000, 10_000, 20_000] {
+            assert_eq!(run(&mut m, read(now, Transport)).1,
+                [RecoveryEffect::ReloadSource { offset_ns: 17_000_000_000, direct: false }]);
+            run(&mut m, RecoveryEvent::FlightRefused);
+            assert_eq!(run(&mut m, read(now + 1, Transport)), (Handled::Yes, vec![]));
+        }
+        assert_eq!(run(&mut m, RecoveryEvent::OutageTick(OUTAGE_BOUND_MS)).1, terminal);
     }
 
     #[test]
