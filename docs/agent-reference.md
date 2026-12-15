@@ -1732,7 +1732,9 @@ every thin back-edge with `file:line` (the work list for breaking it up); `--dot
   position as `paused` on the ordered stop worker. After 15 minutes parked, the first tick or
   wake queues `stopped` at that position and releases the server resources. A return then
   resolves again at the exact offset with the saved clock intent. A decoder park has the
-  same deadline. Home during a first resolve cancels the worker's
+  same deadline. The exception is a park whose restore Load was refused (`ForegroundState::Prepared`,
+  `media/src/player/lifecycle.rs`): it carries no session and no deadline, so its Plex session (and a
+  relayed play's relay session) stays open until the viewer returns or leaves the player. Home during a first resolve cancels the worker's
   landing and keeps the request. The DID foreground claim resolves it again at its requested
   offset or leaves Player if the request cannot start.
   **It used to drop to Home and that was a bug**, fixed
