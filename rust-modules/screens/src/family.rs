@@ -92,7 +92,7 @@ pub enum SettingsPage {
 /// than through the module that implements it (the module doc's rule).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 /// The discriminants are explicit because the replay canon writes them (`SettingsPage::Picker`'s
-/// `*kind as u8`): 2, 3 and 4 were the retired Subtitle size, position and color pickers (all three
+/// `*kind as u8`): 2, 3, 4 and 21 were the retired Subtitle size, position, color and background pickers (all four
 /// are set on [`SettingsPage::SubtitleStyle`] now), and removing them renumbers nothing else.
 pub enum PickerKind {
     Quality = 0,
@@ -118,8 +118,6 @@ pub enum PickerKind {
     CreditsSkip = 19,
     /// Whether Plex Companion remote-control listeners and remote commands are enabled.
     RemoteControl = 20,
-    /// The box behind a text subtitle's lines.
-    SubtitleBackground = 21,
     /// Settings > System > Animation speed (install-wide).
     AnimationSpeed = 22,
     /// How far a subtitle timing correction reaches: the episode, or the show.
@@ -213,7 +211,7 @@ impl PickerKind {
     pub fn parent(self) -> SettingsPage {
         match self {
             PickerKind::Quality | PickerKind::DirectPlay | PickerKind::HdrOverlay | PickerKind::NextEpisode | PickerKind::DeckPress | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::UriEngine | PickerKind::DolbyVision | PickerKind::IntroSkip | PickerKind::CreditsSkip | PickerKind::RemoteControl => SettingsPage::Playback,
-            PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles | PickerKind::SubtitleTimingScope | PickerKind::SubtitleBackground => SettingsPage::AudioSubtitles,
+            PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles | PickerKind::SubtitleTimingScope => SettingsPage::AudioSubtitles,
             PickerKind::UiResolution | PickerKind::AnimationSpeed | PickerKind::DetailAutoplay | PickerKind::HideSpoilers => SettingsPage::Root,
             PickerKind::RelayEngine | PickerKind::RelayCache | PickerKind::RelayFallback | PickerKind::RelayPreset => SettingsPage::Relay,
         }
@@ -538,16 +536,16 @@ mod tests {
     #[test]
     fn merged_picker_replay_tags() {
         use PickerKind::*;
-        // Leave the old size, position and colour slots (2..=4) retired.
+        // Leave the old size, position, colour and background slots (2..=4, 21) retired.
         let kinds = [
             HdrOverlay, NextEpisode, SkipInterval, DeckPress, AudioLanguage, SubtitleMode,
             SubtitleLanguage, ForcedSubtitles, UiResolution, DetailAutoplay, InstantDpadSeeking,
-            UriEngine, DolbyVision, IntroSkip, CreditsSkip, RemoteControl, SubtitleBackground,
+            UriEngine, DolbyVision, IntroSkip, CreditsSkip, RemoteControl,
             AnimationSpeed, SubtitleTimingScope, HideSpoilers, RelayEngine, RelayCache,
             RelayFallback, RelayPreset,
         ];
         assert_eq!([Quality as u8, DirectPlay as u8], [0, 1]);
-        for (tag, kind) in (5u8..).zip(kinds) {
+        for (tag, kind) in (5u8..21).chain(22..).zip(kinds) {
             assert_eq!(kind as u8, tag, "{kind:?}");
         }
     }

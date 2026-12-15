@@ -169,16 +169,15 @@ fn every_audio_and_subtitles_field_pushes_its_picker() {
     }
     let _restore = Restore(previous);
     let user = plx_plex::plex::session::UserRef { id: 7, uuid: "nav-structure-audio".into(), plex_tv_token: Some("synthetic-token".into()), ..Default::default() };
-    // seated: the Style rows (this app's own per-profile picks) are read-only for nobody
+    // seated: the Style editor (this app's own per-profile picks) is read-only for nobody
     plx_plex::plex::session::publish_seat_for_test(Some(user.clone()), 81, "nav-structure-stamp".into());
     let (_, snapshot) = PreferenceRequest::fixture_for_test(user, 81, AudioPreferences::default());
     let request = PreferenceRequest::capture().expect("the host captures the stamped fixture seat");
     let items = super::super::preferences::nav_items_for_test(super::super::preferences::Kind::AudioSubtitles, Some(&AudioPreferences::default()));
-    assert_eq!(items.len(), 7, "four account fields, timing, style and background: {items:?}");
+    assert_eq!(items.len(), 6, "four account fields, timing and style: {items:?}");
     assert_eq!(items[4..].iter().map(|(_, dest)| *dest).collect::<Vec<_>>(), [
         SettingsPage::Picker(PickerKind::SubtitleTimingScope),
         SettingsPage::SubtitleStyle,
-        SettingsPage::Picker(PickerKind::SubtitleBackground),
     ]);
     assert!(items.iter().any(|(_, dest)| *dest == SettingsPage::SubtitleStyle), "{items:?}");
     assert_every_nav_item_pushes_exactly_its_dest("audio & subtitles", &items, &|| {
@@ -362,7 +361,7 @@ fn assert_a_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row(
 /// its ladder, so a first-row seat is a red row:
 /// Video & playback (Quality, Direct play, Dolby Vision, Playback engine, HDR overlay, Next episode, Continue Watching,
 /// Skip interval, Instant D-pad seeking), Audio & subtitles (Audio language, Subtitle mode, Subtitle language,
-/// Forced subtitles, Subtitle timing and Background, with a full-screen Style editor), the Settings root (Language). The Interface
+/// Forced subtitles and Subtitle timing, with a full-screen Style editor), the Settings root (Language). The Interface
 /// resolution picker is not in the table: its row exists only where the platform offers it.
 #[test]
 fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
@@ -407,7 +406,6 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
     let lines = |kind: PickerKind| match kind {
         PickerKind::Quality => ladder_last(r::available_quality_ladder().len()),
         PickerKind::DirectPlay => 2,
-        PickerKind::SubtitleBackground => ladder_last(ses::SubtitleBackground::LADDER.len()),
         PickerKind::HdrOverlay => ladder_last(ses::HdrOverlayBrightness::LADDER.len()),
         PickerKind::NextEpisode => ladder_last(ses::NextEpisodeMode::LADDER.len()),
         PickerKind::DeckPress => ladder_last(ses::DeckPress::LADDER.len()),
@@ -467,7 +465,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
         let (_, snapshot) = PreferenceRequest::fixture_for_test(user, 81, prefs.clone());
         let request = PreferenceRequest::capture().expect("the host captures the stamped fixture seat");
         let items = super::super::preferences::nav_items_for_test(super::super::preferences::Kind::AudioSubtitles, Some(&prefs));
-        assert_eq!(items.len(), 7, "every Audio & Subtitles picker, and Subtitle style, is in the table: {items:?}");
+        assert_eq!(items.len(), 6, "every Audio & Subtitles picker, and Subtitle style, is in the table: {items:?}");
         for &(row, dest) in &items {
             // Subtitle style is a page, not a picker: it has no checked line
             if dest == SettingsPage::SubtitleStyle { continue; }
@@ -478,7 +476,6 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
                 PickerKind::SubtitleMode => 2,
                 PickerKind::ForcedSubtitles => 3,
                 PickerKind::SubtitleTimingScope => lines(PickerKind::SubtitleTimingScope),
-                PickerKind::SubtitleBackground => lines(PickerKind::SubtitleBackground),
                 other => panic!("{other:?} is not an Audio & Subtitles picker"),
             };
             assert_a_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row(&format!("audio {kind:?}"), &|| {

@@ -1395,7 +1395,7 @@ pub(crate) fn settings_boot_page(target: &str) -> Option<plx_screens::family::Se
         "picker-next-episode" => SettingsPage::Picker(PickerKind::NextEpisode),
         "picker-deck-press" => SettingsPage::Picker(PickerKind::DeckPress),
         "picker-hdr-overlay" => SettingsPage::Picker(PickerKind::HdrOverlay),
-        "picker-subtitle-background" => SettingsPage::Picker(PickerKind::SubtitleBackground),
+        "picker-subtitle-background" => SettingsPage::SubtitleStyle,
         // root → the Interface resolution picker
         "picker-resolution" => SettingsPage::Picker(PickerKind::UiResolution),
         "picker-animation-speed" => SettingsPage::Picker(PickerKind::AnimationSpeed),
