@@ -431,21 +431,120 @@ class HudAuthoringPublication(unittest.TestCase):
 class HostToolTests(unittest.TestCase):
     def test_ffmpeg_and_ass_tests_run_in_their_own_job_not_behind_the_replay(self):
         sim = code("simulators.yml")
-        macos, tests = job_body("simulators.yml", "macos"), job_body("simulators.yml", "macos-host-tests")
+        linux = job_body("simulators.yml", "linux")
+        macos = job_body("simulators.yml", "macos")
+        tests = job_body("simulators.yml", "linux-host-tests")
+        self.assertIn("runs-on: ubuntu-latest", linux)
+        self.assertIn("runs-on: ubuntu-latest", tests)
         for gate in ("make check-ffmpeg", "make check-ass"):
             self.assertEqual(sim.count(gate), 1, gate)
             self.assertIn(gate, tests)
             self.assertNotIn(gate, macos)
+        self.assertNotIn("needs:", linux)
         self.assertNotIn("needs:", tests)
-        # The simulator job keeps everything else it had.
-        for step in ("make sim-macos", "tests/replay_fixtures.py", "tools/sim-smoke.py"):
+        # Replay fixtures and the desktop `--no-default-features` link run on Linux for every PR.
+        for step in ("make sim-linux", "tests/replay_fixtures.py", "tools/sim-smoke.py",
+                     "--no-default-features --features sim,play-feed"):
+            self.assertIn(step, linux)
+        self.assertNotIn("tests/replay_fixtures.py", macos)
+        # The macOS job keeps its build, macapp feature link, and native smoke capture.
+        for step in ("make sim-macos", "tools/sim-smoke.py",
+                     "--no-default-features --features sim,play-feed"):
             self.assertIn(step, macos)
 
 
-def cache_steps(job):
-    """Every `actions/cache` step of a simulators.yml job: {"path": [...], "key": str}."""
+class MacosSimulatorGate(unittest.TestCase):
+    """`simulators.yml` runs `macos` on every push to main/release and workflow_dispatch, and on
+    pull requests only when a path in `ci/macos-paths.txt` changed."""
+
+    @staticmethod
+    def macos_patterns():
+        return ci_paths.pattern_list((ROOT / "ci/macos-paths.txt").read_text())
+
+    def test_macos_changes_job_is_cheap_least_privileged_and_fails_closed(self):
+        body = job_body("simulators.yml", "macos-changes")
+        self.assertIn("runs-on: ubuntu-latest", body)
+        self.assertIn("pull-requests: read", body)
+        self.assertEqual(code("simulators.yml").count("pull-requests: read"), 1,
+                         "only macos-changes may read pull requests")
+        self.assertRegex(body, r"gated: \$\{\{ steps\.gate\.outputs\.gated \}\}")
+        self.assertIn("ci/ci_paths.py --patterns ci/macos-paths.txt", body)
+        self.assertRegex(body, r"(?m)^          gated=true$")
+        self.assertIn("--paginate", body)
+
+    def test_only_macos_job_is_gated_by_macos_changes(self):
+        macos = job_body("simulators.yml", "macos")
+        self.assertRegex(macos, r"(?m)^    needs: macos-changes$")
+        self.assertRegex(macos, r"(?m)^    if: needs\.macos-changes\.outputs\.gated == 'true'$")
+        for job in ("linux", "linux-host-tests", "windows-launcher"):
+            self.assertNotIn("macos-changes", job_body("simulators.yml", job), job)
+
+    def test_every_macos_cfg_rust_file_triggers_macos_job(self):
+        pats = self.macos_patterns()
+        macos_cfg = re.compile(r'target_os\s*=\s*"macos"')
+        seen = 0
+        for folder, dirs, files in os.walk(ROOT / "rust-modules"):
+            dirs[:] = [d for d in dirs if not d.startswith("target")]
+            for name in files:
+                if not name.endswith(".rs"):
+                    continue
+                source = Path(folder, name)
+                if macos_cfg.search(source.read_text(errors="replace")):
+                    rel = source.relative_to(ROOT).as_posix()
+                    seen += 1
+                    with self.subTest(rel):
+                        self.assertTrue(ci_paths.triggers(rel, pats),
+                                        f"{rel} has target_os = \"macos\" but is not in ci/macos-paths.txt")
+        self.assertGreaterEqual(seen, 5)
+
+    def test_macos_path_filter_includes_macos_inputs_and_skips_ordinary_rust_edits(self):
+        pats = self.macos_patterns()
+        must_trigger = (
+            ".github/workflows/simulators.yml",
+            "ci/ci_paths.py",
+            "ci/macos-paths.txt",
+            "ci/mkmacapp.py",
+            "Makefile",
+            "src/svg.c",
+            "src/ass.c",
+            "rust-modules/platform-desktop/src/lib.rs",
+            "rust-modules/build_support/host_link.rs",
+            "rust-modules/rust-toolchain.toml",
+            "rust-modules/Cargo.lock",
+            "rust-modules/screens/Cargo.toml",
+            "rust-modules/base/src/dynlib.rs",
+        )
+        must_not_trigger = (
+            "rust-modules/screens/src/settings.rs",
+            "rust-modules/ui/src/theme.rs",
+            "rust-modules/data/src/home.rs",
+            "rust-modules/platform-desktop/AGENTS.md",
+            "docs/building.md",
+        )
+        for path in must_trigger:
+            with self.subTest(trigger=path):
+                self.assertTrue(ci_paths.triggers(path, pats), path)
+        for path in must_not_trigger:
+            with self.subTest(skip=path):
+                self.assertFalse(ci_paths.triggers(path, pats), path)
+
+    def test_cli_patterns_mode_evaluates_and_fails_closed(self):
+        def run_cli(files):
+            return subprocess.run(
+                [sys.executable, str(ROOT / "ci/ci_paths.py"),
+                 "--patterns", str(ROOT / "ci/macos-paths.txt")],
+                input="\n".join(files), text=True, capture_output=True, check=True,
+            ).stdout.strip()
+
+        self.assertEqual(run_cli([]), "true", "empty file list must fail closed")
+        self.assertEqual(run_cli(["rust-modules/screens/src/settings.rs"]), "false")
+        self.assertEqual(run_cli(["rust-modules/screens/src/settings.rs", "ci/mkmacapp.py"]), "true")
+
+
+def cache_steps(job, workflow="simulators.yml"):
+    """Every `actions/cache` step of a workflow job: {"path": [...], "key": str}."""
     found = []
-    for step in re.split(r"(?m)^      - ", job_body("simulators.yml", job))[1:]:
+    for step in re.split(r"(?m)^      - ", job_body(workflow, job))[1:]:
         if "uses: actions/cache@" not in step:
             continue
         lines = step.splitlines()
@@ -461,10 +560,10 @@ def cache_steps(job):
     return found
 
 
-def cache_of(job, path):
+def cache_of(job, path, workflow="simulators.yml"):
     """The one cache step of `job` that stores `path`."""
-    hits = [c for c in cache_steps(job) if path in c["path"]]
-    assert len(hits) == 1, f"{job}: {len(hits)} cache steps store {path}"
+    hits = [c for c in cache_steps(job, workflow) if path in c["path"]]
+    assert len(hits) == 1, f"{workflow}:{job}: {len(hits)} cache steps store {path}"
     return hits[0]
 
 
@@ -489,8 +588,8 @@ class HostLibraryCaches(unittest.TestCase):
     script, and the script keeps its objects under `~/.cache/plxnative/ffmpeg`, which nothing saved.
     """
 
-    MACOS_JOBS = ("macos", "macos-host-tests")
-    LIBASS_JOBS = ("linux", "macos", "macos-host-tests")
+    FFMPEG_JOBS = ("macos", "linux-host-tests")
+    LIBASS_JOBS = ("linux", "macos", "linux-host-tests")
     FFMPEG_WORK = "~/.cache/plxnative/ffmpeg"
     LIBASS_PREFIX = "vendor/libass-prefix-host"
     DOWNLOADS = "vendor/downloads"
@@ -517,7 +616,7 @@ class HostLibraryCaches(unittest.TestCase):
         self.assertIn("sources = deps.cache_dir()", py)
         self.assertEqual(deps.cache_dir(), ROOT / self.DOWNLOADS)
         self.assertIn("stamp = prefix / '.dependencies-key'", py)
-        for job in self.MACOS_JOBS:
+        for job in self.FFMPEG_JOBS:
             cache_of(job, self.FFMPEG_WORK)
         for job in self.LIBASS_JOBS:
             cache_of(job, self.LIBASS_PREFIX)
@@ -528,7 +627,7 @@ class HostLibraryCaches(unittest.TestCase):
         # The script hashes these into its own tree key; the workflow key must move with them.
         inherited = set(re.findall(r'"\$ROOT/(ci/[\w.-]+)"', re.search(r"INHERITED=.*", sh).group(0)))
         self.assertEqual(inherited, {"ci/arm-cc.py", "ci/check-link-evidence.py"})
-        for job in self.MACOS_JOBS:
+        for job in self.FFMPEG_JOBS:
             key = cache_of(job, self.FFMPEG_WORK)["key"]
             self.assertEqual(hashed(key), {"ci/build-ffmpeg.sh", "ci/deps.py", "ci/dependencies.json", *inherited}, job)
             self.assertIn("runner.os", key)
@@ -536,8 +635,8 @@ class HostLibraryCaches(unittest.TestCase):
             # The compiler, SDK and build environment are inputs the script reads from the machine.
             self.assertIn("steps.toolchain.outputs.id", key)
         self.assertEqual(cache_of("macos", self.FFMPEG_WORK)["key"],
-                         cache_of("macos-host-tests", self.FFMPEG_WORK)["key"],
-                         "one entry must serve both macOS jobs")
+                         cache_of("linux-host-tests", self.FFMPEG_WORK)["key"],
+                         "every host FFmpeg job must share one cache key shape")
 
     def test_the_libass_key_names_every_input_the_recipe_lists(self):
         py = (ROOT / "ci/build-libass.py").read_text()
@@ -594,12 +693,65 @@ class HostLibraryCaches(unittest.TestCase):
             self.assertNotEqual(base, ident(**{name: "1"}), name)
 
     def test_a_cache_miss_still_builds_from_the_pinned_sources(self):
-        # The macOS tests job exists to test the bundled libraries built from the pinned sources; a
+        # The host tests job exists to test the bundled libraries built from the pinned sources; a
         # cached build of the same inputs is the same thing, and every build step is still there.
-        self.assertIn("make check-ffmpeg", job_body("simulators.yml", "macos-host-tests"))
-        self.assertIn("make check-ass", job_body("simulators.yml", "macos-host-tests"))
+        self.assertIn("make check-ffmpeg", job_body("simulators.yml", "linux-host-tests"))
+        self.assertIn("make check-ass", job_body("simulators.yml", "linux-host-tests"))
         self.assertIn("make sim-macos", job_body("simulators.yml", "macos"))
         self.assertIn("make sim-linux", job_body("simulators.yml", "linux"))
+
+
+class ArmLibraryCaches(unittest.TestCase):
+    """The ARM cross-build jobs share one FFmpeg work-tree cache and one libass static-stack cache.
+
+    `ci.yml` (`cross-build`), `build-package.yml` (`build`, when `caches: true`), and
+    `tizen-package.yml` (`package`, `armv7`) all invoke `ci/build-libass.py` for ARMv7; `ci.yml`
+    and `build-package.yml` also invoke `ci/build-ffmpeg.sh`. Keeping their cache paths and keys
+    identical lets `tizen-package.yml` and any `build-package.yml` caller opting into `caches: true`
+    reuse the warm entries populated by `ci.yml`, and ensures `build-package.yml` does not revert
+    to caching `vendor/ffmpeg-prefix` (which mtime-invalidates on every fresh checkout).
+    """
+
+    FFMPEG_JOBS = (("ci.yml", "cross-build"), ("build-package.yml", "build"))
+    LIBASS_JOBS = (("ci.yml", "cross-build"), ("build-package.yml", "build"), ("tizen-package.yml", "package"))
+    FFMPEG_WORK = "~/.cache/plxnative/ffmpeg"
+    LIBASS_PREFIX = "vendor/libass-prefix"
+    NDK_ACTION = ".github/actions/webos-ndk/action.yml"
+
+    def test_no_arm_cache_stores_an_ffmpeg_prefix_make_would_judge_by_mtime(self):
+        for wf, job in self.FFMPEG_JOBS:
+            for cache in cache_steps(job, wf):
+                for path in cache["path"]:
+                    self.assertNotIn("ffmpeg-prefix", path, f"{wf}:{job}")
+                    self.assertNotIn("ffmpeg-build", path, f"{wf}:{job}")
+
+    def test_arm_ffmpeg_caches_cover_every_input_with_distinct_release_key(self):
+        sh = (ROOT / "ci/build-ffmpeg.sh").read_text()
+        inherited = set(re.findall(r'"\$ROOT/(ci/[\w.-]+)"', re.search(r"INHERITED=.*", sh).group(0)))
+        expected = {"ci/build-ffmpeg.sh", "ci/deps.py", "ci/dependencies.json",
+                    "ci/stage-link-evidence.py", self.NDK_ACTION, *inherited}
+        keys = {}
+        for wf, job in self.FFMPEG_JOBS:
+            key = cache_of(job, self.FFMPEG_WORK, wf)["key"]
+            self.assertEqual(hashed(key), expected, f"{wf}:{job}")
+            self.assertIn("runner.os", key, f"{wf}:{job}")
+            self.assertIn("runner.arch", key, f"{wf}:{job}")
+            keys[wf] = key
+        # ci.yml builds dev FFmpeg (no RELEASE=1) while build-package.yml sets RELEASE=1, which
+        # changes ci/build-ffmpeg.sh's configure flags and $KEY; sharing one key would collide.
+        self.assertNotEqual(keys["ci.yml"], keys["build-package.yml"],
+                            "dev and RELEASE=1 FFmpeg caches must not share one key")
+
+    def test_arm_libass_caches_share_one_key_covering_every_input(self):
+        expected = set(makefile_list("LIBASS_INPUTS")) | {self.NDK_ACTION}
+        keys = set()
+        for wf, job in self.LIBASS_JOBS:
+            key = cache_of(job, self.LIBASS_PREFIX, wf)["key"]
+            self.assertEqual(hashed(key), expected, f"{wf}:{job}")
+            self.assertIn("runner.os", key, f"{wf}:{job}")
+            self.assertIn("runner.arch", key, f"{wf}:{job}")
+            keys.add(key)
+        self.assertEqual(len(keys), 1, "ARM libass jobs must share one cache entry")
 
 
 class DependabotNotices(unittest.TestCase):

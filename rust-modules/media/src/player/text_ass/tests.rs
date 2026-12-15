@@ -477,7 +477,7 @@ fn header_matches_the_plan() {
 
 #[test]
 fn every_style_name_a_cue_can_name_exists_in_the_header() {
-    for style in [TextStyle::default(), TextStyle { size: SubtitleSize::ExtraLarge, position: SubtitlePosition::High, ..TextStyle::default() }] {
+    for style in [TextStyle::default(), TextStyle { size: SubtitleSize::ExtraLarge, position: SubtitlePosition::HIGH, ..TextStyle::default() }] {
         let h = header(&style);
         for align in 1..=9 {
             let name = style_name(align);
@@ -497,7 +497,7 @@ fn every_style_name_a_cue_can_name_exists_in_the_header() {
 
 #[test]
 fn header_follows_the_viewers_size_and_position() {
-    let h = header(&TextStyle { size: SubtitleSize::ExtraLarge, position: SubtitlePosition::High, ..TextStyle::default() });
+    let h = header(&TextStyle { size: SubtitleSize::ExtraLarge, position: SubtitlePosition::HIGH, ..TextStyle::default() });
     let default = style_lines(&h)[0].trim_start_matches("Style: ").split(',').map(str::to_string).collect::<Vec<_>>();
     assert_eq!(default[2], "77.23", "36 * 1.5 * 1.4302");
     assert_eq!((default[19].as_str(), default[20].as_str(), default[21].as_str()), ("390", "390", "417"));
@@ -505,8 +505,8 @@ fn header_follows_the_viewers_size_and_position() {
     assert!(an8.contains(",8,390,390,100,-1"), "the top margin is independent of Position: {an8}");
     let an1 = h.lines().find(|l| l.starts_with("Style: An1,")).unwrap();
     assert!(an1.contains(",1,390,390,417,-1"), "{an1}");
-    let small = header(&TextStyle { size: SubtitleSize::Small, position: SubtitlePosition::Middle, ..TextStyle::default() });
-    assert!(style_lines(&small)[0].contains(",40.16,"), "{}", style_lines(&small)[0]);
+    let small = header(&TextStyle { size: SubtitleSize::Small, position: SubtitlePosition::MIDDLE, ..TextStyle::default() });
+    assert!(style_lines(&small)[0].contains(",40.04,"), "28 * 1.4302: {}", style_lines(&small)[0]);
     assert!(style_lines(&small)[0].contains(",2,664,664,257,-1"));
 }
 
@@ -749,7 +749,7 @@ fn assemble_is_header_then_events_and_follows_the_picks() {
     let medium = script.assemble(&TextStyle::default());
     assert!(medium.starts_with(&header(&TextStyle::default())));
     assert!(medium.ends_with("Hi\n"));
-    let large = script.assemble(&TextStyle { size: SubtitleSize::Large, position: SubtitlePosition::High, ..TextStyle::default() });
+    let large = script.assemble(&TextStyle { size: SubtitleSize::Large, position: SubtitlePosition::HIGH, ..TextStyle::default() });
     assert_ne!(medium, large);
     assert!(large.ends_with(&script.events), "restyling re-uses the converted events");
 }
@@ -828,17 +828,16 @@ fn sub_text(payload: &[u8]) -> String {
 
 // ---- background -------------------------------------------------------------------------------
 
-/// The header every build before the background pick wrote, byte for byte, for the default picks
-/// and for the largest, highest, yellow ones. With no box the pick must leave it exactly so: an
-/// existing viewer's subtitles look as they did, and a stored header compares equal.
+/// The unboxed headers for the default picks and Huge (65 px), High, Yellow.
+/// The pixel size determines both the font height and the wrap margins.
 const HEADER_BEFORE_BACKGROUND: [&str; 2] = [
     "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 1\nScaledBorderAndShadow: yes\nYCbCr Matrix: None\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,2,580,580,97,-1\nStyle: An1,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,1,580,580,97,-1\nStyle: An3,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,3,580,580,97,-1\nStyle: An4,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,4,580,580,0,-1\nStyle: An5,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,5,580,580,0,-1\nStyle: An6,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,6,580,580,0,-1\nStyle: An7,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,7,580,580,100,-1\nStyle: An8,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,8,580,580,100,-1\nStyle: An9,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,9,580,580,100,-1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
-    "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 1\nScaledBorderAndShadow: yes\nYCbCr Matrix: None\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,PlxSubs,92.68,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,2,276,276,417,-1\nStyle: An1,PlxSubs,92.68,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,1,276,276,417,-1\nStyle: An3,PlxSubs,92.68,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,3,276,276,417,-1\nStyle: An4,PlxSubs,92.68,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,4,276,276,0,-1\nStyle: An5,PlxSubs,92.68,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,5,276,276,0,-1\nStyle: An6,PlxSubs,92.68,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,6,276,276,0,-1\nStyle: An7,PlxSubs,92.68,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,7,276,276,100,-1\nStyle: An8,PlxSubs,92.68,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,8,276,276,100,-1\nStyle: An9,PlxSubs,92.68,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,9,276,276,100,-1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+    "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 1\nScaledBorderAndShadow: yes\nYCbCr Matrix: None\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,PlxSubs,92.96,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,2,274,274,417,-1\nStyle: An1,PlxSubs,92.96,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,1,274,274,417,-1\nStyle: An3,PlxSubs,92.96,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,3,274,274,417,-1\nStyle: An4,PlxSubs,92.96,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,4,274,274,0,-1\nStyle: An5,PlxSubs,92.96,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,5,274,274,0,-1\nStyle: An6,PlxSubs,92.96,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,6,274,274,0,-1\nStyle: An7,PlxSubs,92.96,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,7,274,274,100,-1\nStyle: An8,PlxSubs,92.96,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,8,274,274,100,-1\nStyle: An9,PlxSubs,92.96,&H001AE6FF,&H001AE6FF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,9,274,274,100,-1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
 ];
 
 #[test]
 fn no_background_leaves_the_header_byte_for_byte_as_it_was() {
-    let huge = TextStyle { size: SubtitleSize::Huge, position: SubtitlePosition::High, tone: SubtitleTone::Yellow, background: SubtitleBackground::None };
+    let huge = TextStyle { size: SubtitleSize::Huge, position: SubtitlePosition::HIGH, tone: SubtitleTone::Yellow, ..TextStyle::default() };
     assert_eq!(TextStyle::default().background, SubtitleBackground::None);
     assert_eq!(header(&TextStyle::default()), HEADER_BEFORE_BACKGROUND[0]);
     assert_eq!(header(&huge), HEADER_BEFORE_BACKGROUND[1]);

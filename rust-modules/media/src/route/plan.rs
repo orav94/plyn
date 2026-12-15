@@ -1,6 +1,6 @@
 //! The PURE half of the route split (spec §9, §15.2): functions of their arguments alone, plus
 //! the plain data types they need. Nothing here reads a `static mut`, touches [`super::decision`]'s
-//! `SESSION`/`PLAYER_CONTROL`/`PLAY_SLOT`/`ENCODER_CLEANUP`/`SCROBBLE_JOIN`/`TIMELINE_STOP_FENCE`/
+//! `SESSION`/`PLAYER_CONTROL`/`PLAY_MAILBOX`/`ENCODER_CLEANUP`/`SCROBBLE_JOIN`/`TIMELINE_STOP_FENCE`/
 //! `QUALITY`, or calls `task::spawn*` — that is what makes [`build_stream`] safe to run on the
 //! resolve worker. (One bounded wait is the exception that is not named here: a handoff's queue
 //! re-read, [`build_stream`]'s `queue.refreshed` on its `beside` leg, waits up to 1.5 s through
@@ -33,7 +33,7 @@ use std::sync::atomic::Ordering;
 
 use super::decision::{
     measure_remote_original, measure_remote_remux, put_selection, resolve_playqueue,
-    server_decision, forced_server_decision, ActiveEncoderState, AutomaticRouteIntent, MdeVerdict, PlayerControl, QueueInfo,
+    server_decision, forced_server_decision, ActiveEncoderState, AutomaticRouteIntent, MdeOutcome, MdeVerdict, PlayerControl, QueueInfo,
     ENCODER_GENERATION,
 };
 
@@ -485,7 +485,7 @@ pub(super) fn transcode_spec_carrying_burn<'a>(
 }
 
 
-pub use plx_plex::plex::session::{PlaybackQuality as Quality, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, SkipInterval, SubtitleSize, SubtitlePosition, SubtitleTone};
+pub use plx_plex::plex::session::{PlaybackQuality as Quality, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, SkipInterval, SubtitleFont, SubtitleSize, SubtitlePosition, SubtitleTone};
 
 
 /// The ladder IN ORDER, best first. The ONE place row order lives, so the picker's index mapping
@@ -908,8 +908,9 @@ pub(super) enum Fallback {
     Retry,
 }
 
-/// **Pure: did the server honour the enhanced ask?** `Retry` when it refused outright
-/// ([`refusal`]), or when the audio came back `copy` despite the params — an old or
+/// **Pure: did the server honour the enhanced ask?** `Retry` when the server answered `2000`
+/// ([`DECISION_UNPLAYABLE`]; other refusals such as `2007` [`DECISION_STREAM_LIMIT`] stay `Keep`),
+/// or when the audio came back `copy` despite the params — an old or
 /// non-conforming PMS that dropped them silently, which would otherwise play the non-enhanced
 /// audio one container down while claiming the enhancement. An unreachable decision (`None`) is
 /// `Keep`: the same "no answer is not a refusal" rule every other transcode start follows, and
@@ -924,7 +925,10 @@ pub(super) fn enhancement_fallback(
     let Some(mc) = mc else {
         return Fallback::Keep;
     };
-    if refusal(mc).is_some() || decision_audio(mc) == Some("copy") {
+    // Only an explicit 2000 (unplayable with enhancement) or ignored audio ("copy") falls back:
+    // other refusals such as 2007 stream-limit must not trigger EnhancementRefused or bypass via
+    // fill_direct_plan.
+    if mc.general_decision_code == Some(DECISION_UNPLAYABLE) || decision_audio(mc) == Some("copy") {
         Fallback::Retry
     } else {
         Fallback::Keep
@@ -1167,10 +1171,19 @@ pub(super) fn copied_video_dv(
     }
 }
 
-/// `generalDecisionCode` 2000 — "Neither direct play nor conversion is available." The server has
-/// adjudicated the whole request and can serve NEITHER lane; there is nothing left for the client
-/// to try, which is what makes it a stop rather than another fallback.
+/// `generalDecisionCode` 2000 — "Neither direct play nor conversion is available." Normally a stop
+/// rather than another fallback (`refusal` treats it as terminal), except in Force Direct Play
+/// when `directPlayDecisionCode == 1000` and `transcodeDecisionCode == 4005` (`mde_verdict` admits
+/// direct play because conversion failed only for lack of a transcode target).
 pub(super) const DECISION_UNPLAYABLE: i64 = 2000;
+/// `generalDecisionCode` 2007 — simultaneous stream limit reached for the user/account.
+/// Treated as an unconditional server refusal (never falls back into conversion/enhancement retry).
+pub(super) const DECISION_STREAM_LIMIT: i64 = 2007;
+/// `directPlayDecisionCode` 1000 — "Direct play OK."
+pub(super) const DECISION_DIRECT_PLAY_OK: i64 = 1000;
+/// `transcodeDecisionCode` 4005 — no conversion profile/encoders found in the client profile
+/// (expected when `forced_direct_profile_for` deliberately omits `add-transcode-target`).
+pub(super) const DECISION_NO_CONVERSION_PROFILE: i64 = 4005;
 
 
 /// The two verdict NUMBERS of a `/decision` body — `generalDecisionCode` and `transcodeDecisionCode`
@@ -1293,7 +1306,18 @@ impl PlayVerdict {
 /// `transcodeDecisionText` names the actual cause. The general one is the fallback for a server
 /// that sends only it.
 pub(super) fn refusal(mc: &plx_plex::plex::MediaContainer) -> Option<String> {
-    if mc.general_decision_code != Some(DECISION_UNPLAYABLE) {
+    let decided_part = mc
+        .metadata
+        .first()
+        .and_then(|m| m.decided_media())
+        .and_then(|md| md.part.first())
+        .is_some();
+    let refused = match mc.general_decision_code {
+        Some(DECISION_UNPLAYABLE | DECISION_STREAM_LIMIT) => true,
+        Some(code) if !(1000..2000).contains(&code) => !decided_part,
+        Some(_) | None => false,
+    };
+    if !refused {
         return None;
     }
     let text = if !mc.transcode_decision_text.is_empty() {
@@ -1458,6 +1482,9 @@ pub struct ResolveEnv {
     /// this resolve is its retry on the next player (`docs/pc-shader-relay.md`). The title is then
     /// not offered again. `false` for every resolve but such a retry, which sets it.
     pub relay_refused: bool,
+    /// A PMS stream-limit retry belongs to the same resolve. Reuse the relay answer
+    /// even though the failed probe and any discarded open have been retired.
+    pub(super) relay_before_stream_limit: Option<super::RelayOutcome>,
     /// A recent absence across plays. A viewer's explicit On bypasses it.
     pub relay_absent: bool,
     /// The set's Dolby Vision answer (`devcaps::dv::capability`), read once at the request beside
@@ -1730,7 +1757,10 @@ pub struct Plan {
     pub relay: Option<super::RelayOutcome>,
     /// A settings reset during the open invalidates its absence evidence.
     pub(super) relay_revision: u64,
-    /// Every acceptance from this resolve, including a stream discarded for audio.
+    /// A discarded acceptance already retired before a PMS retry still proves
+    /// the relay answered, even though its close no longer belongs to this plan.
+    pub(super) relay_accepted_before_retry: bool,
+    /// Every acceptance from this probe, including a stream discarded for audio.
     /// The landing transfers the selected one and retires the rest off the frame.
     pub(super) relay_closes: Vec<super::relay_open::RelayClose>,
     /// **The player menu's Relay row for this title** ([`super::RelayToggle`]): `Some` when the
@@ -2038,7 +2068,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             },
         };
         // What an earlier candidate of this resolve made of the relay: one open per resolve at most.
-        let relay_prior: std::cell::RefCell<Option<super::RelayOutcome>> = std::cell::RefCell::new(None);
+        let relay_prior = std::cell::RefCell::new(env.relay_before_stream_limit.clone());
         let resolve_candidate = |mut plan: Plan,
                                  playing: Option<plx_data::metadata::PlayingItem>,
                                  played: Option<plx_data::metadata::PlayedVersion>,
@@ -2260,7 +2290,14 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             let link_allows_original = client.link() != Some(plx_plex::plex::probe::Location::Relay);
             // **The relay comes first** (Relay, Experimental, Standard: `plan_relay`). With it off
             // nothing below is computed and nothing changes.
-            let relay = if env.relay.is_on() {
+            let relay = if let Some(super::RelayOutcome::NotOffered(super::RelayNotOffered::Audio)) =
+                &env.relay_before_stream_limit
+            {
+                // The discarded acceptance blocked Experimental and removed the toggle.
+                plan.relay_accepted_before_retry = true;
+                relay::RelayDecision { outcome: env.relay_before_stream_limit.clone(),
+                    accepted: None, skip_experimental: true }
+            } else if env.relay.is_on() {
                 let playing = plan.playing.as_ref();
                 let dovi = playing.map_or(plx_data::metadata::Dovi::NONE, |item| item.dovi);
                 let facts = relay::RelayFacts {
@@ -2828,8 +2865,29 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 // names the same; a re-encode walks the `audio_intents` ranking (the remembered pick, then
                 // the PMS selection, then show/account language, then the direct-play pick), so 720p does
                 // not copy a foreign AC3.
-                if forced { forced_server_decision(client, &env.caps, rk, media_index, &session, carry_audio_id, subtitle_id) }
-                else { server_decision(client, &env.caps, rk, media_index, &session, carry_audio_id, subtitle_id) }
+                let outcome = if forced {
+                    forced_server_decision(client, &env.caps, rk, media_index, &session, carry_audio_id, subtitle_id)
+                } else {
+                    server_decision(client, &env.caps, rk, media_index, &session, carry_audio_id, subtitle_id)
+                };
+                match outcome {
+                    MdeOutcome::Verdict(v) => Some(v),
+                    MdeOutcome::Refused { codes, .. }
+                        if forced && codes.general == Some(DECISION_UNPLAYABLE) =>
+                    {
+                        // `forced_server_decision` strips transcode targets, so PMS answers 2000
+                        // whenever direct play is declined; let `ForcedFailure::Unauthorized` own
+                        // that verdict and recovery action, while 2007 / other non-2000 server
+                        // refusals short-circuit below.
+                        None
+                    }
+                    MdeOutcome::Refused { reason, codes } => {
+                        plan.verdict = Some(PlayVerdict::Server(reason, codes));
+                        log_memory(false);
+                        return plan;
+                    }
+                    MdeOutcome::Unusable => None,
+                }
             };
             // A direct play needs a track to play: with none the server converts the intended one, which
             // is not Original whatever MDE said about the (omitted) audio. With no track list yet, the
@@ -3785,7 +3843,12 @@ fn live_plan(
     let decision = client.transcode_decision(off, &spec);
     let refused = decision.as_ref().map_or(Some(None), |d| refusal(d).map(Some));
     if let Some(reason) = refused {
-        if unknown && mode != DirectPlayMode::Disabled {
+        if unknown
+            && mode != DirectPlayMode::Disabled
+            && !decision
+                .as_ref()
+                .is_some_and(|d| d.general_decision_code == Some(DECISION_STREAM_LIMIT))
+        {
             // PMS 1.43.3 refused both decisions on the owner's TV (2026-10-21) while the
             // session's own playlist played: every measured live session is H.264/AAC, so that
             // stays the fallback once a conversion cannot be had.
@@ -5260,20 +5323,6 @@ pub(super) fn abandoned_plan_resources(plan: &Plan) -> Option<AbandonedPlanResou
             identities,
             live,
         })
-    }
-}
-
-
-pub(super) fn take_resume_for(pending: &mut Option<(u32, i64)>, gen: u32) -> i64 {
-    match pending.take() {
-        Some((owner, ns)) if owner == gen => ns,
-        Some(other) => {
-            // A later request already owns this value. Put it back; this landing cannot steal
-            // another generation's position.
-            *pending = Some(other);
-            0
-        }
-        None => 0,
     }
 }
 

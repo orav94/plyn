@@ -106,6 +106,41 @@ mod reload_door_b {
     }
 
     #[test]
+    fn a_pause_during_a_relay_preset_change_reaches_the_replacement() {
+        use plx_plex::plex::session::RelayPreset;
+        let _serial = plx_base::testlock::serial();
+        let _paused = TransportPaused::keep();
+        let relay;
+        let mut rig = Rig::new().unwrap();
+        relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        play_relayed(&mut rig, &mut 0);
+        let mut t = picture(&mut rig);
+        rig.hold_answers();
+        let app = &mut rig.app;
+        crate::app::playback::apply_more_action(
+            &mut app.player.session,
+            &mut app.adapters.player,
+            &mut app.runtime.bridge(&mut app.bridge),
+            plx_appkit::more_menu::Action::SetRelayPreset(RelayPreset::B),
+            &mut app.pages.present,
+        );
+        assert!(route::play_pending());
+        key(&mut rig, &mut t, 72); // Pause while the old play still owns the clock.
+        assert!(rig.app.player.session.readout().paused());
+        rig.answer_held();
+        land(&mut rig, &mut t);
+        let opens = relay.opens();
+        assert_eq!(opens.len(), 2);
+        assert_eq!(
+            (opens[1].preset, opens[1].start_ms),
+            (RelayPreset::B, 17_000)
+        );
+        assert!(route::is_relayed(&rig.app.player.session));
+        assert!(feed_paused());
+        assert_eq!(rig.app.adapters.player.backend_viewer_paused(), Some(true));
+    }
+
+    #[test]
     fn the_replacement_uses_the_playhead_at_landing() {
         let _serial = plx_base::testlock::serial();
         let _relay;

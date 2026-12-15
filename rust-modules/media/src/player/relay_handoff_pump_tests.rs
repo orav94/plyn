@@ -46,6 +46,24 @@ fn a_relayed_play_failing_after_its_picture_is_handed_to_the_next_player_at_the_
     assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error, "no failure is read out");
 }
 
+/// A failed Range on a gone relay is still the one reopen of that relay. The
+/// transcode cleanup and remux burn must leave its released-attempt notice intact.
+#[test]
+fn a_relay_410_after_a_failed_range_reopen_releases_at_the_playhead_for_a_new_relay() {
+    let mut rig = pictured(RelayFallback::Next);
+    FEED_SHARED.dg_http_status.store(410, Relaxed);
+    FEED_SHARED.dg_transport_reopen_failed.store(true, Release);
+    fail_the_source(&mut rig);
+    assert!(rig.ps.open_recovery().reopening_relay());
+    let notice = rig.pa.take_released_uri_recovery().expect("reopen the relay");
+    assert_eq!(notice.offer_id, crate::route::backend_policy::OfferId::FEED_RELAY);
+    assert_eq!(notice.phase, crate::route::UriFailurePhase::Runtime);
+    assert_eq!(notice.known_position_ns, Some(PLAYHEAD_NS));
+    assert!(!rig.pa.is_live());
+    assert!(!crate::route::flight_outstanding());
+    assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
+}
+
 /// **A seek in flight is where the viewer is** (review R1-1): the pump zeroed the Engine's frames for
 /// the seek, yet the play had shown a picture, so the handoff is a runtime one at the seek's target,
 /// not a start at the request's resume.

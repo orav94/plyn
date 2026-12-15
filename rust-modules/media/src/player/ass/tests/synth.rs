@@ -49,9 +49,9 @@ fn text_native(style: &TextStyle, cues: &[Cue]) -> Native {
             cue.style, cue.body
         ));
     }
-    let mut native = native_with(&[], &script);
+    let mut native = Native::open_data(&[], script.as_bytes(), 1, Some(style.font)).expect("a text renderer");
     assert!(native.set_wrap_unicode(true));
-    assert!(native.set_line_spacing(text_style::line_spacing(style.scale())));
+    assert!(native.set_line_spacing(text_style::line_spacing_for(style.scale(), style.font)));
     native
 }
 
@@ -126,7 +126,7 @@ fn ink_bottom(rects: &[Rect]) -> i32 {
 }
 
 const SIZES: [SubtitleSize; 5] = SubtitleSize::LADDER;
-const POSITIONS: [SubtitlePosition; 3] = [SubtitlePosition::Low, SubtitlePosition::Middle, SubtitlePosition::High];
+const POSITIONS: [SubtitlePosition; 3] = [SubtitlePosition::LOW, SubtitlePosition::MIDDLE, SubtitlePosition::HIGH];
 
 /// libass's line box for a one-line Inter Bold cue: `win ascent` above the baseline and `win
 /// descent` below, at the style's em (`36 x scale`).
@@ -181,7 +181,7 @@ fn native_the_bottom_anchor_is_where_the_last_line_box_ends() {
 #[ignore = "requires the pinned native host libass artifact and packaged fonts"]
 fn native_the_line_pitch_is_forty_eight_times_the_scale() {
     for size in SIZES {
-        let picks = style(size, SubtitlePosition::Low);
+        let picks = style(size, SubtitlePosition::LOW);
         let scale = picks.scale();
         let one = first_glyph_baseline(&text_frame(&picks, &[cue("H")]));
         let two = fill_bands(&text_frame(&picks, &[cue("H\\NH")]));
@@ -220,7 +220,7 @@ fn native_an8_cues_hang_from_the_top_margin_at_every_position() {
 #[ignore = "requires the pinned native host libass artifact and packaged fonts"]
 fn native_an5_is_centred_and_ignores_the_position() {
     for size in SIZES {
-        let scale = style(size, SubtitlePosition::Low).scale();
+        let scale = style(size, SubtitlePosition::LOW).scale();
         let want = text_style::SCR_H / 2.0 + (win_ascent_px(scale) - win_descent_px(scale)) / 2.0;
         for position in POSITIONS {
             let picks = style(size, position);
@@ -240,7 +240,7 @@ fn native_an5_is_centred_and_ignores_the_position() {
 #[ignore = "requires the pinned native host libass artifact and packaged fonts"]
 fn native_left_and_right_alignments_sit_on_the_side_margins() {
     for size in SIZES {
-        let picks = style(size, SubtitlePosition::Low);
+        let picks = style(size, SubtitlePosition::LOW);
         let margin = text_style::side_margin(picks.scale()) as i32;
         for align in [1u8, 4, 7] {
             let (left, _) = fill_extent(&text_frame(&picks, &[raw(align, "HH")]), 0, 1080);
@@ -264,7 +264,7 @@ const PROSE: &str = "The quick brown fox jumps over the lazy dog while the five 
 #[ignore = "requires the pinned native host libass artifact and packaged fonts"]
 fn native_lines_wrap_at_the_wrap_width_for_every_size() {
     for size in SIZES {
-        let picks = style(size, SubtitlePosition::Low);
+        let picks = style(size, SubtitlePosition::LOW);
         let wrap = text_style::wrap_width(picks.scale());
         let rects = text_frame(&picks, &[cue(PROSE)]);
         let lines = fill_bands(&rects);
@@ -310,7 +310,7 @@ fn native_lines_wrap_at_the_wrap_width_for_every_size() {
 #[test]
 #[ignore = "requires the pinned native host libass artifact and packaged fonts"]
 fn native_the_outline_is_a_two_pixel_black_stroke_at_eighty_five_percent() {
-    let rects = text_frame(&style(SubtitleSize::Medium, SubtitlePosition::Low), &[cue("H")]);
+    let rects = text_frame(&style(SubtitleSize::Medium, SubtitlePosition::LOW), &[cue("H")]);
     let all: Vec<(i32, i32, [u8; 4])> = pixels(&rects).collect();
     let fill: Vec<&(i32, i32, [u8; 4])> = all.iter().filter(|p| is_fill(p.2)).collect();
     let (fill_left, fill_top) = (fill.iter().map(|p| p.0).min().unwrap(), fill.iter().map(|p| p.1).min().unwrap());
@@ -348,7 +348,7 @@ const WHITE: &str = "{\\1c&HFFFFFF&}";
 #[test]
 #[ignore = "requires the pinned native host libass artifact and packaged fonts"]
 fn native_a_mixed_latin_and_arabic_line_takes_the_direction_of_its_first_letter() {
-    let picks = style(SubtitleSize::Large, SubtitlePosition::Low);
+    let picks = style(SubtitleSize::Large, SubtitlePosition::LOW);
     let arabic = "مرحبا";
     let rtl = text_frame(&picks, &[raw(2, &format!("{RED}{arabic}{WHITE}.")) ]);
     assert!(
@@ -378,7 +378,7 @@ fn native_a_mixed_latin_and_arabic_line_takes_the_direction_of_its_first_letter(
 #[test]
 #[ignore = "requires the pinned native host libass artifact and packaged fonts"]
 fn native_escapes_show_what_the_subtitle_says() {
-    let picks = style(SubtitleSize::Large, SubtitlePosition::Low);
+    let picks = style(SubtitleSize::Large, SubtitlePosition::LOW);
     let frame = |text: &str| text_frame(&picks, &[cue(text)]);
     let extent = |rects: &[Rect]| {
         let (l, r) = fill_extent(rects, 0, 1080);
@@ -450,7 +450,7 @@ fn native_hud_up_deep_marks_clear_the_transport_controls() {
                         "{script} {size:?} {position:?}: lifted ink ends at {lifted}, controls start at {}",
                         band.controls_top_y
                     );
-                    if position == SubtitlePosition::Low && size == SubtitleSize::ExtraLarge {
+                    if position == SubtitlePosition::LOW && size == SubtitleSize::ExtraLarge {
                         assert!(depth > latin, "{script}: no deeper than Latin \"Hxg\" ({depth} vs {latin})");
                     }
                 }
@@ -671,8 +671,13 @@ fn painted(rects: &[Rect]) -> (i32, i32, i32, i32) {
 #[ignore = "requires the pinned native host libass artifact and packaged fonts"]
 fn native_a_background_is_one_box_behind_the_cue_and_leaves_the_ink_where_it_was() {
     let cues = [cue("Hxg and a longer first line\nShort")];
-    for size in SIZES {
-        let plain = style(size, SubtitlePosition::Low);
+    let preset_styles = SIZES.map(|size| style(size, SubtitlePosition::LOW));
+    let arimo = TextStyle {
+        font: SubtitleFont::Arimo,
+        ..style(SubtitleSize::from_px(39), SubtitlePosition::from_gap_px(130))
+    };
+    for plain in preset_styles.into_iter().chain([arimo]) {
+        let size = plain.size;
         let bare = text_frame(&plain, &cues);
         let bands = fill_bands(&bare);
         assert_eq!(bands.len(), 2, "{size:?}: two lines");
@@ -740,7 +745,7 @@ fn native_a_yellow_pick_colours_the_ink_and_not_the_box() {
 fn native_a_hard_space_cue_draws_no_box() {
     for background in SubtitleBackground::LADDER {
         for size in SIZES {
-            let picks = TextStyle { background, ..style(size, SubtitlePosition::Low) };
+            let picks = TextStyle { background, ..style(size, SubtitlePosition::LOW) };
             let clear = text_ass::convert("<P Class=ENCC>&nbsp;</P>", TextDialect::Sami).expect("a clear packet is an event");
             let rects = text_frame(&picks, &[Cue { style: text_ass::style_name(clear.align), body: clear.body }]);
             assert!(pixels(&rects).all(|(_, _, px)| px[3] == 0), "{size:?} {background:?}: a hard-space cue is invisible");
@@ -819,12 +824,12 @@ fn native_the_background_restyles_a_text_track_live_and_leaves_an_authored_one_a
 #[ignore = "requires the pinned native host libass artifact and packaged fonts"]
 fn native_hud_up_a_lifted_box_clears_the_transport_controls() {
     for band in [HudBand::CLASSIC, HudBand::from_controls_top(700.0)] {
-        for position in POSITIONS {
+        for position in POSITIONS.into_iter().chain([SubtitlePosition::from_gap_px(70)]) {
             for size in SIZES {
                 let picks = TextStyle { background: SubtitleBackground::Solid, ..style(size, position) };
                 let (_, _, _, bottom) = painted(&text_frame(&picks, &[cue("Hxg")]));
-                let lifted = bottom as f32 - band.lift - text_style::box_reach(&picks);
-                let anchor = text_style::bottom_anchor_y(position) - band.lift;
+                let lifted = bottom as f32 - band.lift_for(position) - text_style::box_reach(&picks);
+                let anchor = text_style::bottom_anchor_y(position) - band.lift_for(position);
                 assert!(lifted <= anchor + 1.0, "{size:?} {position:?}: the lifted box ends at {lifted}, the lifted line box at {anchor}");
                 assert!(lifted <= band.controls_top_y, "{size:?} {position:?}: the lifted box ends at {lifted}, controls start at {}", band.controls_top_y);
             }

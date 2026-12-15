@@ -202,7 +202,8 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
   Python/shell/C gate, including `tests/test_harness.py`; it never invokes cargo and modifies no
   source or build input; only Python bytecode caches may appear). Each branch's output is held and printed whole in that order, so the log
   never interleaves; a failing branch is printed first and stops the other. `make check-cargo` and
-  `make check-python` run one half alone. `check-cargo` is itself the serial union of
+  `make check-python` run one half alone (`ci/*.py` gates require Python 3.11+ for `tomllib`, so on
+  macOS ensure Homebrew Python is ahead of `/usr/bin/python3` in `PATH`). `check-cargo` is itself the serial union of
   `check-cargo-lint` (clippy + the lab-diagnostics type-check), `check-cargo-unit-default` and
   `check-cargo-unit-hostsim`. `check-python` is likewise two branches run side by side,
   `check-python-harness` (`tests/test_harness.py` alone, ~65-85 s) and `check-python-rest` (every
@@ -438,7 +439,8 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
     `[dev-dependencies]` entry switches on. A fourth, the line count of `rust-modules/src` and every
     layer crate's `src`, only warns. Each entry records the value it was set
     from, the date and its declared headroom. **To raise a budget deliberately, edit
-    the json in the same PR, update `measured`/`measured_on`, and justify the growth in the PR body**;
+    the json in the same PR, update `measured`/`measured_on`, and justify the growth in the PR body**
+    (raise per PR only to CI-measured + ~4–8 KB headroom; don't squeeze unrelated code);
     the failing message says the same. Run it locally with
     `python3 ci/check-build-budgets.py --graph --src rust-modules/src` plus one `--src` per layer crate,
     as `ci.yml` spells it (add `--binary <path>` to grade a stripped binary); `ci/test_build_budgets.py` covers pass, fail, warn and the json schema.
@@ -882,14 +884,18 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
   the recipe (its module doc names the three ways a Mac bundle silently ships broken);
   `docs/macos-app.md` is the design note, and `docs/macos-app-readme.md` is what ships beside the
   zip for the recipient.
-- **`FLAVOR`** selects **WHICH INSTALL** every TV-facing target talks to. Three builds live on one
-  television: `stable` (`com.beb.plxnative` — the app users install, the id in every release,
-  manifest and channel listing), `debug` (`com.beb.plxnative.debug` — the day-to-day developer
-  build beside it, with its own launcher tile, its own sign-in and its own runtime root), and
-  `nightly` (`com.beb.plxnative.nightly` — a third install beside both, tile "Plyn Nightly",
-  own sign-in, own runtime root, but ALWAYS a `RELEASE=1` build — `release-guard` refuses one
-  without it, with no `ALLOW_DEV_ON_STABLE`-shaped hatch, because nightly ships no dev-trigger
-  surface ever).
+- **`FLAVOR`** selects **WHICH INSTALL** every TV-facing target talks to. Three `com.beb.plxnative*`
+  flavour builds live on one television alongside a fourth independent `STORE=1` Official Store
+  identity (`tv.plyn.webos`, configured via `store/install-identity.json` and
+  `PLX_EXTRA_INSTALL_IDENTITIES`): `stable` (`com.beb.plxnative` — the free Homebrew/DevMode app
+  users install, the id in every OSS release, manifest and channel listing), `debug`
+  (`com.beb.plxnative.debug` — the day-to-day developer build beside it, with its own launcher tile,
+  its own sign-in and its own runtime root), and `nightly` (`com.beb.plxnative.nightly` — a third
+  install beside both, tile "Plyn Nightly", own sign-in, own runtime root, but ALWAYS a `RELEASE=1`
+  build — `release-guard` refuses one without it, with no `ALLOW_DEV_ON_STABLE`-shaped hatch,
+  because nightly ships no dev-trigger surface ever). `STORE=1` (`tv.plyn.webos`, `RELEASE=1` +
+  `PLAYBACK_BACKENDS=feed` only, `/tmp/tv.plyn.webos`, port `8913`) sits independently outside
+  `ci/install-identities.json`'s three Homebrew flavours.
   **`FLAVOR ?= debug` in the tracked Makefile, and `stable`/`nightly` have to be TYPED.** That
   asymmetry is the safety argument, not a preference: every command in this repo's muscle memory is
   spelled `make deploy` / `make run` / `./tests/run.py` with no flavour, and each one used to
@@ -1219,7 +1225,7 @@ never moved. The old caption path is gone (`CaptionPlan`, `draw_subtitles`, the 
 store, `active_subtitle*`): do not look for a second text renderer. Image subtitles
 (PGS/VobSub) keep their bitmap path. The one text the sidecar still draws itself is its failure notice
 (`sidecar::notice()`), drawn by the player screen with `appkit::player_hud::draw_subtitle_message`.
-Fonts are bundled Inter plus per-script Noto Bold faces; because libass runs with no font provider, a
+Fonts are bundled Inter plus per-script Noto Bold faces (and the viewer's Subtitle style font pick, `ass/fonts.rs`); because libass runs with no font provider, a
 missing or unloadable libass removes every text subtitle and the screen draws the libass fault message
 (`ass::Fault::message`, via `AssSubtitles::error`) instead; the sidecar's own failure notice
 (`sidecar::notice()`) is only for a sidecar that fetched or converted to nothing.
@@ -2209,7 +2215,9 @@ can mean sixteen of the shapes that installation happens to own. Resolution happ
 writes `rk` back for the resolvable ones, so everything downstream still reads `case["rk"]`; a
 skipped case has NO `rk` at all and is partitioned out in `main()` before anything subscripts it.
 `tests/test_harness.py` (in `make check`) pins that partition, because the maintainer's own overlay
-resolves every key and so never enters the path. The full on-device suite is `./tests/run.py`
+resolves every key and so never enters the path. On macOS, invoke `/usr/bin/python3 tests/run.py`
+(not Homebrew Python, which the Application Firewall silently drops, causing `served 0 bodies` in
+synthetic pipeline runs). The full on-device suite is `./tests/run.py`
 (count it with `--list --server`, never from here; `--fps` for the perf gates), and `make test` = `deploy` + `run`.
 
 **Tier 2 is TWO SUITES on one television, and since 2026-08-22 the DEFAULT IS THE SYNTHETIC ONE.**
@@ -2680,10 +2688,10 @@ path. Never run only this one before a release. `tests/README.md` has the tier t
   `"scheme":"https"` with its new `"pin":"<address>"` field to put a pinned TLS origin through the
   registry headlessly),
   `/tmp/plxnative-owprelay=<http://host:port>` (an Open Watch Party relay base, normally a local
-  `owp-relay` in plain `ws://`; `DIAG`) with `/tmp/plxnative-owp=<create|join CODE|leave|watch|accept|decline>` (one call to
+  `owp-relay` in plain `ws://`; `DIAG`) with `/tmp/plxnative-owp=<create|join CODE|leave|accept|decline>` (one call to
   the Watch Party runtime once a profile is seated, then the file is removed; not `DIAG`; refused
-  without `owprelay`, so a developer build never reaches the public relays before the privacy text
-  ships; the outcomes, events and state are logged as `watchparty:` lines, and
+  without `owprelay`, so a developer build never reaches the public relays, the page's Create room and
+  Join room included; the outcomes, events and state are logged as `watchparty:` lines, and
   [owp-session.md](owp-session.md) has the recipe),
   `/tmp/plxnative-failtest[=verdict|audio|novideo|stream|connection|tv|jail|policy|disabled|no_backend|none]` (force one
   variant of the full-screen **failure read-out** — the one screen that cannot be reached on

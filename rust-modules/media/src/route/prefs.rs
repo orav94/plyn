@@ -38,7 +38,7 @@ use super::plan::{supported_quality, Quality, QUALITY_LADDER};
 use plx_plex::plex::session::{
     DetailAutoplay, DetailAutoplayPref, MarkerSkipMode, IntroSkipPref, CreditsSkipPref, DolbyVisionMode, DolbyVisionModePref, InstantDpadSeeking, InstantDpadSeekingPref, RemoteControl, RemoteControlPref, SubtitleTimingScope, SubtitleTimingScopePref, UriEngine, UriEnginePref, RelayCache, RelayCachePref, RelayEngine, RelayEnginePref, RelayFallback, RelayFallbackPref, RelayLibrary, RelayPreset, RelayPresetPref, RelayWindow, RelayWindowPref, persist_profile_relay_libraries, effective, own_prefs, persist_profile_pref, AudioEnhancementsPref, DeckPress, DeckPressPref, DirectPlayMode,
     DirectPlayModePref, HdrOverlayBrightness, HdrOverlayBrightnessPref, NextEpisodeMode, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsRecord,
-    ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipInterval, SkipIntervalPref, SubtitlePosition,
+    ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipInterval, SkipIntervalPref, SubtitleFont, SubtitleFontPref, SubtitlePosition,
     SubtitleBackground, SubtitleBackgroundPref, SubtitlePositionPref, SubtitleSize, SubtitleSizePref, SubtitleTone, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPosters,
     UnderPostersPref, HideSpoilers, HideSpoilersPref,
 };
@@ -144,7 +144,7 @@ macro_rules! packed_by_index {
         }
     )*};
 }
-packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, SubtitleTimingScope = 0, UriEngine = 0, RelayEngine = 0, RelayFallback = 0, RelayCache = 0, RelayPreset = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, HideSpoilers = 0, SubtitleSize = 1, SubtitlePosition = 0, SubtitleBackground = 0, SubtitleTone = 0, HdrOverlayBrightness = 1);
+packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, SubtitleTimingScope = 0, UriEngine = 0, RelayEngine = 0, RelayFallback = 0, RelayCache = 0, RelayPreset = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, HideSpoilers = 0, SubtitleFont = 0, SubtitleBackground = 0, SubtitleTone = 0, HdrOverlayBrightness = 1);
 
 /// The relay window packs as its minutes; anything outside 2 to 20 reads as the default, and the
 /// seed is the default's own minutes, so a read before any restore is 10.
@@ -156,6 +156,20 @@ impl Packed for RelayWindow {
     fn from_bits(b: u32) -> Self {
         u8::try_from(b).ok().and_then(RelayWindow::of_minutes).unwrap_or_default()
     }
+}
+
+/// Packed as its px, so any size round-trips; its seed is Medium's.
+impl Packed for SubtitleSize {
+    const SEED: u32 = SubtitleSize::Medium.px() as u32;
+    fn to_bits(self) -> u32 { u32::from(self.px()) }
+    fn from_bits(b: u32) -> Self { u16::try_from(b).map(SubtitleSize::from_px).unwrap_or_default() }
+}
+
+/// Packed by its place on the px ladder; its seed is Low's place, not a literal.
+impl Packed for SubtitlePosition {
+    const SEED: u32 = SubtitlePosition::LOW.index() as u32;
+    fn to_bits(self) -> u32 { u32::from(self.index()) }
+    fn from_bits(b: u32) -> Self { SubtitlePosition::from_index(u8::try_from(b).unwrap_or(u8::MAX)) }
 }
 
 impl Packed for DirectPlayMode {
@@ -298,6 +312,10 @@ live_cell!(
     pub(super) SUBTITLE_SIZE: SubtitleSize, "subtitle size preference"
 );
 live_cell!(
+    /// The client-rendered text subtitles' typeface: the family the synthesized style names.
+    pub(super) SUBTITLE_FONT: SubtitleFont, "subtitle font preference"
+);
+live_cell!(
     /// The client-rendered subtitle caption's vertical placement. Only the plain-text caption draw
     /// moves with this; image (PGS/VobSub) captions and native ASS/SSA keep their own placement.
     pub(super) SUBTITLE_POSITION: SubtitlePosition, "subtitle position preference"
@@ -402,6 +420,7 @@ live_setting!(HideSpoilersPref, HIDE_SPOILERS, "hide spoilers");
 live_setting!(SubtitleSizePref, SUBTITLE_SIZE, "subtitle size");
 live_setting!(SubtitlePositionPref, SUBTITLE_POSITION, "subtitle position");
 live_setting!(SubtitleBackgroundPref, SUBTITLE_BACKGROUND, "subtitle background");
+live_setting!(SubtitleFontPref, SUBTITLE_FONT, "subtitle font");
 live_setting!(HdrOverlayBrightnessPref, HDR_OVERLAY_BRIGHTNESS, "HDR overlay brightness");
 live_setting!(SubtitleTonePref, crate::player::SUBTITLE_TONE, "subtitle tone");
 live_setting!(AudioEnhancementsPref, crate::player::AUDIO_ENHANCEMENTS, "audio enhancements");
@@ -468,6 +487,7 @@ pub const LIVE_ROWS: &[LiveRow] = &[
     LiveRow::of::<SubtitleSizePref>(),
     LiveRow::of::<SubtitlePositionPref>(),
     LiveRow::of::<SubtitleBackgroundPref>(),
+    LiveRow::of::<SubtitleFontPref>(),
     LiveRow::of::<HdrOverlayBrightnessPref>(),
     LiveRow::of::<NextEpisodeModePref>(),
     LiveRow::of::<SkipIntervalPref>(),
@@ -976,6 +996,7 @@ choices! {
     SubtitleSize => SubtitleSizePref,
     SubtitlePosition => SubtitlePositionPref,
     SubtitleBackground => SubtitleBackgroundPref,
+    SubtitleFont => SubtitleFontPref,
     SubtitleTone => SubtitleTonePref,
     HdrOverlayBrightness => HdrOverlayBrightnessPref,
 }
@@ -1222,6 +1243,13 @@ pub fn select_subtitle_position(position: SubtitlePosition, reply: Option<Sender
 /// so a pick restyles the selected text track in place, like the size and the position.
 pub fn subtitle_background() -> SubtitleBackground { SubtitleBackgroundPref::live() }
 pub fn restore_subtitle_background(background: SubtitleBackground) { restore_live::<SubtitleBackgroundPref>(background) }
+
+pub fn subtitle_font() -> SubtitleFont { SubtitleFontPref::live() }
+pub fn restore_subtitle_font(font: SubtitleFont) { restore_live::<SubtitleFontPref>(font) }
+/// [`select_subtitle_size`] for the caption face.
+pub fn select_subtitle_font(font: SubtitleFont, reply: Option<Sender<bool>>) {
+    choose::<SubtitleFontPref>(font, How::Optimistic(reply));
+}
 
 pub fn hdr_overlay_brightness() -> HdrOverlayBrightness { HdrOverlayBrightnessPref::live() }
 pub fn restore_hdr_overlay_brightness(brightness: HdrOverlayBrightness) {

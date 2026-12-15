@@ -833,7 +833,7 @@ fn a_preference_returned_to_its_default_is_not_resurrected_by_the_public_rewrite
     let session = Session {
         prefs: Preferences {
             subtitle_size: SubtitleSize::Large,
-            subtitle_position: SubtitlePosition::High,
+            subtitle_position: SubtitlePosition::HIGH,
             skip_interval: SkipInterval::Seconds30,
             ..base.prefs.clone()
         },
@@ -1493,4 +1493,82 @@ fn a_helper_authority_never_answers_from_the_record_files_when_the_helper_cannot
         persistence::ClearCleanupOutcome::AuthorityNotConfirmed);
     assert!(legacy.path.exists(), "an unconfirmed clear retires nothing");
     assert_eq!(std::fs::read_dir(&state.dir).unwrap().count(), 0, "no record file was created under the state root");
+}
+
+/// Read a document from db44fe5f8 without constructing it through today's serializers.
+/// The bundled copy has synthetic credentials and identifiers. PLX_R34_FIXTURE_DIR
+/// additionally exercises the original simulator export and its two DB8 payloads.
+#[test]
+fn r34_sign_in_profile_and_fork_settings_survive_upgrade() {
+    let _serial = plx_base::testlock::serial();
+    let check = |bytes: &[u8], canonical: Option<(state::PublicPayload, String)>| {
+        let scratch = test_support::TempSession::new("r34-upgrade");
+        std::fs::write(scratch.file(), bytes).unwrap();
+        let raw: Value = serde_json::from_slice(bytes).unwrap();
+        let session = load();
+        assert_r34_session(&session, &raw);
+        let (public, protected) = canonical.unwrap_or_else(|| split_canonical(&session).unwrap());
+        assert_r34_session(&join_canonical(&public, &protected).unwrap(), &raw);
+    };
+    check(include_bytes!("r34-session.json"), None);
+    if let Some(dir) = std::env::var_os("PLX_R34_FIXTURE_DIR") {
+        let read = |name| std::fs::read(std::path::Path::new(&dir).join(name)).unwrap();
+        let public = serde_json::from_slice(&read("r34-canonical-public.json")).unwrap();
+        let auth = String::from_utf8(read("r34-canonical-auth.json")).unwrap();
+        check(&read("r34-session.json"), Some((public, auth)));
+    }
+}
+
+fn assert_r34_session(session: &Session, raw: &Value) {
+    use prefs::ProfileMemory;
+
+    assert!(!session.client_id.is_empty() && session.client_id == raw["client_id"]);
+    assert!(!session.account_token.is_empty() && session.account_token == raw["account_token"]);
+    assert!(session.user.id != 0 || !session.user.uuid.is_empty());
+    assert!(serde_json::to_value(&session.user).unwrap() == raw["user"]);
+    assert!(session.server.machine_id == raw["server"]["machine_id"] && session.server.token == raw["server"]["token"]);
+    if raw.get("profiles").is_some() {
+        assert!(serde_json::to_value(&session.profiles).unwrap() == raw["profiles"]);
+        assert!(serde_json::to_value(&session.home_users).unwrap() == raw["home_users"]);
+    }
+    assert!(!session.prefs.relay_address.is_empty() && session.prefs.relay_address == raw["relay_address"]);
+    assert_eq!(session.animation_speed(), AnimationSpeed::Faster);
+
+    let stamp = account_stamp(session);
+    let seat = Seat::of(Some(&session.user), &stamp);
+    let user = seat.user().expect("a signed-in profile");
+    assert_eq!(stored_effective::<SubtitleFontPref>(session, &seat), SubtitleFont::Inter);
+    assert_eq!(stored_effective::<SubtitleBackgroundPref>(session, &seat), SubtitleBackground::Solid);
+    assert_eq!(stored_effective::<SubtitleTimingScopePref>(session, &seat), SubtitleTimingScope::Show);
+    assert_eq!(stored_effective::<HideSpoilersPref>(session, &seat), HideSpoilers::BlurAndText);
+    let under = UnderPosters {
+        count_badge: true,
+        show_details: DetailParts::of(&[DetailPart::Year, DetailPart::Seasons, DetailPart::Unwatched]),
+        ..UnderPosters::DEFAULT
+    };
+    assert_eq!(stored_effective::<UnderPostersPref>(session, &seat), under);
+    assert_eq!(stored_effective::<RelayEnginePref>(session, &seat), RelayEngine::On);
+    assert_eq!(stored_effective::<RelayFallbackPref>(session, &seat), RelayFallback::Standard);
+    assert_eq!(stored_effective::<RelayCachePref>(session, &seat), RelayCache::File);
+    assert_eq!(stored_effective::<RelayPresetPref>(session, &seat), RelayPreset::CA);
+    assert_eq!(stored_effective::<RelayWindowPref>(session, &seat), RelayWindow::of_minutes(14).unwrap());
+    let libs = stored_relay_libraries(session, &seat);
+    assert_eq!(libs.iter().map(|lib| lib.key).collect::<Vec<_>>(), [1, 2]);
+    let key = |rk: &str| (libs[0].machine_id.clone(), rk.to_owned());
+    let prefs = &session.prefs;
+    assert!(prefs.movie_track_memory.get(user, &stamp, &key("40001")).is_some());
+    assert!(prefs.track_memory.get(user, &stamp, &key("50001")).is_some());
+    let relay = |rk| prefs.relay_choices.get(user, &stamp, &key(rk)).and_then(|row| row.relay);
+    assert_eq!(relay("50001"), Some(RelayChoice::Relay));
+    assert_eq!(relay("40001"), Some(RelayChoice::Never));
+    let offset = prefs.subtitle_offsets.get(user, &stamp, &key("50011")).unwrap();
+    assert_eq!((offset.offset_ms, offset.show_rk.as_str()), (-1250, "50001"));
+    assert!(offset.subtitle.is_some());
+
+    // Catch partial losses too, including track metadata and the libraries' machine ids.
+    let stored = serde_json::to_value(prefs).unwrap();
+    for field in ["profile_prefs", "track_memory", "movie_track_memory", "subtitle_offsets", "relay_choices"] {
+        assert!(raw[field].as_array().is_some_and(|rows| !rows.is_empty()), "{field}");
+        assert!(stored[field] == raw[field], "{field} changed");
+    }
 }

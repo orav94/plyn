@@ -106,7 +106,8 @@ fn every_marker_names_its_own_field() {
     check_row::<DirectPlayModePref>(DirectPlayMode::Forced);
     check_row::<SubtitleTonePref>(SubtitleTone::Grey);
     check_row::<SubtitleSizePref>(SubtitleSize::Large);
-    check_row::<SubtitlePositionPref>(SubtitlePosition::High);
+    check_row::<SubtitlePositionPref>(SubtitlePosition::HIGH);
+    check_row::<crate::plex::session::SubtitleFontPref>(crate::plex::session::SubtitleFont::Arimo);
     check_row::<super::SubtitleBackgroundPref>(super::SubtitleBackground::Translucent);
     check_row::<HdrOverlayBrightnessPref>(HdrOverlayBrightness::Half);
     check_row::<NextEpisodeModePref>(NextEpisodeMode::Off);
@@ -136,7 +137,7 @@ fn every_marker_names_its_own_field() {
     check_row::<UiResolutionPref>(UiResolution::Hd720);
     check_row::<AnimationSpeedPref>(AnimationSpeed::Fastest);
     check_row::<HoldHintTaughtPref>(HoldHintTaught { card: true, pill: false });
-    // The table lists these thirty-three `Setting` rows, the six list rows below, the five
+    // The table lists these thirty-four `Setting` rows, the five list rows below, the five
     // memory-door rows (`TrackMemoryPref`, whose field check is
     // `track_memory_tests::the_list_row_names_its_own_field`, `MovieTrackMemoryPref`, checked by
     // `track_memory_tests::the_movie_row_names_its_own_field`, `RecentChannelsPref`, checked by
@@ -146,7 +147,7 @@ fn every_marker_names_its_own_field() {
     // `relay_choices_tests::the_relay_choices_row_names_its_own_field`) and the per-profile record list
     // (`ProfilePrefsPref`, `profile_prefs_tests::nothing_picked_serializes_to_no_key`): a row needs
     // its line in one of the four places.
-    assert_eq!(DESCRIPTORS.len(), 33 + 6 + 5 + 1 + 1 + 1 + 1,
+    assert_eq!(DESCRIPTORS.len(), 34 + 5 + 5 + 1 + 1 + 1 + 1,
         "plus `HudSelectionPref`, a `String` row checked by `profile_prefs_tests`, and `RelayAddressPref`, checked by \
          `the_relay_address_row_names_its_own_field_is_install_wide_and_omitted_while_empty`");
 }
@@ -276,6 +277,9 @@ fn the_declared_live_and_settings_facts_are_the_ones_main_has() {
         ("under_posters", Some(Confirm)),
         ("subtitle_size", Some(Optimistic)),
         ("subtitle_position", Some(Optimistic)),
+        ("subtitle_font", Some(Optimistic)),
+        ("subtitle_background", Some(Optimistic)),
+        ("subtitle_timing_scope", Some(Confirm)),
         ("hdr_overlay_brightness", Some(Optimistic)),
         ("subtitle_tone", Some(Optimistic)),
         ("audio_enhancements", None),
@@ -416,7 +420,9 @@ fn garbage_fixtures() -> Vec<(&'static str, Vec<Value>)> {
         ("direct_play_mode", generic()),
         ("subtitle_tone", generic()),
         ("subtitle_size", generic()),
-        ("subtitle_position", generic()),
+        // A number is a VALID value for the position (its gap in px), so its garbage has none.
+        ("subtitle_position", vec![Value::Null, json!("zzz-not-a-spelling"), json!(-17), json!(1.5), json!(true), json!([1, "x"]), json!({"unexpected": 1})]),
+        ("subtitle_font", vec![Value::Null, json!("zzz-not-a-spelling"), json!(-17), json!(1.5), json!(true), json!([1, "x"]), json!({"unexpected": 1})]),
         ("subtitle_background", generic()),
         ("hdr_overlay_brightness", generic()),
         ("next_episode_mode", generic()),
@@ -454,7 +460,6 @@ fn garbage_fixtures() -> Vec<(&'static str, Vec<Value>)> {
         // A list's garbage is anything that is not an array; a mixed array is driven separately.
         ("plaintext_consent", not_a_list()),
         ("server_key_pins", not_a_list()),
-        ("native_audio_refused", not_a_list()),
         ("last_library", not_a_list()),
         ("library_sorts", not_a_list()),
         ("library_order", not_a_list()),
@@ -481,7 +486,6 @@ fn good_element(key: &str) -> Value {
     match key {
         "plaintext_consent" => json!({"machine_id":"m","account":"a","choice":"allowed"}),
         "server_key_pins" => json!({"machine_id":"m","pin":"sha256//x"}),
-        "native_audio_refused" => json!({"firmware":"kisscurl-koli","codec":"vorbis","channels":2}),
         "last_library" => json!({"user":"u1","libs":[{"kind":"movie","machine_id":"m","key":1}]}),
         "library_sorts" => json!({"user":"u1","libs":[{"machine_id":"m","key":1,"sort":"plays"}]}),
         "library_order" => json!({"user":"u1","libs":[{"machine_id":"m","key":1}]}),

@@ -1,0 +1,6 @@
+{
+  "captions.new_episodes": {
+    "other": "新增 {count} 集"
+  },
+  "captions.unwatched": { "other": "{count} unwatched" }
+}

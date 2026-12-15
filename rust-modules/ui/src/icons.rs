@@ -48,8 +48,7 @@ pub enum Icon {
     /// one [`ink_x`] entry and a row's drill-in chevron and a crumb's return chevron are visibly
     /// the same object pointing two ways.
     ChevronLeft,
-    /// A left and a right chevron side by side: the trailing mark of a stepped settings row
-    /// ([`crate::table::Row::stepper`]) whose value LEFT and RIGHT change. Same stroke as the chevrons.
+    /// A left and a right chevron in one mark. Table steppers use individual chevrons around the value.
     Stepper,
     /// The watch-state ACTIONS, as **filled** discs: a check knocked out of one for "Mark as
     /// Watched", a minus knocked out of one for "Mark as Unwatched" (`screens::item_menu::state_rows`).
@@ -148,6 +147,7 @@ pub enum Icon {
     PlayStart,
     /// An X — "remove this" (the item menu's Remove from Continue Watching row).
     Close,
+    Star,
     /// A horizontal ellipsis — "more options". The player transport's third control disc, which
     /// opens the overflow popover (`appkit/more_menu.rs`). Overflow, so it sits at the END of the row.
     More,
@@ -364,6 +364,7 @@ fn src(id: Icon) -> &'static str {
         Icon::Next => include_str!("../../../assets/icons/next.svg"),
         Icon::PlayStart => include_str!("../../../assets/icons/play-start.svg"),
         Icon::Close => include_str!("../../../assets/icons/close.svg"),
+        Icon::Star => include_str!("../../../assets/icons/star.svg"),
         Icon::Trash => include_str!("../../../assets/icons/trash.svg"),
         Icon::More => include_str!("../../../assets/icons/more.svg"),
         Icon::Search => include_str!("../../../assets/icons/search.svg"),

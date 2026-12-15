@@ -92,7 +92,7 @@ pub(super) fn defaults() {
     restore_deck_press(DeckPress::Details);
     restore_quality(Quality::Original);
     restore_subtitle_size(SubtitleSize::Medium);
-    restore_subtitle_position(SubtitlePosition::Low);
+    restore_subtitle_position(SubtitlePosition::LOW);
     crate::player::restore_subtitle_tone(SubtitleTone::White);
     crate::player::restore_audio_enhancements(AudioEnhancements::NONE);
 }
@@ -400,7 +400,7 @@ fn an_unchanged_confirm_or_size_position_pick_writes_nothing_and_reports_saved()
     assert!(writes(|| select_subtitle_size(SubtitleSize::Medium, Some(tx))), "size");
     assert!(recv(&rx));
     let (tx, rx) = mpsc::channel();
-    assert!(writes(|| select_subtitle_position(SubtitlePosition::Low, Some(tx))), "position");
+    assert!(writes(|| select_subtitle_position(SubtitlePosition::LOW, Some(tx))), "position");
     assert!(recv(&rx));
 
     assert!(!writes(|| assert!(set_direct_play_mode(DirectPlayMode::Auto))), "direct play");
@@ -412,7 +412,7 @@ fn an_unchanged_confirm_or_size_position_pick_writes_nothing_and_reports_saved()
     assert!(!writes(|| select_subtitle_size(SubtitleSize::Medium, Some(tx))), "size");
     assert!(recv(&rx));
     let (tx, rx) = mpsc::channel();
-    assert!(!writes(|| select_subtitle_position(SubtitlePosition::Low, Some(tx))), "position");
+    assert!(!writes(|| select_subtitle_position(SubtitlePosition::LOW, Some(tx))), "position");
     assert!(recv(&rx));
 }
 
@@ -435,16 +435,16 @@ fn optimistic_size_and_position_publish_before_the_write() {
     let (pos_tx, pos_rx) = mpsc::channel();
     session::with_io_for_test(|| {
         select_subtitle_size(SubtitleSize::Large, Some(size_tx));
-        select_subtitle_position(SubtitlePosition::High, Some(pos_tx));
+        select_subtitle_position(SubtitlePosition::HIGH, Some(pos_tx));
         assert_eq!(subtitle_size(), SubtitleSize::Large);
-        assert_eq!(subtitle_position(), SubtitlePosition::High);
+        assert_eq!(subtitle_position(), SubtitlePosition::HIGH);
         assert_eq!(size_rx.try_recv(), Err(mpsc::TryRecvError::Empty), "the write has not run");
         assert_eq!(pos_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
     });
     assert!(recv(&size_rx));
     assert!(recv(&pos_rx));
     assert_eq!(picked::<SubtitleSizePref>(), Some(SubtitleSize::Large));
-    assert_eq!(picked::<SubtitlePositionPref>(), Some(SubtitlePosition::High));
+    assert_eq!(picked::<SubtitlePositionPref>(), Some(SubtitlePosition::HIGH));
 }
 
 /// The same for the three Optimistic rows that take no reply: tone, enhancements, and the player's
@@ -488,11 +488,11 @@ fn optimistic_failure_keeps_the_value_replies_false_and_logs() {
     select_subtitle_size(SubtitleSize::ExtraLarge, Some(tx));
     assert!(!recv(&rx));
     let (tx, rx) = mpsc::channel();
-    select_subtitle_position(SubtitlePosition::High, Some(tx));
+    select_subtitle_position(SubtitlePosition::HIGH, Some(tx));
     assert!(!recv(&rx));
 
     assert_eq!(subtitle_size(), SubtitleSize::ExtraLarge, "the live pick stands");
-    assert_eq!(subtitle_position(), SubtitlePosition::High);
+    assert_eq!(subtitle_position(), SubtitlePosition::HIGH);
     let log = mark.since();
     assert!(log.contains(&format!("subtitle size: {WRITE_FAILED}")), "{log}");
     assert!(log.contains(&format!("subtitle position: {WRITE_FAILED}")), "{log}");
@@ -564,14 +564,14 @@ fn optimistic_size_and_position_never_republish_over_a_newer_pick() {
     let (pos_tx, pos_rx) = mpsc::channel();
     session::with_io_for_test(|| {
         select_subtitle_size(SubtitleSize::Large, Some(size_tx));
-        select_subtitle_position(SubtitlePosition::High, Some(pos_tx));
+        select_subtitle_position(SubtitlePosition::HIGH, Some(pos_tx));
         restore_subtitle_size(SubtitleSize::Small); // a newer pick, before the worker runs
-        restore_subtitle_position(SubtitlePosition::Low);
+        restore_subtitle_position(SubtitlePosition::LOW);
     });
     assert!(recv(&size_rx));
     assert!(recv(&pos_rx));
     assert_eq!(subtitle_size(), SubtitleSize::Small);
-    assert_eq!(subtitle_position(), SubtitlePosition::Low);
+    assert_eq!(subtitle_position(), SubtitlePosition::LOW);
     assert_eq!(picked::<SubtitleSizePref>(), Some(SubtitleSize::Large), "the older pick is what the record holds");
 }
 
@@ -804,22 +804,25 @@ fn live_cell_indices_are_pinned() {
         assert_eq!(DECK_PRESS.raw(), index, "{press:?}");
     }
     assert_eq!(DeckPress::from_index(250), DeckPress::Details);
+    // a size is packed as its px, so a size between the named ones round-trips
     for (size, index) in [
-        (SubtitleSize::Small, 0),
-        (SubtitleSize::Medium, 1),
-        (SubtitleSize::Large, 2),
-        (SubtitleSize::ExtraLarge, 3),
-        (SubtitleSize::Huge, 4),
+        (SubtitleSize::Small, 28),
+        (SubtitleSize::Medium, 36),
+        (SubtitleSize::Large, 45),
+        (SubtitleSize::ExtraLarge, 54),
+        (SubtitleSize::Huge, 65),
+        (SubtitleSize::from_px(40), 40),
     ] {
         restore_subtitle_size(size);
         assert_eq!(SUBTITLE_SIZE.raw(), index, "{size:?}");
     }
     assert_eq!(SubtitleSize::from_index(250), SubtitleSize::Medium);
-    for (position, index) in [(SubtitlePosition::Low, 0), (SubtitlePosition::Middle, 1), (SubtitlePosition::High, 2)] {
+    // the px ladder runs 10..=420 in 10 px rungs: Low (100 px) is rung 9
+    for (position, index) in [(SubtitlePosition::LOW, 9), (SubtitlePosition::MIDDLE, 25), (SubtitlePosition::HIGH, 41)] {
         restore_subtitle_position(position);
         assert_eq!(SUBTITLE_POSITION.raw(), index, "{position:?}");
     }
-    assert_eq!(SubtitlePosition::from_index(250), SubtitlePosition::Low);
+    assert_eq!(SubtitlePosition::from_index(250), SubtitlePosition::LOW);
     {
         use plx_plex::plex::session::SubtitleBackground;
         for (background, index) in [(SubtitleBackground::None, 0), (SubtitleBackground::Translucent, 1), (SubtitleBackground::Solid, 2)] {
@@ -868,8 +871,27 @@ fn live_cell_indices_are_pinned() {
     }
 }
 
+#[test]
+fn subtitle_cells_preserve_every_pixel_and_gap() {
+    let _g = plx_base::testlock::serial();
+    let _restore = Restore::take();
+    for px in SubtitleSize::MIN_PX..=SubtitleSize::MAX_PX {
+        restore_subtitle_size(SubtitleSize::from_px(px));
+        assert_eq!(SUBTITLE_SIZE.raw(), u32::from(px));
+        assert_eq!(subtitle_size().px(), px);
+    }
+    for position in SubtitlePosition::LADDER {
+        restore_subtitle_position(position);
+        assert_eq!(SUBTITLE_POSITION.raw(), u32::from(position.index()));
+        assert_eq!(subtitle_position(), position);
+    }
+    // High bits must not wrap to an unrelated valid size or position.
+    assert_eq!(SubtitleSize::from_bits(0x1_0028), SubtitleSize::Medium);
+    assert_eq!(SubtitlePosition::from_bits(0x101), SubtitlePosition::LOW);
+}
+
 /// **What a cell reads before anything has restored it** (the seeds): quality Original, skip 10 s,
-/// size Medium, everything else the first variant, tone White, enhancements none. The statics are
+/// size Medium, position Low, tone White, enhancements none. The statics are
 /// shared by the whole test binary, so this runs in a CHILD process that executes only this test
 /// (the pattern of `os::storage::diagnostics`'s umask test); the parent asserts the child ran
 /// and passed.
@@ -899,8 +921,8 @@ fn unrestored_cells_hold_their_seeds() {
     assert_eq!(NEXT_EPISODE_MODE.raw(), 0);
     assert_eq!(SKIP_INTERVAL.raw(), 1);
     assert_eq!(DECK_PRESS.raw(), 0);
-    assert_eq!(SUBTITLE_SIZE.raw(), 1);
-    assert_eq!(SUBTITLE_POSITION.raw(), 0);
+    assert_eq!(SUBTITLE_SIZE.raw(), u32::from(SubtitleSize::Medium.px()));
+    assert_eq!(SUBTITLE_POSITION.raw(), u32::from(SubtitlePosition::LOW.index()));
     assert_eq!(QUALITY.raw(), 1);
     assert_eq!(quality(), Quality::Original);
     assert_eq!(direct_play_mode(), DirectPlayMode::Auto);
@@ -908,7 +930,7 @@ fn unrestored_cells_hold_their_seeds() {
     assert_eq!(skip_interval(), SkipInterval::Seconds10);
     assert_eq!(deck_press(), DeckPress::Details);
     assert_eq!(subtitle_size(), SubtitleSize::Medium);
-    assert_eq!(subtitle_position(), SubtitlePosition::Low);
+    assert_eq!(subtitle_position(), SubtitlePosition::LOW);
     assert_eq!(crate::player::subtitle_tone(), SubtitleTone::White);
     assert_eq!(crate::player::audio_enhancements(), AudioEnhancements::NONE);
 }

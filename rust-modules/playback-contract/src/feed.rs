@@ -877,6 +877,7 @@ pub enum FeedCommand {
     /// a node it can take out): the Dolby Vision guard never acts again for this Engine and the held
     /// landing feeds.
     DvStandDown,
+    ViewerHoldsStartup,
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -43,10 +43,10 @@
 use super::{
     Fallback, Parse, ProfileKeyed, ProfileRecords, Preferences, Row, Scope, Setting, SettingsWrite,
     IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, RelayEnginePref, RelayFallbackPref, RelayCachePref, RelayPresetPref, RelayWindowPref, AudioEnhancementsPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, HideSpoilersPref, NextEpisodeModePref, QualityPref, SkipIntervalPref,
-    HudSelectionPref, SubtitleBackgroundPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPostersPref,
+    HudSelectionPref, SubtitleBackgroundPref, SubtitleFontPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPostersPref,
 };
 use crate::plex::session::{
-    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UriEngine, RelayCache, RelayEngine, RelayFallback, RelayLibrary, RelayPreset, RelayWindow, DeckPress, DirectPlayMode, HdrOverlayBrightness, HideSpoilers, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitleBackground, SubtitlePosition,
+    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, SubtitleTimingScope, UriEngine, RelayCache, RelayEngine, RelayFallback, RelayLibrary, RelayPreset, RelayWindow, DeckPress, DirectPlayMode, HdrOverlayBrightness, HideSpoilers, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitleBackground, SubtitleFont, SubtitlePosition,
     SubtitleSize, SubtitleTone, UnderPosters,
 };
 use crate::plex::AudioEnhancements;
@@ -157,6 +157,8 @@ pub struct ProfilePrefs {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub subtitle_background: Option<SubtitleBackground>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
+    pub subtitle_font: Option<SubtitleFont>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub hdr_overlay_brightness: Option<HdrOverlayBrightness>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub next_episode_mode: Option<NextEpisodeMode>,
@@ -224,6 +226,8 @@ pub struct ProfilePrefs {
     /// only a definitive answer rewrites it ([`put_own_grants`]). `None` is "never answered".
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub marker_grants: Option<crate::plex::account::MarkerAccess>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
+    pub watch_party_notice: Option<u32>,
     /// **What servers, sections, and Live TV presence this profile last saw** (seed only; live discovery re-reads and
     /// reconciles). Empty when nothing has landed yet so older sessions round-trip unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "de_soft_server_catalog")]
@@ -308,6 +312,7 @@ profile_setting!(
     SubtitleSizePref = subtitle_size,
     SubtitlePositionPref = subtitle_position,
     SubtitleBackgroundPref = subtitle_background,
+    SubtitleFontPref = subtitle_font,
     HdrOverlayBrightnessPref = hdr_overlay_brightness,
     NextEpisodeModePref = next_episode_mode,
     SkipIntervalPref = skip_interval,
@@ -389,6 +394,24 @@ pub fn put_own_grants(records: &mut Vec<ProfilePrefsRecord>, user: &str, stamp: 
     records[at].prefs.marker_grants = Some(grants);
     records.prune_empty();
     true
+}
+
+pub fn put_own_watch_party_notice(records: &mut Vec<ProfilePrefsRecord>, user: &str, stamp: &str, version: u32) -> bool {
+    if stamp.is_empty() || own_prefs(records, user, stamp).and_then(|p| p.watch_party_notice) >= Some(version) {
+        return false;
+    }
+    records.prune_foreign(stamp);
+    let at = records.position_of(user, stamp).unwrap_or_else(|| {
+        records.push(ProfilePrefsRecord { user: user.to_string(), account: stamp.to_string(), ..Default::default() });
+        records.len() - 1
+    });
+    records[at].prefs.watch_party_notice = Some(version);
+    records.prune_empty();
+    true
+}
+
+pub fn stored_watch_party_notice(session: &Session, seat: &Seat) -> Option<u32> {
+    own_for(session, seat).and_then(|p| p.watch_party_notice)
 }
 
 /// What plex.tv last granted the profile `seat` names, from a stored session: `None` while it never answered, and for
@@ -497,11 +520,11 @@ fn own_for<'a>(session: &'a Session, seat: &Seat) -> Option<&'a ProfilePrefs> {
 /// compile error here.
 pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
     let ProfilePrefs {
-        playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_background,
+        playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_background, subtitle_font,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
         relay_engine, relay_fallback, relay_cache, relay_preset, relay_window_min,
         dolby_vision_mode, intro_skip, credits_skip, remote_control, subtitle_timing_scope, deck_press, under_posters, hide_spoilers, audio_enhancements,
-        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants,
+        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants, watch_party_notice,
         server_catalog, relay_libraries,
     } = src;
     macro_rules! keep {
@@ -510,11 +533,11 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
         )*};
     }
     keep!(
-        playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_background,
+        playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_background, subtitle_font,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
         relay_engine, relay_fallback, relay_cache, relay_preset, relay_window_min,
         dolby_vision_mode, intro_skip, credits_skip, remote_control, subtitle_timing_scope, deck_press, under_posters, hide_spoilers, audio_enhancements,
-        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants,
+        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants, watch_party_notice,
     );
     if dest.server_catalog.is_empty() && !server_catalog.is_empty() {
         dest.server_catalog = server_catalog.clone();
@@ -616,6 +639,11 @@ pub fn persist_profile_hud(w: &ProfileWrite, id: &str) -> bool {
 pub fn persist_profile_grants(w: &ProfileWrite, grants: crate::plex::account::MarkerAccess) -> bool {
     let user = w.user.clone();
     persist_profile_with(w, move |records, stamp| put_own_grants(records, &user, stamp, grants))
+}
+
+pub fn persist_profile_watch_party_notice(w: &ProfileWrite, version: u32) -> bool {
+    let user = w.user.clone();
+    persist_profile_with(w, move |records, stamp| put_own_watch_party_notice(records, &user, stamp, version))
 }
 
 /// [`persist_profile_pref`] for the cached server catalog: the one durable write of the settled catalog, under the same

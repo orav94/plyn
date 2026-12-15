@@ -25,9 +25,15 @@ mod app_switch {
 
     fn interrupted_request(resume: i64, relayed: bool) {
         let _serial = plx_base::testlock::serial();
-        // Use the fixture clock sink so the native Load can actually settle.
+        // Home traffic can reach the fixture before the resolve worker runs.
+        // Park its queue request so cancellation must retire an actual plan.
         let relay;
-        let mut rig = Rig::new().unwrap();
+        let mut rig = Rig::serving_with_gates(
+            "lifecycle-fixture",
+            |request| queue_body(request, true).to_owned(),
+            None,
+            |request| request.starts_with("POST /playQueues"),
+        ).unwrap();
         relay = RelayRig::install(&mut rig, RelayScript::Accepting);
         if !relayed {
             route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
@@ -124,12 +130,19 @@ mod app_switch {
     fn parked_request_keeps_direct_play_disabled() {
         let _serial = plx_base::testlock::serial();
         let _sink;
-        let mut rig = Rig::serving_with(|r| {
-            if r.contains("/decision?") && r.contains("directPlay=0") {
-                return reload_queue(r, true);
-            }
-            queue_body(r, true).into()
-        })
+        // Both batches below must contain a decision. Park the original
+        // decision itself so Home cannot cancel it before dispatch.
+        let mut rig = Rig::serving_with_gates(
+            "lifecycle-fixture",
+            |r| {
+                if r.contains("/decision?") && r.contains("directPlay=0") {
+                    return reload_queue(r, true);
+                }
+                queue_body(r, true).into()
+            },
+            None,
+            |request| request.contains("/decision?"),
+        )
         .unwrap();
         _sink = RelayRig::install(&mut rig, RelayScript::Accepting);
         route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
@@ -406,6 +419,44 @@ mod app_switch {
             route::unpresented_resume_ns(&rig.app.player.session),
             POSITION
         );
+        assert_eq!(relay.opens().len(), 2);
+        assert_eq!(relay.opens()[1].start_ms, 17_000);
+        assert_eq!(relay.closes().len(), 1);
+        check_reports(&rig, &["paused", "stopped"]);
+    }
+
+    #[test]
+    fn expired_relay_park_reopens_only_after_consent_and_restores_the_player() {
+        use crate::app::{NoProductExtension, PendingExtensionPlay};
+        use plx_screens::registry::ExtensionAction;
+        let _serial = plx_base::testlock::serial();
+        let relay;
+        let mut rig = Rig::new().unwrap();
+        relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        let mut t = picture(&mut rig);
+        edge(&mut rig, t, 0x104);
+        rig.app.extension = Box::new(BlockAfterPark);
+        t += 900_000;
+        foreground(&mut rig, t);
+        settle(&mut rig.app, &mut t);
+        route::drain_scrobble();
+        assert!(matches!(rig.app.pages.top_arg(), Some(AppArg::Extension(1))));
+        assert!(matches!(rig.app.pending_extension_play, Some(PendingExtensionPlay::ResumeKeyPlay)));
+        assert!(!route::play_pending());
+        assert_eq!(relay.opens().len(), 1);
+        assert_eq!(relay.closes().len(), 1);
+        check_reports(&rig, &["paused", "stopped"]);
+
+        rig.app.extension = Box::new(NoProductExtension);
+        rig.app.pending_ext_actions.push(ExtensionAction::ResumePendingPlay);
+        rig.app.drain_extension_actions(t);
+        poll_until("extension did not release the parked play", || {
+            relay_step(&mut rig, &mut t);
+            rig.app.drain_extension_actions(t);
+            rig.app.pending_extension_play.is_none()
+        });
+        started(&mut rig, &mut t);
+        assert!(crate::app::bridge::player(&rig.app.pages).is_some());
         assert_eq!(relay.opens().len(), 2);
         assert_eq!(relay.opens()[1].start_ms, 17_000);
         assert_eq!(relay.closes().len(), 1);

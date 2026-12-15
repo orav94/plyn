@@ -577,6 +577,10 @@ mod outage {
                 );
                 ps.attempt_view().attempt().is_some_and(|a| a != attempt)
                     && is_started(ps) == Some(true)
+                    // A paused HLS replacement reports started when its Load worker
+                    // spawns. The pump can prime its first frame only after Load returns.
+                    && (!hls || ps.readout().raw().load.stage
+                        .is_some_and(|stage| stage >= plx_playback_contract::feed::Stage::Playing))
             });
             // The shared paused-reload preroll runs at the head of the next pump.
             for _ in 0..2 {

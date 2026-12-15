@@ -332,6 +332,36 @@ fn install_plan(ps: &mut PlaybackSession, shape: Shape, port: i32, sid: plx_plex
 }
 
 impl FlightRig {
+    /// The live remux draws an embedded subtitle itself. The side reader is admitted (a local
+    /// Part path, a moderate bitrate) and the pick stays on the copy, so the presenter is
+    /// `ClientOverRemux`. A transport failure while that reader is up rebuilds as a burn.
+    pub(crate) fn draw_embedded_subtitle(ps: &mut PlaybackSession) {
+        let part = "/library/parts/960001/1/file.mkv";
+        let mut candidate = test_original_candidate(Some(2));
+        candidate.probe_part = part.into();
+        candidate.direct = false;
+        ps.auto_original = Some(candidate);
+        ps.cur_transport_kbps = 7_400;
+        ps.cur_side_link_kbps = None;
+        let sid = ps.cur_sid;
+        let rk = ps.cur_rk.clone();
+        ps.request = Some(PlaybackRequest {
+            sid,
+            rk,
+            part: part.into(),
+            vcodec: "hevc".into(),
+            acodec: "opus".into(),
+            title: String::new(),
+            ctx: String::new(),
+            preview: false,
+            live: None,
+            version: None,
+            show_rk: String::new(),
+            adopted_play_queue: None,
+        });
+        commit_subtitle_selection(ps, 2, 77, true);
+    }
+
     /// Begin the report attempt a Play begins ([`crate::player::report::requested`]) and make it the
     /// playback in force, as the Play's landing does. A rig route installed by `apply_plan` alone
     /// belongs to no attempt (trace generation 0), and the ledger ignores a note from generation 0
@@ -508,6 +538,11 @@ impl FlightRig {
         *self.decision_body.lock().unwrap_or_else(|e| e.into_inner()) = body;
     }
 
+    /// Resume the rig's normal video-copy answers after a simulated outage.
+    pub(crate) fn restore_decisions(&self) {
+        self.answer_decisions_with(MDE_TRANSCODE_COPY);
+    }
+
     /// Let the held answers go (each is written after `delay`, as usual).
     pub(crate) fn release_answers(&self) {
         self.held.store(false, Ordering::SeqCst);
@@ -543,6 +578,14 @@ impl FlightRig {
     /// How many live `/decision` calls (not the `hasMDE=1` probe) the server has been asked.
     pub(crate) fn decisions(&self) -> usize {
         self.decision_requests().len()
+    }
+
+    /// The live decision candidates in request order, for comparison with encoder stops.
+    pub(crate) fn decision_sessions(&self) -> Vec<String> {
+        self.decision_requests()
+            .iter()
+            .filter_map(|r| query_param(r, "session").map(str::to_owned))
+            .collect()
     }
 
     /// The transcode session ids the server has been asked to stop.

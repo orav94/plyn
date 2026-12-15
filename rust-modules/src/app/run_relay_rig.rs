@@ -24,6 +24,7 @@ mod relay_rig {
         RefuseOpen(mpsc::Sender<()>),
         Declining(RelayReason),
         HeaderThenNothing,
+        StallClose(mpsc::Sender<()>),
         CutAfter(usize),
         Gone,
         Offline(mpsc::Sender<()>),
@@ -57,6 +58,10 @@ mod relay_rig {
         fn close(&self, base_url: &str, session: &str) {
             let stops = self.pms.lock().unwrap().iter().filter(|r| r.contains("state=stopped")).count();
             self.closing.store(true, Ordering::Release);
+            // Use the real HTTP close deadline against the loopback peer.
+            if matches!(*self.script.lock().unwrap(), RelayScript::StallClose(_)) {
+                route::RelayHttp.close(&format!("http://127.0.0.1:{}", self.port), session);
+            }
             let since = Instant::now();
             while self.hold_close.load(Ordering::Acquire) && since.elapsed() < Duration::from_secs(3) {
                 std::thread::sleep(Duration::from_millis(1));
@@ -84,7 +89,7 @@ mod relay_rig {
                 session: "fixture".into(),
                 width: 3840,
                 height: 2160,
-                preset: "A+A".into(),
+                preset: request.preset.label().unwrap_or("A+A").into(),
             })
         }
     }
@@ -126,15 +131,22 @@ mod relay_rig {
                 socket.set_read_timeout(timeout).unwrap();
                 socket.set_write_timeout(timeout).unwrap();
                 let mut range = None;
+                let mut close = false;
                 for line in BufReader::new(&socket).lines().map_while(Result::ok) {
                     if line.is_empty() {
                         break;
                     }
+                    close |= line.starts_with("GET /v1/close?session=fixture ");
                     if let Some(bytes) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
                         range = bytes.split('-').next().unwrap().parse::<u64>().ok();
                     }
                 }
                 let script = self.script.lock().unwrap().clone();
+                if let (true, RelayScript::StallClose(ack)) = (close, &script) {
+                    held.push((Instant::now() + Duration::from_secs(12), socket));
+                    let _ = ack.send(());
+                    continue;
+                }
                 self.requests.lock().unwrap().push((range, Instant::now()));
                 if matches!(script, RelayScript::Forbidden) {
                     let _ = socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
