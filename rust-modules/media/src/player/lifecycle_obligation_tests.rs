@@ -6,16 +6,16 @@ fn foreground_state_entry_and_exit_obligations_are_exact_values() {
     let cases = [
         (S::Idle, None, false, false),
         (S::Suspended { session: None, id: 7, saved_ns: 90, clock: Playing }, None, false, false),
-        (S::Claimed { id: 7, claim: ForegroundClaim::Prepare { saved_ns: 90, saved_clock: Playing, resume_ns: 80, clock: Playing } },
+        (S::Claimed { id: 7, claim: ForegroundClaim::Prepare { session: None, saved_ns: 90, saved_clock: Playing, resume_ns: 80, clock: Playing } },
             Some(ForegroundEffect::Prepare { id: 7, resume_ns: 80 }), false, false),
-        (S::Claimed { id: 7, claim: ForegroundClaim::Load { resume_ns: 80, clock: Playing } },
+        (S::Claimed { id: 7, claim: ForegroundClaim::Load { session: None, resume_ns: 80, clock: Playing } },
             Some(ForegroundEffect::Load { id: 7, resume_ns: 80, clock: Playing }), true, false),
         (S::Claimed { id: 7, claim: ForegroundClaim::PlayClock },
             Some(ForegroundEffect::PlayClock { id: 7 }), false, false),
         (S::Prepared { id: 7, resume_ns: 80, clock: Playing }, None, false, false),
         (S::LoadPending { id: 7, attempt: 42, resume_ns: 80, clock: Playing }, None, true, true),
-        (S::PreparePending { id: 7, saved_ns: 90, saved_clock: Playing, resume_ns: 80, clock: Playing }, None, false, false),
-        (S::RecoveryPending { id: 7, resume_ns: 80, clock: Playing }, None, true, false),
+        (S::PreparePending { session: None, id: 7, saved_ns: 90, saved_clock: Playing, resume_ns: 80, clock: Playing }, None, false, false),
+        (S::RecoveryPending { session: None, id: 7, resume_ns: 80, clock: Playing }, None, true, false),
         (S::ClockPending { id: 7 }, None, false, false),
     ];
     for (state, entry, load, retire) in cases {

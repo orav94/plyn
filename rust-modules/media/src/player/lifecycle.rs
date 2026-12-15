@@ -89,12 +89,14 @@ impl ForegroundClock {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ForegroundClaim {
     Prepare {
+        session: Option<ParkedSession>,
         saved_ns: i64,
         saved_clock: ForegroundClock,
         resume_ns: i64,
         clock: ForegroundClock,
     },
     Load {
+        session: Option<ParkedSession>,
         resume_ns: i64,
         clock: ForegroundClock,
     },
@@ -104,9 +106,12 @@ pub enum ForegroundClaim {
 const PARK_LIMIT_MS: u32 = 15 * 60 * 1000;
 
 /// Only a started, reportable play owns a server session to expire.
+/// A restore can rewind its Load target. Keep the exact position for a later expiry
+/// if Home interrupts that restore or the server refuses its preparation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParkedSession {
     since_ms: u32,
+    saved_ns: i64,
     duration_ns: i64,
 }
 
@@ -153,6 +158,7 @@ pub enum ForegroundState<Attempt = crate::route::RouteStartAttempt> {
     /// machine waits on its landing the way it waits on a pending Load, and settles the claim's
     /// `Prepare` when it lands.
     PreparePending {
+        session: Option<ParkedSession>,
         id: u64,
         saved_ns: i64,
         saved_clock: ForegroundClock,
@@ -162,6 +168,7 @@ pub enum ForegroundState<Attempt = crate::route::RouteStartAttempt> {
     /// The rollback of an Original trial whose Load failed before an Engine existed is a flight:
     /// the machine waits on its landing, then settles the claim's `Load` with the reload's outcome.
     RecoveryPending {
+        session: Option<ParkedSession>,
         id: u64,
         resume_ns: i64,
         clock: ForegroundClock,
@@ -183,9 +190,9 @@ pub enum ForegroundState<Attempt = crate::route::RouteStartAttempt> {
 /// | `ParkStarted` | any | `Suspended` and effect `ReportPaused` at the saved position |
 /// | `ParkTick` | `Suspended` with a started session aged 15 minutes | `Request` and effect `Expire` once |
 /// | `ParkRequest` | any | `Request`, claimed once by `Resolve` on return |
-/// | `ParkFlight` | `PreparePending`, `RecoveryPending` | `Suspended` (same id), effect `DropFlight` |
+/// | `ParkFlight` | `PreparePending`, `RecoveryPending` | `Suspended` (same id and deadline), effect `DropFlight` |
 /// | `Input` | see [`ForegroundLifecycle::step`] | |
-/// | `PrepareAnswered` | `Claimed{Prepare}` (the synchronous answer), `PreparePending` (the landing) | `Claimed{Load}` and effect `Load`; `Suspended` when refused; `PreparePending` when it is a flight |
+/// | `PrepareAnswered` | `Claimed{Prepare}` (the synchronous answer), `PreparePending` (the landing) | `Claimed{Load}` and effect `Load`; `Suspended` with its deadline when refused; `PreparePending` when it is a flight |
 /// | `LoadAnswered` | `Claimed{Load}` (the synchronous answer), `RecoveryPending` (the landing) | `LoadPending` and effect `Launched`; `RecoveryPending` when it is a flight; `Prepared` when refused; `Idle` when terminal |
 /// | `FlightStale` | `PreparePending`, `RecoveryPending` | `Idle` |
 /// | `LoadStatus` | `LoadPending` of that exact attempt | per [`ForegroundLoadStatus`] |
@@ -292,7 +299,7 @@ impl<Attempt: Copy> ForegroundState<Attempt> {
         match self {
             Self::Claimed { id, claim: ForegroundClaim::Prepare { resume_ns, .. } } =>
                 Some(ForegroundEffect::Prepare { id, resume_ns }),
-            Self::Claimed { id, claim: ForegroundClaim::Load { resume_ns, clock } } =>
+            Self::Claimed { id, claim: ForegroundClaim::Load { resume_ns, clock, .. } } =>
                 Some(ForegroundEffect::Load { id, resume_ns, clock }),
             Self::Claimed { id, claim: ForegroundClaim::PlayClock } =>
                 Some(ForegroundEffect::PlayClock { id }),
@@ -373,12 +380,13 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
     ) -> Handled {
         match *ev {
             ForegroundEvent::ParkTick { now_ms } => {
-                let ForegroundState::Suspended { saved_ns, clock, session: Some(session), .. } = self.state else {
+                let ForegroundState::Suspended { clock, session: Some(session), .. } = self.state else {
                     return Handled::No;
                 };
                 if now_ms.wrapping_sub(session.since_ms) < PARK_LIMIT_MS {
                     return Handled::No;
                 }
+                let saved_ns = session.saved_ns;
                 self.state = ForegroundState::Request {
                     resume_ns: saved_ns, clock, kind: ParkedRequest::Expired,
                 };
@@ -394,7 +402,7 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
             | ForegroundEvent::ParkStarted { saved_ns, viewer_paused, .. } => {
                 let session = if let ForegroundEvent::ParkStarted { duration_ns, now_ms, .. } = *ev {
                     fx.push(ForegroundEffect::ReportPaused { saved_ns, duration_ns });
-                    Some(ParkedSession { since_ms: now_ms, duration_ns })
+                    Some(ParkedSession { since_ms: now_ms, saved_ns, duration_ns })
                 } else {
                     None
                 };
@@ -417,7 +425,9 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
                     Handled::Yes
                 }
                 ForegroundState::Suspended { id, session, .. } => {
-                    self.state = ForegroundState::Suspended { id, session, saved_ns: resume_ns.max(0), clock: ForegroundClock::Paused };
+                    let saved_ns = resume_ns.max(0);
+                    let session = session.map(|s| ParkedSession { saved_ns, ..s });
+                    self.state = ForegroundState::Suspended { id, session, saved_ns, clock: ForegroundClock::Paused };
                     Handled::Yes
                 }
                 ForegroundState::Idle
@@ -640,7 +650,7 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
                     id,
                     saved_ns,
                     clock: saved_clock,
-                    ..
+                    session,
                 } => {
                     let clock = if play {
                         ForegroundClock::Playing
@@ -655,6 +665,7 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
                     next = ForegroundState::Claimed {
                         id,
                         claim: ForegroundClaim::Prepare {
+                            session,
                             saved_ns,
                             saved_clock,
                             resume_ns,
@@ -672,7 +683,7 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
                     let clock = if play { ForegroundClock::Playing } else { clock };
                     next = ForegroundState::Claimed {
                         id,
-                        claim: ForegroundClaim::Load { resume_ns, clock },
+                        claim: ForegroundClaim::Load { session: None, resume_ns, clock },
                     };
                     effects[0] = next.entry_effect();
                     Handled::Yes
@@ -746,22 +757,24 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
         let handled = {
             next = match next {
                 ForegroundState::PreparePending {
+                    session,
                     id,
                     saved_ns,
                     saved_clock,
                     ..
                 } => ForegroundState::Suspended {
-                    session: None,
+                    session,
                     id,
                     saved_ns,
                     clock: saved_clock,
                 },
                 ForegroundState::RecoveryPending {
+                    session,
                     id,
                     resume_ns,
                     clock,
                 } => ForegroundState::Suspended {
-                    session: None,
+                    session,
                     id,
                     saved_ns: resume_ns,
                     clock,
@@ -790,11 +803,12 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
         let mut next = state;
         let mut effects = [None, None];
         let handled = {
-            let (owner, saved_ns, saved_clock, resume_ns, clock) = match next {
+            let (owner, session, saved_ns, saved_clock, resume_ns, clock) = match next {
                 ForegroundState::Claimed {
                     id: owner,
                     claim:
                         ForegroundClaim::Prepare {
+                            session,
                             saved_ns,
                             saved_clock,
                             resume_ns,
@@ -802,12 +816,13 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
                         },
                 }
                 | ForegroundState::PreparePending {
+                    session,
                     id: owner,
                     saved_ns,
                     saved_clock,
                     resume_ns,
                     clock,
-                } => (owner, saved_ns, saved_clock, resume_ns, clock),
+                } => (owner, session, saved_ns, saved_clock, resume_ns, clock),
                 ForegroundState::Idle
                 | ForegroundState::Request { .. }
                 | ForegroundState::Suspended { .. }
@@ -824,6 +839,7 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
                 // The claimed `Prepare` is a flight: park until its landing.
                 PrepareAnswer::Pending => {
                     next = ForegroundState::PreparePending {
+                        session,
                         id,
                         saved_ns,
                         saved_clock,
@@ -833,7 +849,7 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
                 }
                 PrepareAnswer::Refused => {
                     next = ForegroundState::Suspended {
-                        session: None,
+                        session,
                         id,
                         saved_ns,
                         clock: saved_clock,
@@ -842,7 +858,7 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
                 PrepareAnswer::Prepared => {
                     next = ForegroundState::Claimed {
                         id,
-                        claim: ForegroundClaim::Load { resume_ns, clock },
+                        claim: ForegroundClaim::Load { session, resume_ns, clock },
                     };
                     effects[0] = next.entry_effect();
                 }
@@ -863,16 +879,17 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
         let mut next = state;
         let mut effects = [None, None];
         let handled = {
-            let (owner, resume_ns, clock) = match next {
+            let (owner, session, resume_ns, clock) = match next {
                 ForegroundState::Claimed {
                     id: owner,
-                    claim: ForegroundClaim::Load { resume_ns, clock },
+                    claim: ForegroundClaim::Load { session, resume_ns, clock },
                 }
                 | ForegroundState::RecoveryPending {
+                    session,
                     id: owner,
                     resume_ns,
                     clock,
-                } => (owner, resume_ns, clock),
+                } => (owner, session, resume_ns, clock),
                 ForegroundState::Idle
                 | ForegroundState::Request { .. }
                 | ForegroundState::Suspended { .. }
@@ -898,6 +915,7 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
                 // The claimed `Load`'s Original rollback is a flight: park until its landing.
                 ForegroundLoadStart::Pending | ForegroundLoadStart::Deferred => {
                     next = ForegroundState::RecoveryPending {
+                        session,
                         id,
                         resume_ns,
                         clock,
@@ -2042,12 +2060,14 @@ mod foreground_resume_tests {
         let paused = ForegroundClock::Paused;
         let playing = ForegroundClock::Playing;
         let prepare = ForegroundClaim::Prepare {
+            session: None,
             saved_ns: 5,
             saved_clock: paused,
             resume_ns: 5,
             clock: paused,
         };
         let load = ForegroundClaim::Load {
+            session: None,
             resume_ns: 5,
             clock: paused,
         };
@@ -2102,6 +2122,7 @@ mod foreground_resume_tests {
             (
                 "PreparePending",
                 ForegroundState::PreparePending {
+                    session: None,
                     id: 1,
                     saved_ns: 5,
                     saved_clock: paused,
@@ -2113,7 +2134,7 @@ mod foreground_resume_tests {
             ),
             (
                 "RecoveryPending",
-                ForegroundState::RecoveryPending { id: 1, resume_ns: 5, clock: paused },
+                ForegroundState::RecoveryPending { session: None, id: 1, resume_ns: 5, clock: paused },
                 (idle, Suppressed),
                 (idle, Suppressed),
             ),
@@ -2169,19 +2190,20 @@ mod foreground_resume_tests {
             ("Suspended", ForegroundState::Suspended { session: None, id: 1, saved_ns: 5, clock: paused }),
             ("Claimed Prepare", ForegroundState::Claimed {
                 id: 1,
-                claim: ForegroundClaim::Prepare { saved_ns: 5, saved_clock: paused, resume_ns: 5, clock: paused },
+                claim: ForegroundClaim::Prepare { session: None, saved_ns: 5, saved_clock: paused, resume_ns: 5, clock: paused },
             }),
             ("Claimed Load", ForegroundState::Claimed {
                 id: 1,
-                claim: ForegroundClaim::Load { resume_ns: 5, clock: paused },
+                claim: ForegroundClaim::Load { session: None, resume_ns: 5, clock: paused },
             }),
             ("Claimed PlayClock", ForegroundState::Claimed { id: 1, claim: ForegroundClaim::PlayClock }),
             ("Prepared", ForegroundState::Prepared { id: 1, resume_ns: 5, clock: paused }),
             ("LoadPending", ForegroundState::LoadPending { id: 1, attempt: 7, resume_ns: 5, clock: paused }),
             ("PreparePending", ForegroundState::PreparePending {
+                session: None,
                 id: 1, saved_ns: 5, saved_clock: paused, resume_ns: 5, clock: paused,
             }),
-            ("RecoveryPending", ForegroundState::RecoveryPending { id: 1, resume_ns: 5, clock: paused }),
+            ("RecoveryPending", ForegroundState::RecoveryPending { session: None, id: 1, resume_ns: 5, clock: paused }),
             ("ClockPending", ForegroundState::ClockPending { id: 1 }),
         ];
         for (name, start) in states {
@@ -2258,6 +2280,7 @@ mod foreground_resume_tests {
                 ForegroundState::Claimed {
                     id: 1,
                     claim: ForegroundClaim::Prepare {
+                        session: None,
                         saved_ns: 5,
                         saved_clock: paused,
                         resume_ns: 5,
@@ -2269,7 +2292,7 @@ mod foreground_resume_tests {
                 "Claimed Load",
                 ForegroundState::Claimed {
                     id: 1,
-                    claim: ForegroundClaim::Load { resume_ns: 5, clock: paused },
+                    claim: ForegroundClaim::Load { session: None, resume_ns: 5, clock: paused },
                 },
             ),
             ("Prepared", ForegroundState::Prepared { id: 1, resume_ns: 5, clock: paused }),
@@ -2280,6 +2303,7 @@ mod foreground_resume_tests {
             (
                 "PreparePending",
                 ForegroundState::PreparePending {
+                    session: None,
                     id: 1,
                     saved_ns: 5,
                     saved_clock: paused,
@@ -2289,7 +2313,7 @@ mod foreground_resume_tests {
             ),
             (
                 "RecoveryPending",
-                ForegroundState::RecoveryPending { id: 1, resume_ns: 5, clock: paused },
+                ForegroundState::RecoveryPending { session: None, id: 1, resume_ns: 5, clock: paused },
             ),
         ];
         for (name, state) in others {
@@ -2403,12 +2427,15 @@ mod foreground_resume_tests {
         let join = |parts: Vec<Vec<Cell>>| -> Vec<Cell> { parts.into_iter().flatten().collect() };
 
         const REJOIN_NS: i64 = 3_000_000_000;
-        let suspended_paused = ForegroundState::Suspended { session: None, id: 1, saved_ns: NS, clock: paused };
-        let session = Some(ParkedSession { since_ms: 0, duration_ns: NS * 2 });
+        let sample = ParkedSession { since_ms: 0, saved_ns: NS, duration_ns: NS * 2 };
+        let session = Some(sample);
+        let rejoined = Some(ParkedSession { saved_ns: REJOIN_NS, ..sample });
+        let suspended_paused = ForegroundState::Suspended { session, id: 1, saved_ns: NS, clock: paused };
         let suspended_playing = ForegroundState::Suspended { session, id: 1, saved_ns: NS, clock: playing };
         let claimed_prepare = ForegroundState::Claimed {
             id: 1,
             claim: ForegroundClaim::Prepare {
+                session,
                 saved_ns: NS,
                 saved_clock: paused,
                 resume_ns: NS,
@@ -2421,7 +2448,7 @@ mod foreground_resume_tests {
                     prepared(1),
                     ForegroundState::Claimed {
                         id: 1,
-                        claim: ForegroundClaim::Load { resume_ns: NS, clock: playing },
+                        claim: ForegroundClaim::Load { session, resume_ns: NS, clock: playing },
                     },
                     vec![Fx::Load { id: 1, resume_ns: NS, clock: playing }],
                 ),
@@ -2429,6 +2456,7 @@ mod foreground_resume_tests {
                 yes(
                     prepare_pending,
                     ForegroundState::PreparePending {
+                        session,
                         id: 1,
                         saved_ns: NS,
                         saved_clock: paused,
@@ -2450,6 +2478,7 @@ mod foreground_resume_tests {
             .collect()
         };
         let preparing_flight = ForegroundState::PreparePending {
+            session,
             id: 1,
             saved_ns: NS,
             saved_clock: paused,
@@ -2458,9 +2487,9 @@ mod foreground_resume_tests {
         };
         let claimed_load = ForegroundState::Claimed {
             id: 1,
-            claim: ForegroundClaim::Load { resume_ns: R, clock: playing },
+            claim: ForegroundClaim::Load { session, resume_ns: R, clock: playing },
         };
-        let recovering = ForegroundState::RecoveryPending { id: 1, resume_ns: R, clock: playing };
+        let recovering = ForegroundState::RecoveryPending { session, id: 1, resume_ns: R, clock: playing };
         let loading = |state: St| -> Vec<Cell> {
             vec![
                 yes(
@@ -2585,6 +2614,7 @@ mod foreground_resume_tests {
                             ForegroundState::Claimed {
                                 id: 1,
                                 claim: ForegroundClaim::Prepare {
+                                    session,
                                     saved_ns: NS,
                                     saved_clock: paused,
                                     resume_ns: NS,
@@ -2594,7 +2624,10 @@ mod foreground_resume_tests {
                             vec![Fx::Prepare { id: 1, resume_ns: NS }],
                         ),
                         yes(did_superseded, suspended_paused, vec![]),
-                        yes(Ev::Rejoin { resume_ns: REJOIN_NS }, ForegroundState::Suspended { session: None, id: 1, saved_ns: REJOIN_NS, clock: paused }, vec![]),
+                        yes(Ev::ParkTick { now_ms: PARK_LIMIT_MS },
+                            ForegroundState::Request { resume_ns: NS, clock: paused, kind: ParkedRequest::Expired },
+                            vec![Fx::Expire { saved_ns: NS, duration_ns: NS * 2 }]),
+                        yes(Ev::Rejoin { resume_ns: REJOIN_NS }, ForegroundState::Suspended { session: rejoined, id: 1, saved_ns: REJOIN_NS, clock: paused }, vec![]),
                         yes(play, claimed_prepare, vec![Fx::Prepare { id: 1, resume_ns: NS }]),
                         yes(off_player, claimed_prepare, vec![Fx::Prepare { id: 1, resume_ns: NS }]),
                     ],
@@ -2610,6 +2643,7 @@ mod foreground_resume_tests {
                     let claimed = ForegroundState::Claimed {
                         id: 1,
                         claim: ForegroundClaim::Prepare {
+                            session,
                             saved_ns: NS,
                             saved_clock: playing,
                             resume_ns: REWOUND,
@@ -2624,7 +2658,7 @@ mod foreground_resume_tests {
                             yes(Ev::ParkTick { now_ms: PARK_LIMIT_MS },
                                 ForegroundState::Request { resume_ns: NS, clock: playing, kind: ParkedRequest::Expired },
                                 vec![Fx::Expire { saved_ns: NS, duration_ns: NS * 2 }]),
-                            yes(Ev::Rejoin { resume_ns: REJOIN_NS }, ForegroundState::Suspended { session, id: 1, saved_ns: REJOIN_NS, clock: paused }, vec![]),
+                            yes(Ev::Rejoin { resume_ns: REJOIN_NS }, ForegroundState::Suspended { session: rejoined, id: 1, saved_ns: REJOIN_NS, clock: paused }, vec![]),
                             yes(play, claimed, prepare.clone()),
                             yes(off_player, claimed, prepare),
                         ],
@@ -2669,7 +2703,7 @@ mod foreground_resume_tests {
                     vec![
                         yes(
                             Ev::ParkFlight,
-                            ForegroundState::Suspended { session: None, id: 1, saved_ns: R, clock: playing },
+                            ForegroundState::Suspended { session, id: 1, saved_ns: R, clock: playing },
                             vec![Fx::DropFlight],
                         ),
                         yes(Ev::FlightStale, idle, vec![]),
@@ -2683,7 +2717,7 @@ mod foreground_resume_tests {
                 cells: {
                     let load = |clock| ForegroundState::Claimed {
                         id: 1,
-                        claim: ForegroundClaim::Load { resume_ns: R, clock },
+                        claim: ForegroundClaim::Load { session: None, resume_ns: R, clock },
                     };
                     join(vec![
                         vec![
