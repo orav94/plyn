@@ -713,6 +713,37 @@ mod tests {
     }
 
     #[test]
+    fn an_unresponsive_relay_close_returns_before_the_quit_park() {
+        use std::io::{BufRead, BufReader};
+        use std::time::Duration;
+
+        // The kernel accepts the connection but no HTTP response can arrive.
+        // Read the request afterwards so a failure to connect cannot pass.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let close = RelayClose {
+            port: RelayPort::new(Arc::new(RelayHttp)),
+            session: Arc::new(RelaySession {
+                base_url: format!("http://{}", listener.local_addr().unwrap()),
+                id: "quit".into(),
+            }),
+        };
+        let (done, finished) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            close.run();
+            let _ = done.send(());
+        });
+        finished.recv_timeout(Duration::from_secs(5)).expect("half of the 10 s quit park");
+        worker.join().unwrap();
+        let (socket, _) = listener.accept().expect("the close connected");
+        socket.set_nonblocking(false).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut line = String::new();
+        BufReader::new(socket).read_line(&mut line).unwrap();
+        assert!(line.starts_with("GET /v1/close?session=quit "), "{line}");
+    }
+
+    #[test]
     fn relay_close_uses_the_original_origin_and_encodes_only_the_session() {
         let (base, server) = one_shot("200 OK", r#"{"v":1,"ok":true}"#);
         RelayHttp.close(&base, "key&x=1 /");

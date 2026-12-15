@@ -169,7 +169,7 @@ pub fn table_a11y<'t>(
     // and RIGHT change, so a reader that names only the label would not say what the step did.
     Some(match (row.label.is_empty(), row.stepper, row.value.as_deref()) {
         (true, _, _) => a,
-        (false, true, Some(value)) => a.with_label(format!("{}, {value}", row.label)),
+        (false, Some(_), Some(value)) => a.with_label(format!("{}, {value}", row.label)),
         (false, _, _) => a.with_label(row.label.as_str()),
     })
 }

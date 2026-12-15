@@ -6,7 +6,7 @@
   "under_posters.title_detail": "在每张海报下方显示标题。",
   "under_posters.none": "不显示",
   "under_posters.reset": "恢复默认",
-  "under_posters.reset_detail": "将标题、电影详情、电视剧详情和排序值恢复为默认设置。",
+  "under_posters.reset_detail": "Puts every setting on this page back to its default.",
   "under_posters.sample_title": "电影",
   "under_posters.sample_genre": "剧情",
   "under_posters.sort_value": "排序值",
@@ -46,5 +46,10 @@
   "under_posters.sentence_video": "显示画质，例如 {example}。",
   "under_posters.sentence_age_rating": "显示分级，例如 {example}。",
   "under_posters.sentence_score": "显示观众评分，例如 {example}。",
-  "under_posters.picker_header": "海报下方显示"
+  "under_posters.picker_header": "海报下方显示",
+  "under_posters.count_badge": "Unwatched count badge",
+  "under_posters.count_badge_detail": "Shows on TV show and season posters how many episodes are left to watch.",
+  "under_posters.part_unwatched": "Unwatched",
+  "under_posters.blocked_unwatched": "Up to four details fit under a poster. Remove one to add the unwatched count.",
+  "under_posters.sentence_unwatched": "Shows how many episodes you have not watched yet, like {example}."
 }

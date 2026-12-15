@@ -62,24 +62,10 @@ pub use playback_options::{DetailAutoplay, DolbyVisionMode, InstantDpadSeeking, 
 mod relay_options;
 pub use relay_options::{normalize_relay_libraries, RelayCache, RelayEngine, RelayFallback, RelayLibrary, RelayPreset, RelayWindow, RELAY_LIBRARIES_BUDGET_BYTES};
 
-<<<<<<< HEAD
-pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, RelayAddressPref, RelayCachePref, RelayPresetPref, RelayEnginePref, RelayFallbackPref, RelayWindowPref, RelayChoice, RelayChoiceEntry, RelayChoicesPref, persist_profile_relay_libraries, stored_relay_libraries, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, put_own, stored_marker_grants, stored_server_catalog, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
+pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, SubtitleTimingScopePref, UriEnginePref, RelayAddressPref, RelayCachePref, RelayPresetPref, RelayEnginePref, RelayFallbackPref, RelayWindowPref, RelayChoice, RelayChoiceEntry, RelayChoicesPref, persist_profile_relay_libraries, stored_relay_libraries, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, persist_profile_watch_party_notice, put_own, stored_marker_grants, stored_server_catalog, stored_watch_party_notice, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
     DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, HideSpoilersPref, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsPref,
-||||||| cd41566e9
-pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, UriEnginePref, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, put_own, stored_marker_grants, stored_server_catalog, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
-    DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsPref,
-=======
-pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, UriEnginePref, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, persist_profile_watch_party_notice, put_own, stored_marker_grants, stored_server_catalog, stored_watch_party_notice, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
-    DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsPref,
->>>>>>> 2e30bc15e
     ProfilePrefsRecord, ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipIntervalPref,
-<<<<<<< HEAD
-    SubtitleBackgroundPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, AnimationSpeedPref, UnderPostersPref};
-||||||| cd41566e9
-    SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, UnderPostersPref};
-=======
-    SubtitleFontPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, UnderPostersPref};
->>>>>>> 2e30bc15e
+    SubtitleBackgroundPref, SubtitleFontPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, AnimationSpeedPref, UnderPostersPref};
 use prefs::ProfileMemory;
 use plx_os::tv::authority::{authority as storage_authority, Authority};
 use serde::de::DeserializeOwned;
@@ -2490,20 +2476,8 @@ pub struct NativeAudioRefusal {
     pub channels: u32,
     /// The exact firmware build it was watched on.
     pub build: String,
-<<<<<<< HEAD
-    /// Facet-clean proofs seen on `build`, capped at [`LEARNED_REFUSAL_PROOFS`].
-    /// A missing count applies immediately for `type=18 num=200` and legacy rows,
-    /// including stalls recorded before they required proof.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-||||||| cd41566e9
-    /// Facet-clean proofs seen on `build` (D6(c)). ABSENT = a refusal that named the codec
-    /// (`type=18 num=200` or the stall, and every row written before S2a): applied at once. Capped
-    /// at [`LEARNED_REFUSAL_PROOFS`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-=======
     /// Facet-clean proofs seen on `build` (D6(c)). `None` = a refusal that named the codec
-    /// (`type=18 num=200` or the stall): applied at once. Capped at [`LEARNED_REFUSAL_PROOFS`].
->>>>>>> 2e30bc15e
+    /// (`type=18 num=200`): applied at once. Capped at [`LEARNED_REFUSAL_PROOFS`].
     pub proofs: Option<u32>,
 }
 
@@ -3780,21 +3754,9 @@ fn merge_native_audio_refusal(list: &mut Vec<NativeAudioRefusal>, refusal: &Nati
 }
 
 /// **The pipeline refused a native audio track and named it** (`type=18 num=200` with the audio fed
-<<<<<<< HEAD
-/// natively): record `(this build, codec, channels)` as refused, applied at
-/// once. See [`record_refusal_proof`] for the counted kind. Returns whether a write was queued (a set
-/// that cannot learn and an unstorable facet return false); what the write changes is decided when it
-/// lands, against the record then current.
-||||||| cd41566e9
-/// natively, or the stall watchdog): record `(this build, codec, channels)` as refused, applied at
-/// once. See [`record_refusal_proof`] for the counted kind. Returns whether a write was queued (a set
-/// that cannot learn and an unstorable facet return false); what the write changes is decided when it
-/// lands, against the record then current.
-=======
-/// natively, or the stall watchdog): record `(this build, codec, channels)` as refused in memory
+/// natively): record `(this build, codec, channels)` as refused in memory
 /// for this launch, applied at once. See [`record_refusal_proof`] for the counted kind. Returns
 /// whether the in-memory table changed.
->>>>>>> 2e30bc15e
 pub fn record_named_refusal(facet: &plx_os::devcaps::Facet) -> bool {
     record(facet, None)
 }

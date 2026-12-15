@@ -59,9 +59,6 @@ use plx_telemetry::telemetry::classes::PreviewRefusal;
 use super::preview_machine::{PreviewFx, PreviewInput, PreviewMachine};
 pub use super::preview_machine::{CYCLE_BUDGET, Fact, Phase, Start, View, PREVIEW_FIELD};
 
-/// Four native Load budgets. The media layer has no production dependency on the Feed driver.
-const ABANDON_WAIT_MS: u32 = 80_000;
-
 /// How long the hero must sit still before a preview is requested. Was 4.5 — cut to 2.0 to make
 /// autoplay feel responsive (Apple TV/Netflix hover-preview territory), matching a browsing pause
 /// rather than a long, deliberate stop.
@@ -82,743 +79,6 @@ pub const DWELL_S: f32 = 2.0;
 /// Scroll, in px, at which the opaque cover is fully up and the plane is released.
 pub const COVER_SCROLL: f32 = 160.0;
 
-<<<<<<< HEAD
-/// Per-item negative facts. The breaker is process-wide and is not stored here, so evicting an
-/// item cannot clear it and a breaker-open lookup is not mistaken for "this trailer refused".
-const CACHE_CAP: usize = 64;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fact {
-    NoExtra,
-    RefusedDirect,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Phase {
-    Idle,
-    Fetching,
-    Loading,
-    Abandoning,
-    LoadOverdue,
-    Binding,
-    Playing,
-    Stopping,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Start {
-    Accepted,
-    Disabled,
-    Cached(Fact),
-    BreakerOpen,
-    BudgetSpent,
-    Busy,
-}
-
-/// How much a bound preview multiplies the hero scrim curve: the [`View::field`] of a picture that
-/// is up. 1.35 is the video-bound row the legibility table grades.
-///
-/// `ui::landing_hero::PREVIEW_FIELD` is the same number from the other side: the scrim curve
-/// that consumes it is `ui`'s, and `ui` may not name `player` (nor `player` name `ui`), so each
-/// owns a copy and `screens::detail`'s `preview_plane_tests` pin them equal.
-pub const PREVIEW_FIELD: f32 = 1.35;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct View {
-    /// Art texture alpha over the plane. 1 is a still, 0 is picture only.
-    pub art: f32,
-    /// Meta line and synopsis. Logo, title and the control row do not use this.
-    pub prose: f32,
-    /// Raised field strength. 1 until a picture is bound, then [`PREVIEW_FIELD`].
-    pub field: f32,
-    /// True once a frame has been presented, so hero chrome must not sample the framebuffer.
-    pub picture: bool,
-    pub playing: bool,
-}
-
-impl View {
-    pub const STILL: Self = Self {
-        art: 1.0,
-        prose: 1.0,
-        field: 1.0,
-        picture: false,
-        playing: false,
-    };
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Entry {
-    sid: u32,
-    rk: String,
-    fact: Fact,
-}
-
-/// Host-testable machine. The app loop drives it. Tests drive it the same way, with no Starfish.
-#[derive(Debug)]
-pub struct Machine {
-    phase: Phase,
-    cycles: u32,
-    breaker: bool,
-    nops: u32,
-    cache: Vec<Entry>,
-    admitted: bool,
-    started_ms: u32,
-    abandoning_since: Option<u32>,
-    picture_ms: Option<u32>,
-    last_num: u32,
-    key: Option<(u32, String)>,
-    /// The last `blocked` answer that was logged, so the reason is written once per change.
-    told: Option<(u32, String, Option<Start>)>,
-}
-
-impl Default for Machine {
-    fn default() -> Self {
-        Self {
-            phase: Phase::Idle,
-            cycles: 0,
-            breaker: false,
-            nops: 0,
-            cache: Vec::new(),
-            admitted: false,
-            started_ms: 0,
-            abandoning_since: None,
-            picture_ms: None,
-            last_num: 0,
-            key: None,
-            told: None,
-        }
-    }
-}
-
-impl Machine {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn phase(&self) -> Phase {
-        self.phase
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn breaker_open(&self) -> bool {
-        self.breaker
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn cycles(&self) -> u32 {
-        self.cycles
-    }
-
-    /// A second dwell is allowed. Cache hits refuse to start, they do not suppress replay of an
-    /// item that actually has a playable extra.
-    pub fn start(&mut self, sid: ServerId, rk: &str, now_ms: u32, enabled: bool) -> Start {
-        if let Some(refusal) = self.block_reason(sid, rk, enabled) {
-            self.nops += 1;
-            return refusal;
-        }
-        if self.phase != Phase::Idle {
-            return Start::Busy;
-        }
-        self.phase = Phase::Fetching;
-        self.admitted = false;
-        self.picture_ms = None;
-        self.last_num = 0;
-        self.started_ms = now_ms;
-        self.key = Some((u32::from(sid.raw()), rk.to_owned()));
-        Start::Accepted
-    }
-
-    /// The standing refusal for `rk`, if any — the one list both [`start`](Self::start) and
-    /// [`blocked`] answer from. `Busy` is not here: it is about this moment, not about the item.
-    fn block_reason(&self, sid: ServerId, rk: &str, enabled: bool) -> Option<Start> {
-        if !enabled {
-            Some(Start::Disabled)
-        } else if self.breaker {
-            Some(Start::BreakerOpen)
-        } else if self.cycles >= CYCLE_BUDGET {
-            Some(Start::BudgetSpent)
-        } else {
-            self.fact(sid, rk).map(Start::Cached)
-        }
-    }
-
-    pub fn fact(&self, sid: ServerId, rk: &str) -> Option<Fact> {
-        let sid = u32::from(sid.raw());
-        self.cache
-            .iter()
-            .find(|e| e.sid == sid && e.rk == rk)
-            .map(|e| e.fact)
-    }
-
-    pub fn remember(&mut self, sid: ServerId, rk: &str, fact: Fact) {
-        self.remember_raw(u32::from(sid.raw()), rk, fact);
-    }
-
-    fn remember_raw(&mut self, sid: u32, rk: &str, fact: Fact) {
-        if let Some(existing) = self.cache.iter_mut().find(|e| e.sid == sid && e.rk == rk) {
-            existing.fact = fact;
-            return;
-        }
-        if self.cache.len() >= CACHE_CAP {
-            self.cache.remove(0);
-        }
-        self.cache.push(Entry {
-            sid,
-            rk: rk.to_owned(),
-            fact,
-        });
-    }
-
-    /// The Load was admitted. Counts against the budget. Does not arm the breaker.
-    pub fn admit(&mut self) {
-        if self.phase == Phase::Fetching || self.phase == Phase::Loading {
-            self.phase = Phase::Loading;
-            if !self.admitted {
-                self.admitted = true;
-                self.cycles = self.cycles.saturating_add(1);
-            }
-        }
-    }
-
-    /// `sf_load` refused while a slot was still live. Expected under Abandoning. Not a failure.
-    pub fn refuse_admission(&mut self) {
-        self.nops += 1;
-        self.phase = Phase::Idle;
-        self.admitted = false;
-        self.key = None;
-    }
-
-    pub fn refuse_direct(&mut self, sid: ServerId, rk: &str) {
-        self.remember(sid, rk, Fact::RefusedDirect);
-        self.nops += 1;
-        self.phase = Phase::Idle;
-        self.admitted = false;
-        self.key = None;
-    }
-
-    /// This machine's own request landed with no URL. Remembered against the key [`start`]
-    /// recorded — the item that was asked for — so the page does not re-resolve it every dwell.
-    pub fn refuse_landing(&mut self) {
-        if let Some((sid, rk)) = self.key.take() {
-            self.remember_raw(sid, &rk, Fact::RefusedDirect);
-        }
-        self.nops += 1;
-        self.phase = Phase::Idle;
-        self.admitted = false;
-    }
-
-    pub fn no_extra(&mut self, sid: ServerId, rk: &str) {
-        self.remember(sid, rk, Fact::NoExtra);
-        self.nops += 1;
-        self.phase = Phase::Idle;
-        self.key = None;
-    }
-
-    /// An admitted Load that then failed. This is what arms the breaker — UNLESS this session has
-    /// already shown a picture before now (`picture_ms.is_some()`), which only happens once a
-    /// seek's own `reload_at` was admitted ([`admit_seek`]) partway through an already-playing
-    /// trailer. That failure says "this seek went wrong", not "this trailer cannot play" — the
-    /// trailer already proved the opposite — so it must not disable autoplay for every later item
-    /// in the session. Either way the cycle already spent stays spent and this session stops: an
-    /// admission refusal (never admitted in the first place) must not come through here.
-    pub fn fail_admitted(&mut self, num: u32) {
-        if self.admitted && !self.breaker && self.picture_ms.is_none() {
-            self.breaker = true;
-        }
-        self.last_num = num;
-        self.nops += 1;
-        self.phase = Phase::Idle;
-        self.admitted = false;
-        self.key = None;
-    }
-
-    /// Would a user-driven seek's reload have room in the shared budget? A pure query so [`seek`]
-    /// can refuse BEFORE calling `engine::reload_at` at all — the conservative
-    /// budget-exhaustion answer this file's module doc commits to: refuse the seek and leave the
-    /// trailer playing exactly where it was, rather than spend one of the last
-    /// [`CYCLE_BUDGET`] slots on a control nobody needs the session to survive.
-    pub fn seek_budget_ok(&self) -> bool {
-        self.cycles < CYCLE_BUDGET
-    }
-
-    /// **The seek's reload was actually issued** (`engine::reload_at` returned `Started`): count
-    /// it against [`CYCLE_BUDGET`] the same moment [`admit`](Self::admit) would, and put the phase
-    /// back in `Loading` for exactly the span the cold-start Load spends there — [`bound`] and
-    /// [`picture`] carry it back to `Playing` once the reload lands, same as any other admitted
-    /// Load. Callable only once [`seek_budget_ok`] has already said yes; the caller
-    /// ([`seek`]) also gates on [`bound_or_playing`], so this only ever runs from `Binding` or
-    /// `Playing` — a picture has already been shown, which is what lets [`fail_admitted`] tell
-    /// this reload's failure apart from the trailer never having started at all.
-    pub fn admit_seek(&mut self) {
-        self.phase = Phase::Loading;
-        self.admitted = true;
-        self.cycles = self.cycles.saturating_add(1);
-    }
-
-    /// In-flight Load is left to land unbound. The join waits until the media thread has returned.
-    pub fn abandon(&mut self) {
-        if matches!(self.phase, Phase::Fetching | Phase::Loading | Phase::Binding) {
-            self.phase = Phase::Abandoning;
-        } else if self.phase == Phase::Playing {
-            self.phase = Phase::Stopping;
-        }
-    }
-
-    pub fn bound(&mut self) {
-        if self.phase == Phase::Loading {
-            self.phase = Phase::Binding;
-        }
-    }
-
-    /// A presented frame. Returns the `preview=` line for the FIRST one this session ever shows;
-    /// every later call (this session's own reload landing after a seek, or a redundant call once
-    /// already `Playing`) still moves the phase to `Playing` — that part is not once-only, or a
-    /// seek's reload would land with a picture up and no way back out of `Loading`/`Binding` — but
-    /// answers `None`, since the line is a "started playing" fact, not a "still playing" one.
-    pub fn picture(&mut self, now_ms: u32) -> Option<String> {
-        if !matches!(self.phase, Phase::Loading | Phase::Binding | Phase::Playing) {
-            return None;
-        }
-        let first = self.picture_ms.is_none();
-        self.phase = Phase::Playing;
-        if !first {
-            return None;
-        }
-        self.picture_ms = Some(now_ms);
-        Some(self.line(now_ms.saturating_sub(self.started_ms)))
-    }
-
-    pub fn eos(&mut self) {
-        if self.phase == Phase::Playing {
-            self.phase = Phase::Stopping;
-        }
-    }
-
-    fn wait_for_load(&mut self, now_ms: u32) {
-        if self.phase == Phase::Abandoning {
-            let since = *self.abandoning_since.get_or_insert(now_ms);
-            if now_ms.wrapping_sub(since) >= ABANDON_WAIT_MS {
-                self.phase = Phase::LoadOverdue;
-                self.breaker = true;
-            }
-        }
-    }
-
-    pub fn stopped(&mut self) {
-        self.abandoning_since = None;
-        self.phase = Phase::Idle;
-        self.admitted = false;
-        self.key = None;
-    }
-
-    /// [`halt`] has asked the engine to stop. `still_live` is whether it is still installed
-    /// afterwards — a Load that had not returned is left to land unbound rather than joined.
-    /// Even an Idle machine that lost track of the session must now occupy the engine.
-    /// A repeated halt preserves an overdue Load until [`after_pump`] sees it return.
-    pub fn halted(&mut self, still_live: bool) {
-        if !still_live {
-            self.stopped();
-        } else if self.phase != Phase::LoadOverdue {
-            self.phase = Phase::Abandoning;
-        }
-    }
-
-    /// May a preview landing start an engine? A landing is the answer to [`start`]'s own
-    /// request, so only a machine still `Fetching` is waiting for one.
-    pub fn expects_landing(&self) -> bool {
-        self.phase == Phase::Fetching
-    }
-
-    /// **`Loading`/`Binding` count as "picture up" too, once this session has shown one before.**
-    /// A seek's `reload_at` briefly leaves `Playing` for `Loading`→`Binding` on its way back
-    /// ([`admit_seek`]/[`bound`]/[`picture`]) — if this returned [`View::STILL`] for that span,
-    /// `screens::detail`'s own `!view.picture` rule would read it as the trailer ending and pop
-    /// the page out of full-trailer mode for the fraction of a second the reload takes, then back
-    /// in once the next frame lands. `picture_ms.is_some()` is what tells that span apart from the
-    /// COLD start's own `Fetching`/`Loading`, before this session has ever shown anything.
-    pub fn view(&self) -> View {
-        let picture = self.picture_ms.is_some()
-            && matches!(self.phase, Phase::Loading | Phase::Binding | Phase::Playing);
-        if !picture {
-            return View::STILL;
-        }
-        View {
-            art: 0.0,
-            prose: 0.0,
-            field: PREVIEW_FIELD,
-            picture: true,
-            playing: true,
-        }
-    }
-
-    fn line(&self, dwell_ms: u32) -> String {
-        format!(
-            "preview= dwell_ms={dwell_ms} nop={} num={}",
-            self.nops, self.last_num
-        )
-    }
-}
-
-||||||| cd41566e9
-/// Per-item negative facts. The breaker is process-wide and is not stored here, so evicting an
-/// item cannot clear it and a breaker-open lookup is not mistaken for "this trailer refused".
-const CACHE_CAP: usize = 64;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fact {
-    NoExtra,
-    RefusedDirect,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Phase {
-    Idle,
-    Fetching,
-    Loading,
-    Abandoning,
-    Binding,
-    Playing,
-    Stopping,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Start {
-    Accepted,
-    Disabled,
-    Cached(Fact),
-    BreakerOpen,
-    BudgetSpent,
-    Busy,
-}
-
-/// How much a bound preview multiplies the hero scrim curve: the [`View::field`] of a picture that
-/// is up. 1.35 is the video-bound row the legibility table grades.
-///
-/// `ui::landing_hero::PREVIEW_FIELD` is the same number from the other side: the scrim curve
-/// that consumes it is `ui`'s, and `ui` may not name `player` (nor `player` name `ui`), so each
-/// owns a copy and `screens::detail`'s `preview_plane_tests` pin them equal.
-pub const PREVIEW_FIELD: f32 = 1.35;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct View {
-    /// Art texture alpha over the plane. 1 is a still, 0 is picture only.
-    pub art: f32,
-    /// Meta line and synopsis. Logo, title and the control row do not use this.
-    pub prose: f32,
-    /// Raised field strength. 1 until a picture is bound, then [`PREVIEW_FIELD`].
-    pub field: f32,
-    /// True once a frame has been presented, so hero chrome must not sample the framebuffer.
-    pub picture: bool,
-    pub playing: bool,
-}
-
-impl View {
-    pub const STILL: Self = Self {
-        art: 1.0,
-        prose: 1.0,
-        field: 1.0,
-        picture: false,
-        playing: false,
-    };
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Entry {
-    sid: u32,
-    rk: String,
-    fact: Fact,
-}
-
-/// Host-testable machine. The app loop drives it. Tests drive it the same way, with no Starfish.
-#[derive(Debug)]
-pub struct Machine {
-    phase: Phase,
-    cycles: u32,
-    breaker: bool,
-    nops: u32,
-    cache: Vec<Entry>,
-    admitted: bool,
-    started_ms: u32,
-    picture_ms: Option<u32>,
-    last_num: u32,
-    key: Option<(u32, String)>,
-    /// The last `blocked` answer that was logged, so the reason is written once per change.
-    told: Option<(u32, String, Option<Start>)>,
-}
-
-impl Default for Machine {
-    fn default() -> Self {
-        Self {
-            phase: Phase::Idle,
-            cycles: 0,
-            breaker: false,
-            nops: 0,
-            cache: Vec::new(),
-            admitted: false,
-            started_ms: 0,
-            picture_ms: None,
-            last_num: 0,
-            key: None,
-            told: None,
-        }
-    }
-}
-
-impl Machine {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn phase(&self) -> Phase {
-        self.phase
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn breaker_open(&self) -> bool {
-        self.breaker
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn cycles(&self) -> u32 {
-        self.cycles
-    }
-
-    /// A second dwell is allowed. Cache hits refuse to start, they do not suppress replay of an
-    /// item that actually has a playable extra.
-    pub fn start(&mut self, sid: ServerId, rk: &str, now_ms: u32, enabled: bool) -> Start {
-        if let Some(refusal) = self.block_reason(sid, rk, enabled) {
-            self.nops += 1;
-            return refusal;
-        }
-        if self.phase != Phase::Idle {
-            return Start::Busy;
-        }
-        self.phase = Phase::Fetching;
-        self.admitted = false;
-        self.picture_ms = None;
-        self.last_num = 0;
-        self.started_ms = now_ms;
-        self.key = Some((u32::from(sid.raw()), rk.to_owned()));
-        Start::Accepted
-    }
-
-    /// The standing refusal for `rk`, if any — the one list both [`start`](Self::start) and
-    /// [`blocked`] answer from. `Busy` is not here: it is about this moment, not about the item.
-    fn block_reason(&self, sid: ServerId, rk: &str, enabled: bool) -> Option<Start> {
-        if !enabled {
-            Some(Start::Disabled)
-        } else if self.breaker {
-            Some(Start::BreakerOpen)
-        } else if self.cycles >= CYCLE_BUDGET {
-            Some(Start::BudgetSpent)
-        } else {
-            self.fact(sid, rk).map(Start::Cached)
-        }
-    }
-
-    pub fn fact(&self, sid: ServerId, rk: &str) -> Option<Fact> {
-        let sid = u32::from(sid.raw());
-        self.cache
-            .iter()
-            .find(|e| e.sid == sid && e.rk == rk)
-            .map(|e| e.fact)
-    }
-
-    pub fn remember(&mut self, sid: ServerId, rk: &str, fact: Fact) {
-        self.remember_raw(u32::from(sid.raw()), rk, fact);
-    }
-
-    fn remember_raw(&mut self, sid: u32, rk: &str, fact: Fact) {
-        if let Some(existing) = self.cache.iter_mut().find(|e| e.sid == sid && e.rk == rk) {
-            existing.fact = fact;
-            return;
-        }
-        if self.cache.len() >= CACHE_CAP {
-            self.cache.remove(0);
-        }
-        self.cache.push(Entry {
-            sid,
-            rk: rk.to_owned(),
-            fact,
-        });
-    }
-
-    /// The Load was admitted. Counts against the budget. Does not arm the breaker.
-    pub fn admit(&mut self) {
-        if self.phase == Phase::Fetching || self.phase == Phase::Loading {
-            self.phase = Phase::Loading;
-            if !self.admitted {
-                self.admitted = true;
-                self.cycles = self.cycles.saturating_add(1);
-            }
-        }
-    }
-
-    /// `sf_load` refused while a slot was still live. Expected under Abandoning. Not a failure.
-    pub fn refuse_admission(&mut self) {
-        self.nops += 1;
-        self.phase = Phase::Idle;
-        self.admitted = false;
-        self.key = None;
-    }
-
-    pub fn refuse_direct(&mut self, sid: ServerId, rk: &str) {
-        self.remember(sid, rk, Fact::RefusedDirect);
-        self.nops += 1;
-        self.phase = Phase::Idle;
-        self.admitted = false;
-        self.key = None;
-    }
-
-    /// This machine's own request landed with no URL. Remembered against the key [`start`]
-    /// recorded — the item that was asked for — so the page does not re-resolve it every dwell.
-    pub fn refuse_landing(&mut self) {
-        if let Some((sid, rk)) = self.key.take() {
-            self.remember_raw(sid, &rk, Fact::RefusedDirect);
-        }
-        self.nops += 1;
-        self.phase = Phase::Idle;
-        self.admitted = false;
-    }
-
-    pub fn no_extra(&mut self, sid: ServerId, rk: &str) {
-        self.remember(sid, rk, Fact::NoExtra);
-        self.nops += 1;
-        self.phase = Phase::Idle;
-        self.key = None;
-    }
-
-    /// An admitted Load that then failed. This is what arms the breaker — UNLESS this session has
-    /// already shown a picture before now (`picture_ms.is_some()`), which only happens once a
-    /// seek's own `reload_at` was admitted ([`admit_seek`]) partway through an already-playing
-    /// trailer. That failure says "this seek went wrong", not "this trailer cannot play" — the
-    /// trailer already proved the opposite — so it must not disable autoplay for every later item
-    /// in the session. Either way the cycle already spent stays spent and this session stops: an
-    /// admission refusal (never admitted in the first place) must not come through here.
-    pub fn fail_admitted(&mut self, num: u32) {
-        if self.admitted && !self.breaker && self.picture_ms.is_none() {
-            self.breaker = true;
-        }
-        self.last_num = num;
-        self.nops += 1;
-        self.phase = Phase::Idle;
-        self.admitted = false;
-        self.key = None;
-    }
-
-    /// Would a user-driven seek's reload have room in the shared budget? A pure query so [`seek`]
-    /// can refuse BEFORE calling `engine::reload_at` at all — the conservative
-    /// budget-exhaustion answer this file's module doc commits to: refuse the seek and leave the
-    /// trailer playing exactly where it was, rather than spend one of the last
-    /// [`CYCLE_BUDGET`] slots on a control nobody needs the session to survive.
-    pub fn seek_budget_ok(&self) -> bool {
-        self.cycles < CYCLE_BUDGET
-    }
-
-    /// **The seek's reload was actually issued** (`engine::reload_at` returned `Started`): count
-    /// it against [`CYCLE_BUDGET`] the same moment [`admit`](Self::admit) would, and put the phase
-    /// back in `Loading` for exactly the span the cold-start Load spends there — [`bound`] and
-    /// [`picture`] carry it back to `Playing` once the reload lands, same as any other admitted
-    /// Load. Callable only once [`seek_budget_ok`] has already said yes; the caller
-    /// ([`seek`]) also gates on [`bound_or_playing`], so this only ever runs from `Binding` or
-    /// `Playing` — a picture has already been shown, which is what lets [`fail_admitted`] tell
-    /// this reload's failure apart from the trailer never having started at all.
-    pub fn admit_seek(&mut self) {
-        self.phase = Phase::Loading;
-        self.admitted = true;
-        self.cycles = self.cycles.saturating_add(1);
-    }
-
-    /// In-flight Load is left to land unbound. The join waits until the media thread has returned.
-    pub fn abandon(&mut self) {
-        if matches!(self.phase, Phase::Fetching | Phase::Loading | Phase::Binding) {
-            self.phase = Phase::Abandoning;
-        } else if self.phase != Phase::Idle {
-            self.phase = Phase::Stopping;
-        }
-    }
-
-    pub fn bound(&mut self) {
-        if self.phase == Phase::Loading {
-            self.phase = Phase::Binding;
-        }
-    }
-
-    /// A presented frame. Returns the `preview=` line for the FIRST one this session ever shows;
-    /// every later call (this session's own reload landing after a seek, or a redundant call once
-    /// already `Playing`) still moves the phase to `Playing` — that part is not once-only, or a
-    /// seek's reload would land with a picture up and no way back out of `Loading`/`Binding` — but
-    /// answers `None`, since the line is a "started playing" fact, not a "still playing" one.
-    pub fn picture(&mut self, now_ms: u32) -> Option<String> {
-        if !matches!(self.phase, Phase::Loading | Phase::Binding | Phase::Playing) {
-            return None;
-        }
-        let first = self.picture_ms.is_none();
-        self.phase = Phase::Playing;
-        if !first {
-            return None;
-        }
-        self.picture_ms = Some(now_ms);
-        Some(self.line(now_ms.saturating_sub(self.started_ms)))
-    }
-
-    pub fn eos(&mut self) {
-        if self.phase == Phase::Playing {
-            self.phase = Phase::Stopping;
-        }
-    }
-
-    pub fn stopped(&mut self) {
-        self.phase = Phase::Idle;
-        self.admitted = false;
-        self.key = None;
-    }
-
-    /// [`halt`] has asked the engine to stop. `still_live` is whether it is still installed
-    /// afterwards — a Load that had not returned is left to land unbound rather than joined.
-    /// Still installed means `Abandoning` whatever the phase was — including Idle, when the
-    /// machine had already lost track of the session — so `occupies()` holds a Play until
-    /// [`after_pump`] joins the returned Load.
-    pub fn halted(&mut self, still_live: bool) {
-        if still_live {
-            self.phase = Phase::Abandoning;
-        } else {
-            self.stopped();
-        }
-    }
-
-    /// May a preview landing start an engine? A landing is the answer to [`start`]'s own
-    /// request, so only a machine still `Fetching` is waiting for one.
-    pub fn expects_landing(&self) -> bool {
-        self.phase == Phase::Fetching
-    }
-
-    /// **`Loading`/`Binding` count as "picture up" too, once this session has shown one before.**
-    /// A seek's `reload_at` briefly leaves `Playing` for `Loading`→`Binding` on its way back
-    /// ([`admit_seek`]/[`bound`]/[`picture`]) — if this returned [`View::STILL`] for that span,
-    /// `screens::detail`'s own `!view.picture` rule would read it as the trailer ending and pop
-    /// the page out of full-trailer mode for the fraction of a second the reload takes, then back
-    /// in once the next frame lands. `picture_ms.is_some()` is what tells that span apart from the
-    /// COLD start's own `Fetching`/`Loading`, before this session has ever shown anything.
-    pub fn view(&self) -> View {
-        let picture = self.picture_ms.is_some()
-            && matches!(self.phase, Phase::Loading | Phase::Binding | Phase::Playing);
-        if !picture {
-            return View::STILL;
-        }
-        View {
-            art: 0.0,
-            prose: 0.0,
-            field: PREVIEW_FIELD,
-            picture: true,
-            playing: true,
-        }
-    }
-
-    fn line(&self, dwell_ms: u32) -> String {
-        format!(
-            "preview= dwell_ms={dwell_ms} nop={} num={}",
-            self.nops, self.last_num
-        )
-    }
-}
-
-=======
->>>>>>> 2e30bc15e
 /// Direct-play only. A transcode, remux, or adaptive decision is a refusal, which is how a relay
 /// link (policy denies direct play) is refused without a second check.
 pub fn accepts_direct_play(direct_play: bool, part_nonempty: bool, adaptive: bool) -> bool {
@@ -960,18 +220,12 @@ pub fn occupies() -> bool {
 
 /// True when a preview session is the one the engine must not join yet.
 pub fn abandoning() -> bool {
-<<<<<<< HEAD
-    with_mut(|m| matches!(m.phase, Phase::Abandoning | Phase::LoadOverdue))
+    with_mut(|m| matches!(m.phase(), Phase::Abandoning | Phase::LoadOverdue))
 }
 
 /// A play must fail immediately while the overdue Load still owns the engine.
 pub fn load_overdue() -> bool {
-    with_mut(|m| m.phase == Phase::LoadOverdue)
-||||||| cd41566e9
-    with_mut(|m| m.phase == Phase::Abandoning)
-=======
-    with_mut(|m| m.phase() == Phase::Abandoning)
->>>>>>> 2e30bc15e
+    with_mut(|m| m.phase() == Phase::LoadOverdue)
 }
 
 /// Is `phase` an actual bound-or-playing session — as against merely non-Idle? A free function of
@@ -1077,6 +331,7 @@ pub fn set_phase_for_test(phase: Phase) {
         Phase::Fetching
         | Phase::Loading
         | Phase::Abandoning
+        | Phase::LoadOverdue
         | Phase::Binding
         | Phase::Playing
         | Phase::Stopping => {
@@ -1092,9 +347,13 @@ pub fn set_phase_for_test(phase: Phase) {
                 Phase::Loading => {
                     m.step(PreviewInput::Admit);
                 }
-                Phase::Abandoning => {
+                Phase::Abandoning | Phase::LoadOverdue => {
                     m.step(PreviewInput::Admit);
                     m.step(PreviewInput::Abandon);
+                    if phase == Phase::LoadOverdue {
+                        m.step(PreviewInput::WaitForLoad { now_ms: 0 });
+                        m.step(PreviewInput::WaitForLoad { now_ms: super::preview_machine::ABANDON_WAIT_MS });
+                    }
                 }
                 Phase::Binding => {
                     m.step(PreviewInput::Admit);
@@ -1250,7 +509,7 @@ pub fn after_pump(
         if ps.readout().raw().load.load_thread_finished && !load_still_out() {
             retire(ps, pa, "abandoned Load returned");
         } else if !load_overdue() {
-            transition("abandoned Load timed out", |m| m.wait_for_load(now_ms));
+            let _ = transition_input("abandoned Load timed out", PreviewInput::WaitForLoad { now_ms });
         }
         return;
     }
@@ -1403,16 +662,10 @@ pub fn halt(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::Pla
         }
         return;
     }
-<<<<<<< HEAD
     if load_overdue() {
         return; // Only after_pump may retire it, on evidence that the Load returned.
     }
-    transition("halt", Machine::abandon);
-||||||| cd41566e9
-    transition("halt", Machine::abandon);
-=======
     let _ = transition_input("halt", PreviewInput::Abandon);
->>>>>>> 2e30bc15e
     retire(ps, pa, "halt");
 }
 
@@ -1476,7 +729,7 @@ pub(crate) fn reset_playing_preview_for_test(pa: &mut super::adapter::PlayerAdap
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::preview_machine::CACHE_CAP;
+    use super::super::preview_machine::{ABANDON_WAIT_MS, CACHE_CAP};
 
     fn sid() -> ServerId {
         ServerId::from_raw(3)
@@ -1522,17 +775,20 @@ mod tests {
     #[test]
     fn abandonment_counts_from_the_first_poll_across_wrap_and_survives_repeated_halts() {
         assert_eq!(u128::from(ABANDON_WAIT_MS), 4 * plx_play_feed::feed_pump::NATIVE_LOAD_BUDGET.as_millis());
-        let mut m = Machine::default();
-        m.halted(true);
+        let mut m = PreviewMachine::new();
+        m.step(PreviewInput::Halted { still_live: true });
         let start = u32::MAX - 100;
-        m.wait_for_load(start);
-        m.abandon();
-        m.halted(true);
-        m.wait_for_load(start.wrapping_add(ABANDON_WAIT_MS - 1));
+        m.step(PreviewInput::WaitForLoad { now_ms: start });
+        m.step(PreviewInput::Abandon);
+        m.step(PreviewInput::Halted { still_live: true });
+        m.step(PreviewInput::WaitForLoad { now_ms: start.wrapping_add(ABANDON_WAIT_MS - 1) });
         assert_eq!(m.phase(), Phase::Abandoning);
-        m.wait_for_load(start.wrapping_add(ABANDON_WAIT_MS));
+        m.step(PreviewInput::WaitForLoad { now_ms: start.wrapping_add(ABANDON_WAIT_MS) });
         assert_eq!(m.phase(), Phase::LoadOverdue);
-        m.halted(false);
+        m.step(PreviewInput::Abandon);
+        m.step(PreviewInput::Halted { still_live: true });
+        assert_eq!(m.phase(), Phase::LoadOverdue);
+        m.step(PreviewInput::Halted { still_live: false });
         assert_eq!(m.phase(), Phase::Idle);
         assert!(m.breaker_open());
     }

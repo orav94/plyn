@@ -61,23 +61,11 @@
 //!
 //! **What the ladder teaches.** A pipeline refusal of natively fed audio (`num=200`) names the
 //! codec, so the same step asks the driver to record it ([`RecoveryEffect::ConfirmRefusal`] with
-<<<<<<< HEAD
-//! [`Evidence::Named`]: the install's learner is IO) and then picks its rung; the write is
-//! fire-and-forget, so no answer ever selects a rung (the facet rung is selected by [`suspect`] and
-//! by the loop guard alone: a facet `start` already lacks narrows nothing and gets no flight, so a
-//! stored refusal is never converted twice). The watchdog's [`Evidence::Stall`] consumes the
-//! native audio edge without a write. Both a stall and a refusal that names nothing (`601`) teach only
-||||||| cd41566e9
-//! [`Evidence::Named`]: the install's learner is IO) and then picks its rung; the write is
-//! fire-and-forget, so no answer ever selects a rung (the facet rung is selected by [`suspect`] and
-//! by the loop guard alone: a facet `start` already lacks narrows nothing and gets no flight, so a
-//! stored refusal is never converted twice). A refusal that names nothing (`601`) teaches only
-=======
 //! [`Evidence::Named`]: the learner lives outside this pure machine) and then picks its rung; no
 //! answer from recording ever selects a rung (the facet rung is selected by [`suspect`] and by the
 //! loop guard alone: a facet `start` already lacks narrows nothing and gets no flight, so a learned
-//! refusal is never converted twice). A refusal that names nothing (`601`) teaches only
->>>>>>> 2e30bc15e
+//! refusal is never converted twice). The watchdog's [`Evidence::Stall`] consumes the
+//! native audio edge without a write. Both a stall and a refusal that names nothing (`601`) teach only
 //! through a **proof**: the facet flight of an audio facet landed with PMS answering the converted
 //! lane `transcode` and the other lane `copy`/`directplay` ([`proves`]), and the reload then showed
 //! its first picture ([`State::Proving`], [`Evidence::Proof`]) of a request that had shown none and

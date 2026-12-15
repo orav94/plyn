@@ -508,7 +508,6 @@ fn an_unsized_body_whose_cut_the_drain_saw_is_not_reopened() {
     assert_eq!(srv.heads().len(), 1, "no reopen: {:?}", srv.heads());
 }
 
-<<<<<<< HEAD
 /// Both requests connect. The first gives the start of a body and falls silent. The
 /// second accepts the Range and never answers within the relay's remaining allowance.
 #[test]
@@ -784,8 +783,8 @@ fn http_body_missing_last_chunk_is_io_failure_in_avio() {
     assert_eq!(got, b"ABCD");
     assert_eq!(end, AVERROR_IO, "missing final chunk must not signal EOF");
     assert_eq!(srv.heads().len(), 1);
-||||||| cd41566e9
-=======
+}
+
 /// libavformat heals a failed read by calling `seek_cb` itself. On a plain-HTTP progressive
 /// transcode that call must not leave the process: the body has no length, it has already
 /// failed, and the Range GET would start a second transcoder.
@@ -858,6 +857,7 @@ fn a_libavformat_seek_after_an_unsized_curl_body_died_is_not_sent() {
         acquisition: None,
         bounce: Vec::new(),
         bounce_pos: 0,
+        sparse: None,
         parked_at_end: false,
         body_silence: super::test_support::fixture_body_silence(),
         heal: HealBudget::default(),
@@ -873,5 +873,4 @@ fn a_libavformat_seek_after_an_unsized_curl_body_died_is_not_sent() {
     }
     assert_eq!(srv.heads().len(), 1, "no second GET: {:?}", srv.heads());
     plx_play_feed::aq::aq_destroy(&mut *aq);
->>>>>>> 2e30bc15e
 }

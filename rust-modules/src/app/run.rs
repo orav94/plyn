@@ -2360,34 +2360,9 @@ fn claim_press_after_decoder_release(app: &mut App, press: WakePress) -> bool {
     true
 }
 
-<<<<<<< HEAD
 /// Launch links arbitrate before a DID claim. A fresh resolve hands the
 /// retained page to the usual landing arm, or exits if the door refuses.
 fn claim_foreground(app: &mut App, input: ForegroundInput) -> ForegroundActivation {
-||||||| cd41566e9
-/// Claim the parked session's foreground Load with `input` and, when it launches, mount the
-/// player ([`finish_foreground_launch`]). `true` when the Load launched.
-fn claim_parked_foreground(app: &mut App, input: ForegroundInput) -> bool {
-=======
-/// Claim the parked session's foreground Load with `input` and, when it launches, mount the
-/// player ([`finish_foreground_launch`]). `true` when the Load launched.
-fn claim_parked_foreground(app: &mut App, input: ForegroundInput) -> bool {
-    if !matches!(
-        input,
-        ForegroundInput::DidForegroundSuperseded | ForegroundInput::Superseded(_)
-    ) && app.player.lifecycle.claimable_clock().is_some()
-    {
-        let _ext_gate =
-            ExtensionGateGuard::enter(&mut *app.extension, &mut app.pending_extension_play);
-        if !admit_door_play(&mut app.pages, false, clock::now(), || {
-            Some(super::PendingExtensionPlay::ResumeKeyPlay)
-        }) {
-            app.foreground_retry = None;
-            app.note_presentation_damage(plx_machine::present::Provenance::Lifecycle);
-            return false;
-        }
-    }
->>>>>>> 2e30bc15e
     let activation = drive_foreground(
         &mut app.player.lifecycle,
         &mut app.player.session,
@@ -2411,6 +2386,21 @@ fn claim_parked_foreground(app: &mut App, input: ForegroundInput) -> bool {
 /// Claim the parked session's foreground Load with `input` and, when it launches, mount the
 /// player ([`finish_foreground_launch`]). `true` when the Load launched.
 fn claim_parked_foreground(app: &mut App, input: ForegroundInput) -> bool {
+    if !matches!(
+        input,
+        ForegroundInput::DidForegroundSuperseded | ForegroundInput::Superseded(_)
+    ) && app.player.lifecycle.claimable_clock().is_some()
+    {
+        let _ext_gate =
+            ExtensionGateGuard::enter(&mut *app.extension, &mut app.pending_extension_play);
+        if !admit_door_play(&mut app.pages, false, clock::now(), || {
+            Some(super::PendingExtensionPlay::ResumeKeyPlay)
+        }) {
+            app.foreground_retry = None;
+            app.note_presentation_damage(plx_machine::present::Provenance::Lifecycle);
+            return false;
+        }
+    }
     let activation = claim_foreground(app, input);
     let launched = matches!(activation, ForegroundActivation::Launched);
     if launched {
@@ -2481,42 +2471,7 @@ fn did_foreground_with_link(app: &mut App) -> ForegroundActivation {
     } else {
         ForegroundInput::DidForeground
     };
-<<<<<<< HEAD
     let activation = claim_foreground(app, input);
-    super::deeplink::perform_all(
-        outs,
-        &mut app.pages,
-        &mut app.menu_play_await,
-        Some(&mut app.deeplink_preflight),
-        now,
-    );
-||||||| cd41566e9
-    let activation = drive_foreground(
-        &mut app.player.lifecycle,
-        &mut app.player.session,
-        input,
-        &mut PlayerForegroundActuator {
-            pa: &mut app.adapters.player,
-            repause_at: &mut app.repause_at,
-        },
-    );
-    super::deeplink::perform_all(
-        outs,
-        &mut app.pages,
-        &mut app.menu_play_await,
-        Some(&mut app.deeplink_preflight),
-        now,
-    );
-=======
-    let activation = drive_foreground(
-        &mut app.player.lifecycle,
-        &mut app.player.session,
-        input,
-        &mut PlayerForegroundActuator {
-            pa: &mut app.adapters.player,
-            repause_at: &mut app.repause_at,
-        },
-    );
     {
         let _ext_gate =
             ExtensionGateGuard::enter(&mut *app.extension, &mut app.pending_extension_play);
@@ -2528,7 +2483,6 @@ fn did_foreground_with_link(app: &mut App) -> ForegroundActivation {
             now,
         );
     }
->>>>>>> 2e30bc15e
     activation
 }
 
@@ -2771,7 +2725,6 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         }
         // Up Next countdown elapsed → start the queued episode on its own. Beside the EOS
         // handoff so the whole auto-advance chain reads in one place.
-<<<<<<< HEAD
         if let plx_appkit::player_hud::ControlSlot::UpNext(marker) = fr.ctrl {
             // The screen ticks after this poll. A pause or failure this frame
             // must win even if the old deadline has just elapsed.
@@ -2780,43 +2733,18 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
                 && plx_media::player::state(&app.player.session) != plx_media::player::PlaybackState::Error
                 && !viewer_paused_for(&app.player.session, &app.adapters.player)
                 && super::bridge::player(&app.pages).is_some_and(|p| p.up_next.expired(fr.now))
-                && !play_up_next(&mut app.player.session,
+            {
+                let _gate = ExtensionGateGuard::enter(&mut *app.extension, &mut app.pending_extension_play);
+                if !play_up_next(&mut app.player.session,
                     &mut app.adapters.player,
                     super::playback::NextReason::Countdown(marker),
                     HUD_LINGER_MS,
                     &mut app.pages,
                     &mut app.runtime.bridge(&mut app.bridge),
-                )
-            {
-||||||| cd41566e9
-        if playback_may_run(app)
-            && matches!(fr.ctrl, plx_appkit::player_hud::ControlSlot::UpNext(_))
-            && super::bridge::player(&app.pages).is_some_and(|p| p.up_next.expired(fr.now))
-        {
-            if !play_up_next(&mut app.player.session,
-                &mut app.adapters.player,
-                HUD_LINGER_MS,
-                &mut app.pages,
-                &mut app.runtime.bridge(&mut app.bridge),
-            ) {
-=======
-        if playback_may_run(app)
-            && matches!(fr.ctrl, plx_appkit::player_hud::ControlSlot::UpNext(_))
-            && super::bridge::player(&app.pages).is_some_and(|p| p.up_next.expired(fr.now))
-        {
-            let played = {
-                let _gate = ExtensionGateGuard::enter(&mut *app.extension, &mut app.pending_extension_play);
-                play_up_next(&mut app.player.session,
-                    &mut app.adapters.player,
-                    HUD_LINGER_MS,
-                    &mut app.pages,
-                    &mut app.runtime.bridge(&mut app.bridge),
-                )
-            };
-            if !played {
->>>>>>> 2e30bc15e
-                super::bridge::send_player_message(&mut app.pages,
-                    plx_screens::registry::AppMsg::PlayerCancelNext { decline: false });
+                ) {
+                    super::bridge::send_player_message(&mut app.pages,
+                        plx_screens::registry::AppMsg::PlayerCancelNext { decline: false });
+                }
             }
         }
         // The return hold (`playback::ReturnHold`): armed for an exit that reported a stop, ended
@@ -4124,11 +4052,23 @@ impl App {
         let mut bridge = self.runtime.bridge(&mut self.bridge);
         match pending {
             super::PendingExtensionPlay::Intent { play, resume_ns, ret, hud_ms } => {
-                if super::content::request_play_intent(&mut self.player.session, bridge.metadata_mut(), &play) {
-                    start_playback(&mut self.player.session, &mut self.adapters.player,
-                        resume_ns, Origin::Here, hud_ms, ret, &mut self.pages, &mut bridge);
-                    return true;
-                }
+                return super::content::play_feature_with(
+                    &mut self.player.session, &mut self.adapters.player, &mut self.pages,
+                    &mut bridge, &mut super::playback::LivePlaybackResources,
+                    play, resume_ns, hud_ms, ret,
+                );
+            }
+            super::PendingExtensionPlay::Shuffle { sid, page, rk } => {
+                retire_menu_play_await(&mut self.menu_play_await);
+                self.menu_play_await = Some(MenuPlayAwait::for_shuffle(
+                    sid, page, super::shuffle::ask(sid, &rk), HUD_LINGER_MS, now_ms,
+                ));
+                return true;
+            }
+            super::PendingExtensionPlay::ShuffleWait(wait) => {
+                retire_menu_play_await(&mut self.menu_play_await);
+                self.menu_play_await = Some(wait);
+                return true;
             }
             super::PendingExtensionPlay::CapturedCard { item, from_start, version, ret, hud_ms } => {
                 super::playback::play_item_now_with(
@@ -4155,7 +4095,7 @@ impl App {
                         .and_then(|d| d.episodes.position(&rk).and_then(|i| d.episodes.get(i)))
                         .map_or(0, |ep| plx_data::metadata::resume_ns(ep.resume_ms, ep.dur_ms)),
                 };
-                if super::playback::request_loaded_episode(&mut self.player.session, bridge.metadata_mut(), &rk, version) {
+                if super::playback::request_loaded_episode(&mut self.player.session, bridge.metadata_mut(), &rk, version, resume_ns) {
                     start_playback(&mut self.player.session, &mut self.adapters.player,
                         resume_ns, Origin::Here, HUD_LINGER_MS, None, &mut self.pages, &mut bridge);
                     return true;
@@ -4214,7 +4154,7 @@ impl App {
             super::PendingExtensionPlay::LiveTune(play) => {
                 super::playback::stop_player_resources(&mut self.player, &mut self.adapters.player, &mut self.repause_at, &mut self.pages);
                 self.repause_at = -1;
-                if super::content::request_play_intent(&mut self.player.session, bridge.metadata_mut(), &play) {
+                if super::content::request_play_intent(&mut self.player.session, bridge.metadata_mut(), &play, 0) {
                     start_playback(&mut self.player.session, &mut self.adapters.player,
                         0, Origin::Here, HUD_LINGER_MS, None, &mut self.pages, &mut bridge);
                     return true;

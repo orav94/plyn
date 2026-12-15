@@ -94,6 +94,15 @@ fn a_pause_during_the_first_load_of_an_hls_transcode_primes_one_frame_and_ends_p
 }
 
 #[test]
+fn a_pause_during_the_first_load_of_a_relayed_play_primes_one_frame_and_ends_paused() {
+    let rig = cold_start_rig(20, |ps, delay| {
+        FlightRig::start_relayed(ps, delay, plx_plex::plex::session::RelayFallback::Next)
+    });
+    assert!(crate::route::is_relayed(&rig.ps));
+    a_pause_during_the_first_load_primes_one_frame_and_ends_paused(rig, "relayed");
+}
+
+#[test]
 fn a_pause_during_the_first_load_of_a_direct_play_primes_one_frame_and_ends_paused() {
     a_pause_during_the_first_load_primes_one_frame_and_ends_paused(
         cold_start_rig(20, FlightRig::start_direct), "direct play");

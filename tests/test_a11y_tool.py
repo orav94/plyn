@@ -567,13 +567,7 @@ class SubjectBearing(unittest.TestCase):
                      "more.fold.previous", "more.fold.next", "more.fold.from_beginning", "more.rung.*", "menu.audio.*", "menu.sub.*", "menu.off",
                      "menu.forced", "menu.hit.*", "watch-party.watch", "player.room.play_anyway"):
             self.assertIn(glob, a11y.SUBJECT_BEARING)
-<<<<<<< HEAD
-        self.assertEqual(len(a11y.SUBJECT_BEARING), 36)
-||||||| cd41566e9
-        self.assertEqual(len(a11y.SUBJECT_BEARING), 35)
-=======
-        self.assertEqual(len(a11y.SUBJECT_BEARING), 37)
->>>>>>> 2e30bc15e
+        self.assertEqual(len(a11y.SUBJECT_BEARING), 38)
         self.assertNotIn("menu.*", a11y.SUBJECT_BEARING)
         self.assertNotIn("home.hero.*", a11y.SUBJECT_BEARING)
         self.assertNotIn("detail.hero.*", a11y.SUBJECT_BEARING)

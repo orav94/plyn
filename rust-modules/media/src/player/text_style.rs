@@ -8,13 +8,7 @@
 //! mirror the maths `player_hud::caption_geometry_for`/`caption_layout` use, kept with hard-coded
 //! constants so a tie test in appkit can pin that the two cannot drift apart.
 
-<<<<<<< HEAD
-use plx_plex::plex::session::{SubtitleBackground, SubtitlePosition, SubtitleSize, SubtitleTone};
-||||||| cd41566e9
-use plx_plex::plex::session::{SubtitlePosition, SubtitleSize, SubtitleTone};
-=======
-use plx_plex::plex::session::{SubtitleFont, SubtitlePosition, SubtitleSize, SubtitleTone};
->>>>>>> 2e30bc15e
+use plx_plex::plex::session::{SubtitleBackground, SubtitleFont, SubtitlePosition, SubtitleSize, SubtitleTone};
 
 /// The logical canvas a text-origin subtitle frame is rendered into (`PlayResX/Y` of the header).
 /// `plx_base::surface::LOGICAL_*` is the one definition of the canvas; they are whole numbers.
@@ -508,26 +502,16 @@ pub struct TextStyle {
     /// rung ([`SubtitleTone::text_rgb8`]), because the greys only dim and are applied as a tint at
     /// draw time, so a change among them must not restyle a track.
     pub tone: SubtitleTone,
-<<<<<<< HEAD
-    /// The viewer's BACKGROUND pick: the box drawn behind each event ([`box_colour`]), none by default.
-    pub background: SubtitleBackground,
-||||||| cd41566e9
-=======
     /// The viewer's typeface pick as it draws ([`drawn_font`]): the family the header's styles name
     /// ([`FontFace::of`]).
     pub font: SubtitleFont,
->>>>>>> 2e30bc15e
+    /// The viewer's BACKGROUND pick: the box drawn behind each event ([`box_colour`]), none by default.
+    pub background: SubtitleBackground,
 }
 
 impl Default for TextStyle {
     fn default() -> Self {
-<<<<<<< HEAD
-        Self { size: SubtitleSize::Medium, position: SubtitlePosition::Low, tone: SubtitleTone::White, background: SubtitleBackground::None }
-||||||| cd41566e9
-        Self { size: SubtitleSize::Medium, position: SubtitlePosition::Low, tone: SubtitleTone::White }
-=======
-        Self { size: SubtitleSize::Medium, position: SubtitlePosition::LOW, tone: SubtitleTone::White, font: SubtitleFont::Inter }
->>>>>>> 2e30bc15e
+        Self { size: SubtitleSize::Medium, position: SubtitlePosition::LOW, tone: SubtitleTone::White, font: SubtitleFont::Inter, background: SubtitleBackground::None }
     }
 }
 
@@ -588,12 +572,8 @@ impl TextStyle {
             size: crate::route::subtitle_size(),
             position: crate::route::subtitle_position(),
             tone: header_tone(crate::player::subtitle_tone()),
-<<<<<<< HEAD
-            background: crate::route::subtitle_background(),
-||||||| cd41566e9
-=======
             font: drawn_font(crate::route::subtitle_font(), system_face_letters()),
->>>>>>> 2e30bc15e
+            background: crate::route::subtitle_background(),
         }
     }
 
@@ -605,25 +585,13 @@ impl TextStyle {
     /// when the header it was built for no longer matches. The background is the most significant
     /// digit, so every set of picks with no box keeps the number it had before the background existed.
     pub fn generation(&self) -> u32 {
-<<<<<<< HEAD
-        let looks = (SubtitleSize::LADDER.len() * SubtitlePosition::LADDER.len() * SubtitleTone::LADDER.len()) as u32;
-        (self.size.index() as u32 * SubtitlePosition::LADDER.len() as u32 + self.position.index() as u32)
-||||||| cd41566e9
-        (self.size.index() as u32 * SubtitlePosition::LADDER.len() as u32 + self.position.index() as u32)
-=======
-        ((self.size.px() as u32 * SubtitlePosition::LADDER.len() as u32 + self.position.index() as u32)
->>>>>>> 2e30bc15e
+        // The named size ladder omits most valid pixel values.
+        let size = u32::from(self.size.px()) + u32::from(self.background.index()) * (u32::from(SubtitleSize::MAX_PX) + 1);
+        ((size * SubtitlePosition::LADDER.len() as u32 + self.position.index() as u32)
             * SubtitleTone::LADDER.len() as u32
-<<<<<<< HEAD
-            + self.tone.index() as u32
-            + self.background.index() as u32 * looks
-||||||| cd41566e9
-            + self.tone.index() as u32
-=======
             + self.tone.index() as u32)
             * SubtitleFont::LADDER.len() as u32
             + self.font.index() as u32
->>>>>>> 2e30bc15e
     }
 }
 
@@ -1087,22 +1055,26 @@ mod tests {
     /// box every set of picks keeps the number it had before the background existed.
     #[test]
     fn generation_tells_every_background_apart_and_keeps_the_old_numbers_without_one() {
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = std::collections::HashSet::new();
         for background in SubtitleBackground::LADDER {
-            for size in SubtitleSize::LADDER {
+            for px in SubtitleSize::MIN_PX..=SubtitleSize::MAX_PX {
+                let size = SubtitleSize::from_px(px);
                 for position in SubtitlePosition::LADDER {
                     for tone in SubtitleTone::LADDER {
-                        let style = TextStyle { size, position, tone, background };
-                        assert!(seen.insert(style.generation()), "{style:?}");
-                        if background == SubtitleBackground::None {
-                            let before = (size.index() as u32 * 3 + position.index() as u32) * 7 + tone.index() as u32;
-                            assert_eq!(style.generation(), before, "{style:?}");
+                        for font in SubtitleFont::LADDER {
+                            let style = TextStyle { size, position, tone, font, background };
+                            assert!(seen.insert(style.generation()), "{style:?}");
+                            if background == SubtitleBackground::None {
+                                let before = ((u32::from(px) * 42 + u32::from(position.index())) * 7
+                                    + u32::from(tone.index())) * 3 + u32::from(font.index());
+                                assert_eq!(style.generation(), before, "{style:?}");
+                            }
                         }
                     }
                 }
             }
         }
-        assert_eq!(seen.len(), 3 * 5 * 3 * 7);
+        assert_eq!(seen.len(), 3 * 55 * 42 * 7 * 3);
     }
 
     /// `current()` reads the live background pick.

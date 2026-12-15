@@ -649,8 +649,10 @@ fn a_stepped_row_steps_inside_its_bounds_and_not_while_disabled() {
             .item(Id::C, RowKind::Button, Act::C, Row::new("Gamma")),
     ));
     let row = &t.table.sections[0].rows[0];
-    assert!(row.stepper && row.value.as_deref() == Some("10 min"));
-    assert_eq!(row.ticon, Some(crate::icons::Icon::Stepper));
+    assert_eq!(t.binding_at(0).unwrap().kind, RowKind::Stepper);
+    assert_eq!(row.value.as_deref(), Some("10 min"));
+    assert_eq!(row.stepper, Some(crate::table::Steps::BOTH));
+    assert_eq!(row.ticon, None, "the two chevrons replace the trailing mark");
     assert_eq!(t.step(RowKey(10), 1), Some((Act::A, 11)));
     assert_eq!(t.step(RowKey(10), -1), Some((Act::A, 9)));
     assert_eq!(t.activate(0), None, "OK does not act on a stepped value");
@@ -667,4 +669,17 @@ fn a_stepped_row_is_announced_with_its_value() {
     ));
     let a = crate::geom::table_a11y(&t.table, Some(&t), 0).expect("the stepped row is an element");
     assert_eq!(a.label.as_deref(), Some("Alpha, 3 min"));
+}
+
+#[test]
+fn a_bounded_stepper_shows_exactly_the_directions_that_can_change_it() {
+    for (value, back, fwd) in [(2, false, true), (20, true, false)] {
+        let steps = Steps { value, min: 2, max: 20, step: 1 };
+        let t = table(F::new().section(
+            S::new("").stepped(Id::A, Act::A, Row::new("Alpha"), steps, value.to_string()),
+        ));
+        assert_eq!(t.table.sections[0].rows[0].stepper, Some(crate::table::Steps { back, fwd }));
+        assert_eq!(t.step(Id::A.key(), -1).is_some(), back);
+        assert_eq!(t.step(Id::A.key(), 1).is_some(), fwd);
+    }
 }
