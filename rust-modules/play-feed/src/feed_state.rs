@@ -203,8 +203,8 @@ pub struct Engine {
     pub flushed: bool,      // Kodi m_flushed: set on an in-place seek flush; the first
     // post-flush keyframe triggers setTimeToDecode + sendSegmentEvent (the fresh GStreamer
     // segment a bare flush() omits), then clears this.
-    /// The post-seek keyframe has installed its segment but has not yet been accepted by
-    /// Starfish. Native presentation callbacks remain fenced until that exact AU returns `O`.
+    /// The post-seek segment is installed. Native presentation callbacks stay fenced
+    /// until Starfish accepts a keyframe, even if the first one is dropped.
     pub presentation_rearm_pending: bool,
     /// The progressive hold's clock-debt detector and its hold count: stepped by the pump's begin
     /// decision, named by the resume line.

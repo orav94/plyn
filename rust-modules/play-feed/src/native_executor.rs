@@ -1879,9 +1879,8 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
                 }
                 eng.rebase_pending = false; // releases the AUDIO lane (which holds until this clears)
                 eng.seek_base_pts = pts + shared.pts_shift.load(Ordering::Relaxed); // fed-pts base
-                                                                                    // Installing a SEGMENT is not acceptance of the AU which establishes it. Keep
-                                                                                    // callbacks fenced across BufferFull/error and arm only below, after this exact
-                                                                                    // retained keyframe has returned `O` from sf_feed.
+                // Installing a segment precedes acceptance. Keep callbacks fenced
+                // through retries and any dropped keys until a keyframe returns O.
                 eng.presentation_rearm_pending = completing_in_place_seek && segment_installed;
                 plx_base::eventlog::log(&format!(
                     "rebase: first post-seek keyframe pts={pts} -> pts_shift={} irap={}",
