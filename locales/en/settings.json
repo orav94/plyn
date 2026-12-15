@@ -764,7 +764,7 @@
     "description": "The button that opens the Subtitle style page, where every caption setting is set over sample pictures (fine steps between the named sizes and positions, aspect-ratio previews): the last row of the player's Subtitles > Style page, and the one row of the Style group on Settings > Audio & subtitles. Short."
   },
   "settings.subtitle_style.copy": {
-    "value": "Position, size, font and color of text subtitles, set on one page over sample pictures of several aspect ratios. Picture and styled subtitles keep their own look, though a gray dims them too. Also under Style in the player's Subtitles menu.",
+    "value": "Preview text subtitle position, size, font, color and background over pictures of different aspect ratios. Picture and styled subtitles keep their own look, though a gray dims them too. Also under Style in the player's Subtitles menu.",
     "description": "The sentence beside the Subtitle style row (Settings > Audio & Subtitles). 'Picture subtitles' are image-based ones (PGS, VobSub), 'styled' ones are scripts that set their own look (ASS/SSA). No jargon."
   },
   "settings.playback.subtitle_size.small": {
@@ -969,23 +969,23 @@
   },
   "settings.playback.subtitle_background": {
     "value": "Subtitle background",
-    "description": "Settings row title and picker title (Audio & subtitles, Look): a dark box drawn behind the text of client-rendered text subtitles."
+    "description": "Stepper on the Subtitle style page for the dark box behind text subtitles."
   },
   "settings.playback.subtitle_background.none": {
     "value": "None",
-    "description": "Subtitle background picker option (the default): no box, the text keeps only its thin dark outline."
+    "description": "Subtitle background stepper option (the default): no box, the text keeps only its thin dark outline."
   },
   "settings.playback.subtitle_background.translucent": {
     "value": "Translucent",
-    "description": "Subtitle background picker option: a dark, partly see-through box behind each subtitle."
+    "description": "Subtitle background stepper option: a dark, partly see-through box behind each subtitle."
   },
   "settings.playback.subtitle_background.solid": {
     "value": "Solid",
-    "description": "Subtitle background picker option: an opaque dark box behind each subtitle."
+    "description": "Subtitle background stepper option: an opaque dark box behind each subtitle."
   },
   "settings.playback.subtitle_background.copy": {
     "value": "A dark box behind subtitle text, so it stays readable over a bright picture. Picture and styled subtitles keep their own look.",
-    "description": "Explanation under the title of the Subtitle background picker. Picture subtitles (PGS, VobSub) and styled (ASS/SSA) subtitles carry their own look, so the setting does not reach them. Text subtitles (SubRip, WebVTT and similar) take it."
+    "description": "Explanation of the Subtitle background setting. Picture subtitles (PGS, VobSub) and styled (ASS/SSA) subtitles carry their own look, so the setting does not reach them. Text subtitles (SubRip, WebVTT and similar) take it."
   },
   "settings.playback.hdr_overlay.copy": {
     "value": "How bright the player's controls and subtitles are during HDR and Dolby Vision, when the TV draws them much brighter. Lower it if they dazzle. 100% leaves them as they are.",

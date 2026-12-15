@@ -627,7 +627,7 @@ impl Focusable<InnerHost> for SubtitleStylePage {
     fn seat(&self, _g: GroupId, _from: Placed, _cx: &Cx<'_, InnerHost>) -> FocusKey<u32> {
         self.menu.seat(self.entry)
     }
-    /// Each row is named by its field (`position`, `size`, `font`, `color`, `scene`, `aspect`).
+    /// Each row is named by its field (`position`, `size`, `font`, `color`, `background`, `scene`, `aspect`).
     fn a11y(&self, key: &u32, _cx: &Cx<'_, InnerHost>) -> Option<A11y<'_>> {
         let form = self.menu.form();
         plx_ui::geom::table_a11y(&form.table, Some(form), form.index_of_key(RowKey(*key))?)
@@ -1185,7 +1185,7 @@ pub(super) mod tests {
         assert!(!popped(&drive_preferences(&mut page, tick(), key, live.clone())));
         assert_eq!(page.background, SubtitleBackground::Solid);
         reply.send(false).unwrap();
-        assert!(!popped(&drive_preferences(&mut page, tick(), key, live)));
+        assert!(!popped(&drive_preferences(&mut page, tick(), key, live.clone())));
         assert!(!page.state.io.status.is_empty());
         assert_eq!(page.background, SubtitleBackground::Solid);
         assert_eq!(page.changes(), vec![Value::SubtitleBackground(SubtitleBackground::Solid)]);
@@ -1193,9 +1193,15 @@ pub(super) mod tests {
         page.run(Out::Picked(Field::Font), &mut Effects::new(&mut retry, MachineId::Instance(InstanceId(0)), &mut present));
         assert!(!popped(&retry));
         assert_eq!(preference_commands(&retry), 1);
-        assert!(retry.iter().any(|e| matches!(&e.fx,
-            Fx::App(AppFx::Preferences(PreferenceCmd::Choose(Choice::SubtitleFont(_), _))))));
-        assert_eq!(page.queue, vec![Value::SubtitleBackground(SubtitleBackground::Solid)]);
+        let font_reply = retry.into_iter().find_map(|e| match e.fx {
+            Fx::App(AppFx::Preferences(PreferenceCmd::Choose(Choice::SubtitleFont(_), reply))) => Some(reply),
+            _ => None,
+        }).expect("the font goes first");
+        font_reply.send(true).unwrap();
+        let retried = drive_preferences(&mut page, tick(), key, live);
+        assert_eq!(preference_commands(&retried), 1);
+        assert!(retried.iter().any(|e| matches!(&e.fx,
+            Fx::App(AppFx::Preferences(PreferenceCmd::Choose(Choice::SubtitleBackground(SubtitleBackground::Solid), _))))));
     }
 
     #[test]
