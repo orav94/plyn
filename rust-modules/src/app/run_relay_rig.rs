@@ -89,7 +89,7 @@ mod relay_rig {
                 session: "fixture".into(),
                 width: 3840,
                 height: 2160,
-                preset: "A+A".into(),
+                preset: request.preset.label().unwrap_or("A+A").into(),
             })
         }
     }
