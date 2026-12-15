@@ -1482,6 +1482,9 @@ pub struct ResolveEnv {
     /// this resolve is its retry on the next player (`docs/pc-shader-relay.md`). The title is then
     /// not offered again. `false` for every resolve but such a retry, which sets it.
     pub relay_refused: bool,
+    /// A PMS stream-limit retry belongs to the same resolve. Reuse the relay answer
+    /// even though the failed probe and any discarded open have been retired.
+    pub(super) relay_before_stream_limit: Option<super::RelayOutcome>,
     /// A recent absence across plays. A viewer's explicit On bypasses it.
     pub relay_absent: bool,
     /// The set's Dolby Vision answer (`devcaps::dv::capability`), read once at the request beside
@@ -2062,7 +2065,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             },
         };
         // What an earlier candidate of this resolve made of the relay: one open per resolve at most.
-        let relay_prior: std::cell::RefCell<Option<super::RelayOutcome>> = std::cell::RefCell::new(None);
+        let relay_prior = std::cell::RefCell::new(env.relay_before_stream_limit.clone());
         let resolve_candidate = |mut plan: Plan,
                                  playing: Option<plx_data::metadata::PlayingItem>,
                                  played: Option<plx_data::metadata::PlayedVersion>,
@@ -2284,7 +2287,13 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             let link_allows_original = client.link() != Some(plx_plex::plex::probe::Location::Relay);
             // **The relay comes first** (Relay, Experimental, Standard: `plan_relay`). With it off
             // nothing below is computed and nothing changes.
-            let relay = if env.relay.is_on() {
+            let relay = if let Some(super::RelayOutcome::NotOffered(super::RelayNotOffered::Audio)) =
+                &env.relay_before_stream_limit
+            {
+                // The discarded acceptance blocked Experimental and removed the toggle.
+                relay::RelayDecision { outcome: env.relay_before_stream_limit.clone(),
+                    accepted: None, skip_experimental: true }
+            } else if env.relay.is_on() {
                 let playing = plan.playing.as_ref();
                 let dovi = playing.map_or(plx_data::metadata::Dovi::NONE, |item| item.dovi);
                 let facts = relay::RelayFacts {
