@@ -87,20 +87,12 @@ pub use plx_playback_contract::subtitle::{ReadCfg, RunEnd, SideReaderJobPort, Si
 const MAX_REOPENS: u32 = 3;
 /// How long the reader waits between looks at the anchor.
 const POLL: Duration = Duration::from_millis(50);
-<<<<<<< HEAD
 /// A short pause for a dropped socket, longer for consecutive failures.
 const BACKOFF: [Duration; MAX_REOPENS as usize] = [
     Duration::from_millis(500), Duration::from_secs(2), Duration::from_secs(8),
 ];
-/// How far before the playhead a reopen starts reading, so a cue already on screen comes back.
-||||||| cd41566e9
-const BACKOFF: Duration = Duration::from_millis(500);
-/// How far before the playhead a reopen starts reading, so a cue already on screen comes back.
-=======
-const BACKOFF: Duration = Duration::from_millis(500);
 /// How far before the playhead a reopen starts reading, so a cue already on screen comes back:
 /// until a cue span is known, and the most it reads back after ([`reopen_lead_ns`]).
->>>>>>> 2e30bc15e
 const REOPEN_LEAD_NS: i64 = 15_000_000_000;
 /// Once a cue span is known, the lead is the longest span plus the margin, at least the minimum.
 const REOPEN_LEAD_MIN_NS: i64 = 5_000_000_000;
@@ -207,11 +199,6 @@ pub fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
 
-<<<<<<< HEAD
-/// How many times the reader gave up (every reopen in a row failed, or the Part has no such track, or it
-||||||| cd41566e9
-/// How many times the reader gave up (every reopen failed, or the Part has no such track, or it
-=======
 /// Test-only: publish the reader's running bit without a thread. The pump samples [`active`]
 /// into the session; a transport-failure test sets it for the frame it is grading.
 #[cfg(any(test, feature = "test-support"))]
@@ -219,8 +206,7 @@ pub fn set_active_for_test(on: bool) {
     ACTIVE.store(on, Ordering::Release);
 }
 
-/// How many times the reader gave up (every reopen failed, or the Part has no such track, or it
->>>>>>> 2e30bc15e
+/// How many times the reader gave up (every reopen in a row failed, or the Part has no such track, or it
 /// could not start) that no stop has voided; `0` when none stands. A counter, not a level: the
 /// player's readout holds how many it has taken (`FeedRaw::side_failures`), so a failure is reported
 /// once. Each raise makes the count differ from every count taken before it; a stop voids what was
@@ -704,16 +690,20 @@ mod tests {
             &self, cfg: &ReadCfg, stop: &Arc<SideStop>, anchor: &Anchor, delta: &mut Option<i64>,
             resume_part_ns: &dyn Fn(i64) -> i64, playpos: &dyn Fn() -> i64,
             clock: &dyn Fn() -> (i64, i64), retention: &dyn Fn() -> CaptionRetention,
-            on_exact_delta: &dyn Fn(i64),
+            on_exact_delta: &dyn Fn(i64), on_cue_span: &dyn Fn(i64),
         ) -> RunEnd {
             if stop.is_set() { return RunEnd::Stopped; }
             let pass = self.passes.fetch_add(1, Ordering::AcqRel) as usize;
             if let Some(&seconds) = self.reached_seconds.get(pass) {
                 let reached_ns = seconds.map(|t| t * 1_000_000_000);
-                if reached_ns.is_some() { *delta = Some(0); }
+                if reached_ns.is_some() {
+                    if let Some(d) = *delta { resume_part_ns(d); }
+                    on_cue_span(6_000_000_000);
+                    *delta = Some(0);
+                }
                 return RunEnd::Failed { reached_ns };
             }
-            JOB.read_once(cfg, stop, anchor, delta, resume_part_ns, playpos, clock, retention, on_exact_delta)
+            JOB.read_once(cfg, stop, anchor, delta, resume_part_ns, playpos, clock, retention, on_exact_delta, on_cue_span)
         }
         fn desired_sub_idx(&self) -> i32 { JOB.desired_sub_idx() }
         fn request_subtitle(&self, ordinal: i32) { JOB.request_subtitle(ordinal); }
@@ -735,7 +725,7 @@ mod tests {
         }).unwrap();
         *LINES.lock().unwrap() = Some(Vec::new());
         *FEED_SHARED.side_anchor.lock().unwrap() = Some(Anchor::of(0, &[1, 2, 3]));
-        assert!(start(spec(1), &SCRIPTED));
+        assert!(start(spec(2), &SCRIPTED));
         let deadline = Instant::now() + Duration::from_secs(20);
         while SCRIPTED.passes.load(Ordering::Acquire) < 5 && failures() == 0 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
@@ -746,6 +736,8 @@ mod tests {
         assert!(!raised, "failure raised after progress: {lines:?}");
         assert_eq!(SCRIPTED.passes.load(Ordering::Acquire), 5);
         assert_eq!(lines.iter().filter(|l| l.starts_with("subside: reopen")).count(), 4);
+        // Each advancing failure keeps the cue history for the next read.
+        assert_eq!(lines.iter().filter(|l| l.starts_with("subside: read first=false span_ms=6000 behind_ms=8000")).count(), 3);
         assert!(!lines.iter().any(|l| l == "subside: failed"));
     }
 
