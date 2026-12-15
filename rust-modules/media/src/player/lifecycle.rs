@@ -748,9 +748,9 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
         (next, handled, effects)
     }
 
-    /// `ParkFlight`: the landing is discarded, and the parked session goes back to waiting for the
-    /// next foreground exactly where it was (a pending rollback has no snapshot but its resume
-    /// position, which the next restore rebuilds from).
+    /// `ParkFlight` discards the landing and keeps the original expiry deadline.
+    /// A pending rollback uses its resume target for the next short restore.
+    /// The stop at expiry still uses the saved position before any rewind.
     fn park_flight(state: ForegroundState<Attempt>) -> ForegroundDecision<Attempt> {
         let mut next = state;
         let mut effects = [None, None];
@@ -1582,8 +1582,8 @@ mod foreground_resume_tests {
         }
     }
 
-    /// A second OS background while a flight is pending parks the session back as it was suspended
-    /// (a pending rollback has only its resume position), and the flight no longer awaits a landing.
+    /// A second background drops the flight. The next short restore uses the suspended
+    /// snapshot for a prepare flight and the resume position for a rollback.
     #[test]
     fn parking_a_pending_flight_restores_the_suspended_snapshot() {
         let mut lifecycle = ForegroundLifecycle::<u64>::IDLE;
