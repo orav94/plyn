@@ -45,6 +45,19 @@ fn the_root_is_four_groups_of_rows_without_sub_lines() {
     }
 }
 
+#[test]
+fn extension_and_fork_rows_have_independent_focus_keys() {
+    let ext = crate::registry::ExtensionMenuRow {
+        screen_kind: 1, label: "Extension".into(), detail: String::new(),
+    };
+    let mut form = FormTable::<RootId, Action, SettingsPage>::page(super::super::registry::BAND);
+    form.set(root_form_with_extension(&inputs(true), Some(&ext)), None);
+    for id in [RootId::Extension(1), RootId::AnimationSpeed, RootId::HideSpoilers] {
+        let index = form.index_of_key(id.key()).expect("row is present");
+        assert_eq!(form.id_at(index), Some(&id));
+    }
+}
+
 /// Sv2s-R1: signed out, the root is Playback's Video & playback, Language, Privacy and Support —
 /// no Libraries group, no Audio & subtitles, no trailer switch, and Automatically Sign In needs
 /// more than one profile.
@@ -61,14 +74,8 @@ fn the_signed_out_root_drops_every_signed_in_row() {
 /// metrics, in the Settings layout's own table frame), and how far it may drift before this test
 /// says the row heights or the section break moved. It is a pin of our geometry, not a number
 /// read off the board.
-<<<<<<< HEAD
-/// (424 since the Hide spoilers and Animation speed rows: two 60 px rows more than the 304 it was.)
-const ALL_ROWS_SCROLL: f32 = 424.0;
-||||||| cd41566e9
-const ALL_ROWS_SCROLL: f32 = 304.0;
-=======
-const ALL_ROWS_SCROLL: f32 = 293.0;
->>>>>>> 2e30bc15e
+/// Two additional 60 px rows (Hide spoilers and Animation speed) above the 293 px baseline.
+const ALL_ROWS_SCROLL: f32 = 413.0;
 const ALL_ROWS_SCROLL_TOLERANCE: f32 = 6.0;
 
 /// Sv2s-R2: every conditional row at once is the board's longest root, and it scrolls.

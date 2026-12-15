@@ -74,20 +74,16 @@ pub enum SettingsPage {
     HudDetail(plx_data::hudpacks::Sha),
     HudAbout(plx_data::hudpacks::Sha),
     HudPreview(plx_data::hudpacks::Sha),
-<<<<<<< HEAD
-    /// Settings > Video & playback > Relay player: the PC shader relay's own page.
-    Relay,
-    /// Settings > Video & playback > Relay player > Libraries: a switch per movie and show library.
-    RelayLibraries,
-||||||| cd41566e9
-=======
     /// Settings > Audio & Subtitles > Subtitle style (and the player's Subtitles > Style): the one
     /// full-screen page where every caption look is set, over sample pictures of several aspect ratios
     /// (`preferences::subtitle_style`).
     SubtitleStyle,
     WatchParty,
     WatchPartyJoin,
->>>>>>> 2e30bc15e
+    /// Settings > Video & playback > Relay player: the PC shader relay's own page.
+    Relay,
+    /// Settings > Video & playback > Relay player > Libraries: a switch per movie and show library.
+    RelayLibraries,
 }
 
 /// Which preference a [`SettingsPage::Picker`] edits. The parent page (`Playback` for the local ones,
@@ -99,39 +95,6 @@ pub enum SettingsPage {
 /// `*kind as u8`): 2, 3 and 4 were the retired Subtitle size, position and color pickers (all three
 /// are set on [`SettingsPage::SubtitleStyle`] now), and removing them renumbers nothing else.
 pub enum PickerKind {
-<<<<<<< HEAD
-    Quality,
-    DirectPlay,
-    SubtitleSize,
-    SubtitlePosition,
-    /// The caption colour (`SubtitleTone`): white, yellow or a gray. Next to Size and Position.
-    SubtitleColor,
-    /// The box behind a text subtitle's lines (`SubtitleBackground`): none, translucent or solid. After Color.
-    SubtitleBackground,
-    HdrOverlay,
-    NextEpisode,
-    SkipInterval,
-    DeckPress,
-    AudioLanguage,
-    SubtitleMode,
-    SubtitleLanguage,
-    ForcedSubtitles,
-||||||| cd41566e9
-    Quality,
-    DirectPlay,
-    SubtitleSize,
-    SubtitlePosition,
-    /// The caption colour (`SubtitleTone`): white, yellow or a gray. Next to Size and Position.
-    SubtitleColor,
-    HdrOverlay,
-    NextEpisode,
-    SkipInterval,
-    DeckPress,
-    AudioLanguage,
-    SubtitleMode,
-    SubtitleLanguage,
-    ForcedSubtitles,
-=======
     Quality = 0,
     DirectPlay = 1,
     HdrOverlay = 5,
@@ -142,20 +105,9 @@ pub enum PickerKind {
     SubtitleMode = 10,
     SubtitleLanguage = 11,
     ForcedSubtitles = 12,
->>>>>>> 2e30bc15e
     /// Settings > System > Interface resolution (install-wide; pushed from the Settings root).
-<<<<<<< HEAD
-    UiResolution,
-    /// Settings > System > Animation speed (install-wide; pushed from the Settings root).
-    AnimationSpeed,
-    DetailAutoplay,
-||||||| cd41566e9
-    UiResolution,
-    DetailAutoplay,
-=======
     UiResolution = 13,
     DetailAutoplay = 14,
->>>>>>> 2e30bc15e
     /// Optional immediate D-pad jumps.
     InstantDpadSeeking = 15,
     /// The viewer's opt-in to the URI engine (Standard / Experimental).
@@ -165,28 +117,23 @@ pub enum PickerKind {
     IntroSkip = 18,
     CreditsSkip = 19,
     /// Whether Plex Companion remote-control listeners and remote commands are enabled.
-<<<<<<< HEAD
-    RemoteControl,
-    /// How far a subtitle timing correction reaches: the episode, or the show.
-    SubtitleTimingScope,
-    /// Settings > Libraries > Hide spoilers (pushed from the Settings root). Last, so every existing
-    /// variant keeps its serialized discriminant.
-    HideSpoilers,
-    /// Settings > Video & playback > Relay player > Relay player (Off / On). The three relay pickers
-    /// come after every older variant, so each existing one keeps its serialized discriminant.
-    RelayEngine,
-    /// Settings > Video & playback > Relay player > Cache (Window / Whole file).
-    RelayCache,
-    /// Settings > Video & playback > Relay player > If the relay is unavailable (Next player / Standard).
-    RelayFallback,
-    /// Settings > Video & playback > Relay player > Preset (Automatic, then Anime4K's six modes).
-    /// After every older variant, so each existing one keeps its serialized discriminant.
-    RelayPreset,
-||||||| cd41566e9
-    RemoteControl,
-=======
     RemoteControl = 20,
->>>>>>> 2e30bc15e
+    /// The box behind a text subtitle's lines.
+    SubtitleBackground = 21,
+    /// Settings > System > Animation speed (install-wide).
+    AnimationSpeed = 22,
+    /// How far a subtitle timing correction reaches: the episode, or the show.
+    SubtitleTimingScope = 23,
+    /// Settings > Libraries > Hide spoilers.
+    HideSpoilers = 24,
+    /// Settings > Video & playback > Relay player > Relay player (Off / On).
+    RelayEngine = 25,
+    /// Settings > Video & playback > Relay player > Cache (Window / Whole file).
+    RelayCache = 26,
+    /// Settings > Video & playback > Relay player > If the relay is unavailable (Next player / Standard).
+    RelayFallback = 27,
+    /// Settings > Video & playback > Relay player > Preset (Automatic, then Anime4K's six modes).
+    RelayPreset = 28,
 }
 
 impl SettingsPage {
@@ -230,18 +177,11 @@ impl SettingsPage {
             | SettingsPage::HudGallery
             | SettingsPage::HudDetail(_)
             | SettingsPage::HudAbout(_)
-<<<<<<< HEAD
             | SettingsPage::Relay
-            | SettingsPage::RelayLibraries => true,
-            SettingsPage::HudPreview(_) | SettingsPage::ConsentStage(_) => false,
-||||||| cd41566e9
-            | SettingsPage::HudAbout(_) => true,
-            SettingsPage::HudPreview(_) | SettingsPage::ConsentStage(_) => false,
-=======
+            | SettingsPage::RelayLibraries
             | SettingsPage::WatchParty
             | SettingsPage::WatchPartyJoin => true,
             SettingsPage::HudPreview(_) | SettingsPage::SubtitleStyle | SettingsPage::ConsentStage(_) => false,
->>>>>>> 2e30bc15e
         }
     }
 
@@ -273,17 +213,9 @@ impl PickerKind {
     pub fn parent(self) -> SettingsPage {
         match self {
             PickerKind::Quality | PickerKind::DirectPlay | PickerKind::HdrOverlay | PickerKind::NextEpisode | PickerKind::DeckPress | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::UriEngine | PickerKind::DolbyVision | PickerKind::IntroSkip | PickerKind::CreditsSkip | PickerKind::RemoteControl => SettingsPage::Playback,
-<<<<<<< HEAD
-            PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::SubtitleColor | PickerKind::SubtitleTimingScope | PickerKind::SubtitleBackground => SettingsPage::AudioSubtitles,
+            PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles | PickerKind::SubtitleTimingScope | PickerKind::SubtitleBackground => SettingsPage::AudioSubtitles,
             PickerKind::UiResolution | PickerKind::AnimationSpeed | PickerKind::DetailAutoplay | PickerKind::HideSpoilers => SettingsPage::Root,
             PickerKind::RelayEngine | PickerKind::RelayCache | PickerKind::RelayFallback | PickerKind::RelayPreset => SettingsPage::Relay,
-||||||| cd41566e9
-            PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::SubtitleColor => SettingsPage::AudioSubtitles,
-            PickerKind::UiResolution | PickerKind::DetailAutoplay => SettingsPage::Root,
-=======
-            PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles => SettingsPage::AudioSubtitles,
-            PickerKind::UiResolution | PickerKind::DetailAutoplay => SettingsPage::Root,
->>>>>>> 2e30bc15e
         }
     }
 }
@@ -318,14 +250,10 @@ impl ScreenArg for SettingsPage {
             SettingsPage::HudPreview(..) => 120,
             SettingsPage::SubtitleStyle => 125,
             SettingsPage::Diagnostics => 121,
-<<<<<<< HEAD
-            SettingsPage::Relay => 123,
-            SettingsPage::RelayLibraries => 124,
-||||||| cd41566e9
-=======
             SettingsPage::WatchParty => 123,
             SettingsPage::WatchPartyJoin => 124,
->>>>>>> 2e30bc15e
+            SettingsPage::Relay => 126,
+            SettingsPage::RelayLibraries => 127,
         })
     }
     fn title(&self) -> Option<&str> {
@@ -372,15 +300,11 @@ impl LogicalState for SettingsPage {
             | SettingsPage::PlayerHud
             | SettingsPage::HudGallery
             | SettingsPage::Diagnostics
-<<<<<<< HEAD
-            | SettingsPage::Relay
-            | SettingsPage::RelayLibraries
-||||||| cd41566e9
-=======
             | SettingsPage::SubtitleStyle
             | SettingsPage::WatchParty
             | SettingsPage::WatchPartyJoin
->>>>>>> 2e30bc15e
+            | SettingsPage::Relay
+            | SettingsPage::RelayLibraries
             | SettingsPage::About => 0,
             SettingsPage::Document(i) | SettingsPage::Preview(i) | SettingsPage::ConsentStage(i) => *i,
             SettingsPage::Picker(kind) => *kind as u8,
@@ -414,14 +338,10 @@ impl LogicalState for SettingsPage {
             SettingsPage::HudPreview(..) => "hud-preview",
             SettingsPage::SubtitleStyle => "subtitle-style",
             SettingsPage::Diagnostics => "diagnostics",
-<<<<<<< HEAD
-            SettingsPage::Relay => "relay",
-            SettingsPage::RelayLibraries => "relay-libraries",
-||||||| cd41566e9
-=======
             SettingsPage::WatchParty => "watch-party",
             SettingsPage::WatchPartyJoin => "watch-party-join",
->>>>>>> 2e30bc15e
+            SettingsPage::Relay => "relay",
+            SettingsPage::RelayLibraries => "relay-libraries",
         });
         if let SettingsPage::Document(i) | SettingsPage::Preview(i) | SettingsPage::ConsentStage(i) = self {
             out.push_str(&format!("[{i}]"));
@@ -615,6 +535,23 @@ pub fn palette() -> ControlPalette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn merged_picker_replay_tags() {
+        use PickerKind::*;
+        // Leave the old size, position and colour slots (2..=4) retired.
+        let kinds = [
+            HdrOverlay, NextEpisode, SkipInterval, DeckPress, AudioLanguage, SubtitleMode,
+            SubtitleLanguage, ForcedSubtitles, UiResolution, DetailAutoplay, InstantDpadSeeking,
+            UriEngine, DolbyVision, IntroSkip, CreditsSkip, RemoteControl, SubtitleBackground,
+            AnimationSpeed, SubtitleTimingScope, HideSpoilers, RelayEngine, RelayCache,
+            RelayFallback, RelayPreset,
+        ];
+        assert_eq!([Quality as u8, DirectPlay as u8], [0, 1]);
+        for (tag, kind) in (5u8..).zip(kinds) {
+            assert_eq!(kind as u8, tag, "{kind:?}");
+        }
+    }
+
     /// [`super::SettingsPage`]'s `ScreenId`s are what a `NavStack` uses to decide whether two
     /// requests name "the same instance" (`same_instance` is bare equality here, but `NavOp::Root`
     /// elsewhere in the library also keys eviction bookkeeping off `id()`) — two variants sharing
@@ -645,15 +582,11 @@ mod tests {
             SettingsPage::HudDetail(plx_data::hudpacks::Sha::of(b"test")),
             SettingsPage::HudAbout(plx_data::hudpacks::Sha::of(b"test")),
             SettingsPage::HudPreview(plx_data::hudpacks::Sha::of(b"test")),
-<<<<<<< HEAD
-            SettingsPage::Relay,
-            SettingsPage::RelayLibraries,
-||||||| cd41566e9
-=======
             SettingsPage::SubtitleStyle,
             SettingsPage::WatchParty,
             SettingsPage::WatchPartyJoin,
->>>>>>> 2e30bc15e
+            SettingsPage::Relay,
+            SettingsPage::RelayLibraries,
         ];
         let mut ids: Vec<u32> = pages.iter().map(|p| plx_ui::screen::ScreenArg::id(p).0).collect();
         ids.sort_unstable();
