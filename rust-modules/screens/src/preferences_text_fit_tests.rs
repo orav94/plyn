@@ -147,16 +147,8 @@ fn every_picker_level_fits_its_column_in_every_language() {
         for kind in [Kind::Playback, Kind::AudioSubtitles] {
             let prefs = AudioPreferences::default();
             let fields: &[PickerKind] = match kind {
-<<<<<<< HEAD
-                Kind::Playback => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor, PickerKind::SubtitleBackground, PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::UriEngine, PickerKind::RelayEngine, PickerKind::RelayCache, PickerKind::RelayFallback, PickerKind::RelayPreset, PickerKind::DolbyVision, PickerKind::IntroSkip, PickerKind::CreditsSkip],
-                Kind::AudioSubtitles => &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::SubtitleTimingScope],
-||||||| cd41566e9
-                Kind::Playback => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor, PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::UriEngine, PickerKind::DolbyVision, PickerKind::IntroSkip, PickerKind::CreditsSkip],
-                Kind::AudioSubtitles => &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles],
-=======
-                Kind::Playback => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::UriEngine, PickerKind::DolbyVision, PickerKind::IntroSkip, PickerKind::CreditsSkip],
-                Kind::AudioSubtitles => &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles],
->>>>>>> 2e30bc15e
+                Kind::Playback => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::UriEngine, PickerKind::RelayEngine, PickerKind::RelayCache, PickerKind::RelayFallback, PickerKind::RelayPreset, PickerKind::DolbyVision, PickerKind::IntroSkip, PickerKind::CreditsSkip],
+                Kind::AudioSubtitles => &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::SubtitleTimingScope, PickerKind::SubtitleBackground],
             };
             // The Interface resolution and Detail page autoplay pickers open from the Settings root, not a field list.
             let fields: Vec<PickerKind> = fields.iter().copied()
@@ -275,16 +267,8 @@ fn every_explanation_under_a_title_fits_the_column_in_every_language() {
     const MAX_COPY_LINES: usize = 5;
     let _serial = plx_base::testlock::serial();
     let layout = RouteLayout::screen();
-<<<<<<< HEAD
-    let all_fields = [PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor, PickerKind::SubtitleBackground,
+    let all_fields = [PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleBackground,
         PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::UriEngine, PickerKind::RelayEngine, PickerKind::RelayCache, PickerKind::RelayFallback, PickerKind::RelayPreset, PickerKind::DolbyVision, PickerKind::DetailAutoplay, PickerKind::HideSpoilers, PickerKind::IntroSkip, PickerKind::CreditsSkip, PickerKind::UiResolution, PickerKind::AnimationSpeed, PickerKind::AudioLanguage, PickerKind::SubtitleMode,
-||||||| cd41566e9
-    let all_fields = [PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor,
-        PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::UriEngine, PickerKind::DolbyVision, PickerKind::DetailAutoplay, PickerKind::IntroSkip, PickerKind::CreditsSkip, PickerKind::UiResolution, PickerKind::AudioLanguage, PickerKind::SubtitleMode,
-=======
-    let all_fields = [PickerKind::Quality, PickerKind::DirectPlay,
-        PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::UriEngine, PickerKind::DolbyVision, PickerKind::DetailAutoplay, PickerKind::IntroSkip, PickerKind::CreditsSkip, PickerKind::UiResolution, PickerKind::AudioLanguage, PickerKind::SubtitleMode,
->>>>>>> 2e30bc15e
         PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles];
     // NOT listed: `PickerKind::SubtitleTimingScope`. Its explanation is 6 lines, one more than
     // `MAX_COPY_LINES`, in 12 of the 14 languages (all but de and hr); found by the integrated
@@ -350,23 +334,36 @@ fn the_playback_page_names_its_profile_or_asks_for_one_in_every_language() {
     }
 }
 
-/// Each local picker explains ITS setting: no two of the six read the same, none is the page's
+/// Subtitle timing has a longer explanation than the five-line notes above. Check the English
+/// text against the actual column on both the field list and its picker.
+#[test]
+fn subtitle_timing_explanation_fits_the_english_column() {
+    let _serial = plx_base::testlock::serial();
+    let _en = language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+    let layout = RouteLayout::screen();
+    let field = PickerKind::SubtitleTimingScope;
+    let whose = long_profile();
+    let copy = copy_text(Subject::Picker(field), "", DirectPlayMode::Auto, &whose);
+    let sentence = row_sentence(Kind::AudioSubtitles, Some(&RowId::Field(field)), "", false, DirectPlayMode::Auto, &whose);
+    assert_eq!(sentence, copy);
+    assert!(!copy.is_empty());
+    let view = copy_view(&copy);
+    for title in [Kind::AudioSubtitles.title(), field.title()] {
+        let top = layout.narrative_copy_frame(true, title, layout.action.y, &M).y;
+        assert!(!view.truncates(layout.narrative.w));
+        assert!(view.measure_h(layout.narrative.w) <= layout.action.y - theme::space::XL - top);
+    }
+}
+
+/// Each local picker explains ITS setting: no two read the same, none is the page's
 /// blurb, and only the Default quality picker carries the More-menu sentence (the page blurb
 /// names no single setting). Pinned per language so a translation cannot drift back to the page
 /// text or copy a neighbour.
 #[test]
 fn each_local_picker_has_its_own_explanation_in_every_language() {
     let _serial = plx_base::testlock::serial();
-<<<<<<< HEAD
-    let fields = [PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor, PickerKind::SubtitleBackground,
+    let fields = [PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleBackground,
         PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::UriEngine, PickerKind::RelayEngine, PickerKind::RelayCache, PickerKind::RelayFallback, PickerKind::RelayPreset, PickerKind::DolbyVision, PickerKind::IntroSkip, PickerKind::CreditsSkip];
-||||||| cd41566e9
-    let fields = [PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor,
-        PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::UriEngine, PickerKind::DolbyVision, PickerKind::IntroSkip, PickerKind::CreditsSkip];
-=======
-    let fields = [PickerKind::Quality, PickerKind::DirectPlay,
-        PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::UriEngine, PickerKind::DolbyVision, PickerKind::IntroSkip, PickerKind::CreditsSkip];
->>>>>>> 2e30bc15e
     for language in SHIPPED {
         let _guard = language_on_this_thread_for_test(language);
         let tag = language.tag();
