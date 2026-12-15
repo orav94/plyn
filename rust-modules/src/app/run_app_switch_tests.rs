@@ -378,7 +378,6 @@ mod app_switch {
     }
 
     #[test]
-    #[ignore = "15-minute park expiry awaits approval for the follow-up"]
     fn long_park_stops_once_and_resolves_again_at_the_saved_position() {
         let _serial = plx_base::testlock::serial();
         let relay;
@@ -411,6 +410,199 @@ mod app_switch {
         assert_eq!(relay.opens()[1].start_ms, 17_000);
         assert_eq!(relay.closes().len(), 1);
         check_reports(&rig, &["paused", "stopped"]);
+    }
+
+    #[test]
+    fn expiry_uses_the_first_edge_across_wrap_and_reopen_waits_for_stop() {
+        let _serial = plx_base::testlock::serial();
+        let server = StopServer::new();
+        let relay;
+        let mut rig = server.chain();
+        relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        picture(&mut rig);
+        let start = u32::MAX - 500_000;
+        edge(&mut rig, start, 0x103);
+        edge(&mut rig, start.wrapping_add(600_000), 0x104);
+        let mut t = start.wrapping_add(899_999) - 16;
+        backgrounded_iteration(&mut rig.app, &mut t);
+        route::drain_scrobble();
+        check_reports(&rig, &["paused"]);
+        // The OS froze the loop. DID is the first event at the deadline.
+        t += 1;
+        foreground(&mut rig, t);
+        assert!(route::play_pending());
+        poll_until("missing expiry stop", || requests_matching(&rig, "state=stopped", 0) == 1);
+        assert!(!server.stopped.load(Ordering::SeqCst));
+        assert!(relay.closes().is_empty());
+        server.hold_stop.store(false, Ordering::SeqCst);
+        started(&mut rig, &mut t);
+        assert_eq!(relay.opens().len(), 2);
+        assert_eq!(relay.opens()[1].start_ms, 17_000);
+        assert_eq!(relay.closes().len(), 1);
+        assert_eq!(relay.closes()[0].opens, 1);
+        check_reports(&rig, &["paused", "stopped"]);
+    }
+
+    #[test]
+    fn expired_decoder_park_keeps_the_viewers_pause_on_wake() {
+        let _serial = plx_base::testlock::serial();
+        let _guard = TransportPaused::keep();
+        let relay;
+        let mut rig = Rig::new().unwrap();
+        relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        let mut t = picture(&mut rig);
+        assert!(player::transport::set_transport_paused(
+            &mut rig.app.player.session, &mut rig.app.adapters.player, true,
+        ));
+        rig.note_decoder_revoked();
+        relay_step(&mut rig, &mut t);
+        t += 900_000 - 16;
+        relay_step(&mut rig, &mut t);
+        route::drain_scrobble();
+        check_reports(&rig, &["paused", "stopped"]);
+        assert!(rig.app.decoder_parked);
+        assert!(!route::play_pending());
+        rig.app.ev = encode_key(
+            crate::app::events::host_flavor(), plx_ui::consts::SDLK_DOWN, 0, true,
+        );
+        edge(&mut rig, t, SDL_KEYDOWN);
+        assert_eq!(rig.app.player.session.reconfigure_pause_goal(), Some(true));
+        started(&mut rig, &mut t);
+        assert!(feed_paused());
+        assert_eq!(relay.opens()[1].start_ms, 17_000);
+        assert_eq!(relay.closes().len(), 1);
+    }
+
+    #[test]
+    fn launch_link_supersedes_an_expired_park_without_a_second_stop() {
+        let _serial = plx_base::testlock::serial();
+        let relay;
+        let mut rig = linked_rig("expired_park").unwrap();
+        relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        let mut t = picture(&mut rig);
+        let _ = plx_os::tv::launch::take_all();
+        edge(&mut rig, t, 0x104);
+        t += 900_000;
+        backgrounded_iteration(&mut rig.app, &mut t);
+        plx_os::tv::launch::offer(LINK_777);
+        foreground(&mut rig, t);
+        assert!(!route::play_pending());
+        assert!(run_until_linked(&mut rig, &mut t));
+        settle(&mut rig.app, &mut t);
+        route::drain_scrobble();
+        assert_eq!(rig.app.player.lifecycle.state(), ForegroundState::Idle);
+        assert_eq!(relay.opens().len(), 1);
+        assert_eq!(relay.closes().len(), 1);
+        check_reports(&rig, &["paused", "stopped"]);
+    }
+
+    #[test]
+    fn park_expiry_keeps_the_normalized_audio_on_the_new_decision() {
+        use plx_plex::plex::{serverinfo, AudioEnhancements};
+        let _serial = plx_base::testlock::serial();
+        struct RestoreAudio(AudioEnhancements);
+        impl Drop for RestoreAudio {
+            fn drop(&mut self) {
+                player::restore_audio_enhancements(self.0);
+            }
+        }
+        let _audio = RestoreAudio(player::audio_enhancements());
+        let _sink;
+        let mut rig = Rig::serving_with(|r| {
+            if r.contains("/decision?") && !r.contains("hasMDE=1") {
+                return r#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"decision":"transcode","Stream":[{"streamType":1,"codec":"h264","decision":"copy"},{"streamType":2,"codec":"ac3","decision":"transcode"}]}]}]}]}}"#.into();
+            }
+            queue_body(r, true).replace(r#""selected":true"#, r#""selected":true,"channels":2,"canNormalizeLoudness":true"#)
+        }).unwrap();
+        _sink = RelayRig::install(&mut rig, RelayScript::Accepting);
+        route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
+        let pref = AudioEnhancements { normalize_loudness: true, boost_dialog: false };
+        plx_plex::plex::client_for(rig.sid).unwrap().set_link(plx_plex::plex::probe::Location::Local);
+        serverinfo::store_for_test(rig.sid, serverinfo::Subscription::Yes, "1.43.4");
+        player::restore_audio_enhancements(pref);
+        rig.request();
+        rig.accept_start();
+        rig.release.send(()).unwrap();
+        started(&mut rig, &mut 0);
+        let mut t = show_picture_at(&mut rig, POSITION);
+        assert_eq!(route::applied_audio_enhancements(&rig.app.player.session), pref);
+        edge(&mut rig, t, 0x104);
+        t += 900_000;
+        backgrounded_iteration(&mut rig.app, &mut t);
+        route::drain_scrobble();
+        check_reports(&rig, &["paused", "stopped"]);
+        let from = rig.requests.lock().unwrap().len();
+        foreground(&mut rig, t);
+        started(&mut rig, &mut t);
+        assert!(rig.requests.lock().unwrap()[from..].iter().any(|r|
+            r.contains("/decision?") && r.contains("normalizeLoudness=1")),
+            "the fresh resolve lost the enhancement");
+        assert_eq!(route::applied_audio_enhancements(&rig.app.player.session), pref);
+    }
+
+    #[test]
+    fn park_expiry_after_home_during_a_transcode_restore() {
+        let _serial = plx_base::testlock::serial();
+        let _sink;
+        let mut rig = Rig::serving_with(|r| reload_queue(r, true)).unwrap();
+        _sink = RelayRig::install(&mut rig, RelayScript::Accepting);
+        route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
+        rig.request_at(POSITION);
+        rig.accept_start();
+        rig.release.send(()).unwrap();
+        started(&mut rig, &mut 0);
+        let start = show_picture_at(&mut rig, POSITION);
+        edge(&mut rig, start, 0x104);
+        route::drain_scrobble();
+        rig.hold_answers();
+        foreground(&mut rig, start + 1_000);
+        assert!(matches!(rig.app.player.lifecycle.state(), ForegroundState::PreparePending { .. }));
+        edge(&mut rig, start + 2_000, 0x104);
+        rig.answer_held();
+        assert!(matches!(rig.app.player.lifecycle.state(), ForegroundState::Suspended { .. }));
+        let mut t = start + 900_000 - 17;
+        backgrounded_iteration(&mut rig.app, &mut t);
+        route::drain_scrobble();
+        check_reports(&rig, &["paused"]);
+        for _ in 0..2 {
+            backgrounded_iteration(&mut rig.app, &mut t);
+        }
+        route::drain_scrobble();
+        check_reports(&rig, &["paused", "stopped"]);
+    }
+
+    #[test]
+    fn expiry_closes_the_rebased_encoder_then_the_logical_session_once() {
+        let _serial = plx_base::testlock::serial();
+        let _sink;
+        let mut rig = Rig::serving_with(|r| reload_queue(r, true)).unwrap();
+        _sink = RelayRig::install(&mut rig, RelayScript::Accepting);
+        route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
+        rig.request_at(POSITION);
+        rig.accept_start();
+        rig.release.send(()).unwrap();
+        started(&mut rig, &mut 0);
+        let mut t = show_picture_at(&mut rig, POSITION);
+        let ps = &rig.app.player.session;
+        let encoder = route::transcode_session(ps);
+        let logical = route::sess(ps);
+        assert!(!encoder.is_empty() && !logical.is_empty() && encoder != logical);
+        let from = rig.requests.lock().unwrap().len();
+        edge(&mut rig, t, 0x104);
+        t += 900_000;
+        backgrounded_iteration(&mut rig.app, &mut t);
+        route::drain_scrobble();
+        check_reports(&rig, &["paused", "stopped"]);
+        super::end_playback_for_exit(&mut rig.app.player.session, &mut rig.app.adapters.player);
+        route::drain_scrobble();
+        check_reports(&rig, &["paused", "stopped"]);
+        let requests = rig.requests.lock().unwrap();
+        let closes: Vec<_> = requests[from..].iter().filter(|r| {
+            r.contains("/transcode/universal/stop") || r.contains("/status/sessions/close")
+        }).collect();
+        assert_eq!(closes.len(), 2);
+        assert!(closes[0].contains(&format!("session={encoder}")));
+        assert!(closes[1].contains(&format!("X-Plex-Session-Identifier={logical}")));
     }
 
     // The old rebase can still be answering when the foreground orders a

@@ -1316,6 +1316,13 @@ unsafe fn ingest_host_event(app: &mut App, fr: &mut Frame, event: HostEvent,
         }
         return;
     }
+    // A frozen process can receive the wake before its first playback tick.
+    // Expire before the DID claim or a decoder wake spends the saved session.
+    if matches!(event, HostEvent::Lifecycle(Lifecycle::DidForeground))
+        || (app.decoder_parked && matches!(event, HostEvent::Key(_) | HostEvent::Pointer { .. }))
+    {
+        tick_park(app, park_event_ms(fr));
+    }
     // Attribute only the input repaint to its owner; lifecycle changes remain page damage.
     if event.is_input() { app.note_input_damage(); }
     else { app.note_presentation_damage(plx_machine::present::Provenance::Lifecycle); }
@@ -1444,7 +1451,7 @@ unsafe fn host_background(app: &mut App, fr: &mut Frame, edge: Lifecycle, playin
             || plx_media::route::has_url(&app.player.session))
         && !app.player.lifecycle.awaiting_load()
     {
-        park_playback(app);
+        park_playback(app, park_event_ms(fr));
         // The OS took the screen; whatever the pointer was doing, its button-up is never
         // going to arrive here.
         app.ptr.button_down = false;
@@ -2156,11 +2163,32 @@ unsafe fn ingest_wheel(app: &mut App, dy: i32) {
     }
 }
 
+/// Ingest precedes the frame stamp in results. Use the same wrapping
+/// clock for a host edge when the frame has no timestamp yet.
+fn park_event_ms(fr: &Frame) -> u32 {
+    if fr.now == 0 { clock::now() } else { fr.now }
+}
+
+fn tick_park(app: &mut App, now_ms: u32) {
+    if !app.player.lifecycle.awaiting_load() {
+        return;
+    }
+    let mut fx = Vec::new();
+    app.player.lifecycle.step(&ForegroundEvent::ParkTick { now_ms }, &mut fx);
+    for effect in fx {
+        if let plx_media::player::lifecycle::ForegroundEffect::Expire { saved_ns, duration_ns } = effect {
+            plx_media::player::expire_parked_playback(
+                &mut app.player.session, &mut app.adapters.player, saved_ns, duration_ns);
+        }
+    }
+}
+
 /// Preserve the page stack and the intended position. A request interrupted
 /// before its first route gets a fresh resolve on return. For a started play
 /// the ordered worker reports the saved position as paused after the Engine
-/// releases its timeline lease. Both kinds of park use the foreground claim.
-fn park_playback(app: &mut App) {
+/// releases its timeline lease. After 15 minutes the same worker stops that
+/// session. Its next foreground claim resolves again at the saved position.
+fn park_playback(app: &mut App, now_ms: u32) {
     // INTENDED, not published: this snapshot is the only thing the foreground
     // restore has, and `suspend_bufferfeed` below drops the pending seek target
     // with the session — so a background that lands while a seek is still
@@ -2182,7 +2210,7 @@ fn park_playback(app: &mut App) {
     } else {
         let viewer_paused = viewer_paused_for(ps, &app.adapters.player);
         match plx_media::route::park_report_duration_ns(ps) {
-            Some(duration_ns) => ForegroundEvent::ParkStarted { saved_ns, viewer_paused, duration_ns },
+            Some(duration_ns) => ForegroundEvent::ParkStarted { saved_ns, viewer_paused, duration_ns, now_ms },
             None => ForegroundEvent::Park { saved_ns, viewer_paused },
         }
     };
@@ -2208,14 +2236,15 @@ fn park_playback(app: &mut App) {
 }
 
 /// **The pipeline took the video decoder back** (`player::take_decoder_revoked`): park the session
-/// as an app switch would, including its paused report. Leave the restore to the viewer's next press
+/// as an app switch would, including its paused report and 15-minute expiry.
+/// Leave the restore to the viewer's next press
 /// ([`claim_press_after_decoder_release`]). Measured 2026-10-13 on the dev set: a paused direct play
 /// left until the screensaver came on lost its decoder with NO `LIFECYCLE: background`, and the
 /// dead pipeline refused every Play after it, so the only way back was closing the app. Not
 /// rebuilt at once: whatever took the decoder (the screensaver) may still hold it, and a Load it
 /// refuses ends on the failure read-out.
 #[cfg(feature = "play-feed")]
-fn park_on_decoder_release(app: &mut App) {
+fn park_on_decoder_release(app: &mut App, now_ms: u32) {
     if !plx_media::player::take_decoder_revoked(&mut app.player.session) {
         return;
     }
@@ -2230,7 +2259,7 @@ fn park_on_decoder_release(app: &mut App) {
         return;
     }
     log("player: decoder released by the pipeline — parked until the next press");
-    park_playback(app);
+    park_playback(app, now_ms);
     app.decoder_parked = true;
     app.note_presentation_damage(plx_machine::present::Provenance::Lifecycle);
 }
@@ -2313,9 +2342,9 @@ fn claim_foreground(app: &mut App, input: ForegroundInput) -> ForegroundActivati
             repause_at: &mut app.repause_at,
         },
     );
-    if let ForegroundActivation::Resolve { resume_ns, clock } = activation {
+    if let ForegroundActivation::Resolve { resume_ns, clock, kind } = activation {
         if !super::playback::resolve_parked_request(&mut app.player.session,
-            app.runtime.metadata_mut(), resume_ns, clock) {
+            app.runtime.metadata_mut(), resume_ns, clock, kind) {
             super::playback::exit_player(&mut app.player, &mut app.adapters.player,
                 &mut app.repause_at, &mut app.refresh_hubs, &mut app.pages);
         }
@@ -2440,8 +2469,9 @@ fn pointer_on_bar(app: &App, x: f32, y: f32) -> bool {
 }
 
 pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
+        tick_park(app, fr.now);
         #[cfg(feature = "play-feed")]
-        park_on_decoder_release(app);
+        park_on_decoder_release(app, fr.now);
         app.adapters.player.sync_request_metrics(&mut app.player.session);
         // The starts the engine confirmed (`route::settle_route_start`, whichever backend) spend the pick held
         // for their file: the session has no handle on the metadata owner, so the effect is drained here.
@@ -8686,7 +8716,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
         super::super::bridge::nav_push(&mut app.pages, AppArg::Player);
         frame(&mut app, 16);
         super::super::bridge::player_mut(&mut app.pages).expect("mounted").scrub.ns = 60_000_000_000;
-        park_playback(&mut app);
+        park_playback(&mut app, 0);
         assert_eq!(super::super::bridge::player(&app.pages).unwrap().scrub.ns, 60_000_000_000,
             "parking must enqueue, not mutate the mounted player outside its step");
         frame(&mut app, 32);
@@ -8789,7 +8819,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
             frame(&mut app, now);
         }
         assert!(super::super::bridge::player(&app.pages).is_some_and(|p| p.hud.sections.contains(Section::Info)));
-        park_playback(&mut app);
+        park_playback(&mut app, 0);
         for _ in 0..24 {
             now += 16;
             frame(&mut app, now);
@@ -8826,8 +8856,8 @@ pub(in crate::app) mod lifecycle_regression_tests {
             frame(&mut app, now);
         }
         assert!(super::super::bridge::player(&app.pages).is_some_and(|p| p.hud.sections.contains(Section::Info)));
-        park_playback(&mut app);
-        park_playback(&mut app);
+        park_playback(&mut app, 0);
+        park_playback(&mut app, 0);
         for _ in 0..24 {
             now += 16;
             frame(&mut app, now);

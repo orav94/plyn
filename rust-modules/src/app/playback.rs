@@ -2086,11 +2086,19 @@ pub(super) fn resolve_parked_request(
     meta: &mut plx_data::stores::metadata::MetadataStore,
     resume_ns: i64,
     clock: super::lifecycle::ForegroundClock,
+    kind: plx_media::player::lifecycle::ParkedRequest,
 ) -> bool {
+    use plx_media::player::lifecycle::ParkedRequest;
     if plx_media::route::play_pending() {
         return true;
     }
-    let accepted = plx_media::route::reissue_parked_request(ps, meta, resume_ns);
+    let accepted = match kind {
+        ParkedRequest::Interrupted => plx_media::route::reissue_parked_request(ps, meta, resume_ns),
+        ParkedRequest::Expired => plx_media::route::retry_current_play(ps, meta, resume_ns,
+            plx_media::player::RetryOverrides {
+                direct_play: None, version: None, origin: plx_media::player::report::AttemptOrigin::Resume,
+            }),
+    };
     if accepted {
         ps.set_reconfigure_pause_goal(clock == super::lifecycle::ForegroundClock::Paused);
     }
@@ -2122,8 +2130,8 @@ pub(crate) unsafe fn key_play(
         input,
         &mut PlayerForegroundActuator { pa, repause_at },
     );
-    if let ForegroundActivation::Resolve { resume_ns, clock } = activation {
-        if !resolve_parked_request(ps, bridge.metadata_mut(), resume_ns, clock) {
+    if let ForegroundActivation::Resolve { resume_ns, clock, kind } = activation {
+        if !resolve_parked_request(ps, bridge.metadata_mut(), resume_ns, clock, kind) {
             return_from_player(pages);
         }
     } else if matches!(activation, ForegroundActivation::Launched) {

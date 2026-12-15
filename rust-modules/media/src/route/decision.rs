@@ -2668,6 +2668,9 @@ pub(crate) enum StopKind {
     /// failure screen's [`PlaybackSession::held_pick`] are what the replacement plays, so this stop
     /// never clears them.
     Replacement,
+    /// Like Replacement, the visit continues. Suspend already released the
+    /// Engine, so the park supplies the final sample for this server session.
+    Expired { saved_ns: i64, duration_ns: i64 },
 }
 
 /// A full stop retires the logical playback after capturing its final report. A late timeline
@@ -10174,8 +10177,14 @@ pub(crate) fn replaced_play_report(ps: &PlaybackSession, position_ns: i64) -> Op
 /// A re-plan waiting on its resume still presents the outgoing Engine. Suspend
 /// stops that Engine and the replacement has yet to earn a timeline of its own.
 pub fn park_report_duration_ns(ps: &PlaybackSession) -> Option<i64> {
-    if replaced_play_held(ps) || preview_request(ps) || is_live(ps)
-        || crate::player::is_started(ps) != Some(true) {
+    // URI reports Playing without publishing Feed's start flag. Its addressed
+    // observation survives a later viewer pause until the attempt changes.
+    let started = match ps.attempt_view().backend() {
+        Some(crate::player::attempt_view::Backend::Uri) => ps.attempt_view().facts().playing_observed,
+        Some(crate::player::attempt_view::Backend::Feed) => crate::player::is_started(ps),
+        None => None,
+    };
+    if replaced_play_held(ps) || preview_request(ps) || is_live(ps) || started != Some(true) {
         return None;
     }
     crate::player::duration_ns(ps).filter(|d| *d > 0)
@@ -13925,7 +13934,8 @@ pub fn reissue_parked_request(
 /// `direct_play` replaces the failed attempt's Direct Play mode for this resolve (the failure read-out's *Play
 /// automatically*; `None` keeps it), and its `origin` is why the viewer asked: a Retry press is `user_retry`, a quality
 /// pick on the failure screen is `quality_change`. The new attempt is the NEXT open of the same session, so its
-/// ordinal continues the failed one's.
+/// ordinal continues the failed one's. An expired park returns with `Resume` and no overrides.
+/// Keep its audio enhancement because the previous route played successfully.
 pub fn retry_current_play(
     ps: &mut PlaybackSession,
     meta: &mut plx_data::stores::metadata::MetadataStore,
@@ -13948,7 +13958,16 @@ pub fn retry_current_play(
         "playback retry: resolving item again at quality {:?}",
         quality(),
     ));
-    let retry = retry_context_with(ps, resume_ns, direct_play);
+    let retry = if origin == crate::player::report::AttemptOrigin::Resume {
+        // As in restore_uri_original, begin_attempt clears the old admission.
+        // Keep the viewer's preferences but qualify the new source afresh.
+        RetryContext {
+            candidate_purpose: CandidatePurpose::NewCandidate,
+            ..current_retry_context(ps, resume_ns)
+        }
+    } else {
+        retry_context_with(ps, resume_ns, direct_play)
+    };
     // A retry repeats the attempt: it plans from the value that attempt began on.
     let caps = ps.attempt_caps();
     let (sid, rk) = (request.sid, request.rk.clone());
