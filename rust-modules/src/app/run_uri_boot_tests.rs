@@ -2234,6 +2234,40 @@ mod uri_boot_tests {
         plx_os::tv::plane::installed().reset_for_test();
     }
 
+    #[test]
+    fn park_expiry_after_a_refused_uri_restore_does_not_repeat_the_stop() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::serving(false).unwrap();
+        let bus = compose_self_certified(&mut rig);
+        rig.request_at(12_000_000_000);
+        launch_uri(&mut rig);
+        play_uri_to_twelve_seconds(&mut rig, bus);
+        let mut fr = Frame::begin(&rig.app.player.session, rig.app.runtime.metadata_view());
+        fr.now = 16;
+        event(&mut rig.app, &mut fr, 0x104);
+        bus.0.lock().unwrap().1 = CloseStatus::Released;
+        for _ in 0..3 { unsafe { playback_tick(&mut rig.app, &mut fr); } }
+        // The URI restore posts the old attempt's stop before asking the busy door.
+        plx_media::route::force_applying_for_test(4242);
+        fr.now += 1_000;
+        event(&mut rig.app, &mut fr, 0x106);
+        poll_until("the refused URI restore never settled", || {
+            unsafe { playback_tick(&mut rig.app, &mut fr); }
+            matches!(rig.app.player.lifecycle.state(), ForegroundState::Suspended { .. })
+        });
+        plx_media::route::drain_scrobble();
+        assert_eq!(requests_matching(&rig, "state=stopped", 0), 1);
+        event(&mut rig.app, &mut fr, 0x104);
+        fr.now = 16 + 900_000;
+        unsafe { playback_tick(&mut rig.app, &mut fr); }
+        plx_media::route::drain_scrobble();
+        assert!(matches!(rig.app.player.lifecycle.state(), ForegroundState::Request {
+            kind: plx_media::player::lifecycle::ParkedRequest::Expired, resume_ns: 12_000_000_000, ..
+        }));
+        assert_eq!(requests_matching(&rig, "state=stopped", 0), 1);
+        plx_os::tv::plane::installed().reset_for_test();
+    }
+
     fn expired_uri_park() -> (Rig, &'static Bus, Frame) {
         let mut rig = Rig::serving(false).unwrap();
         let bus = compose_self_certified(&mut rig);

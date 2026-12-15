@@ -498,7 +498,7 @@ mod app_switch {
 
     #[test]
     fn park_expiry_keeps_the_normalized_audio_on_the_new_decision() {
-        use plx_plex::plex::AudioEnhancements;
+        use plx_plex::plex::{serverinfo, AudioEnhancements};
         let _serial = plx_base::testlock::serial();
         struct RestoreAudio(AudioEnhancements);
         impl Drop for RestoreAudio {
@@ -517,6 +517,7 @@ mod app_switch {
         _sink = RelayRig::install(&mut rig, RelayScript::Accepting);
         route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
         let pref = AudioEnhancements { normalize_loudness: true, boost_dialog: false };
+        serverinfo::store_for_test(rig.sid, serverinfo::Subscription::Yes, "1.43.4");
         player::restore_audio_enhancements(pref);
         rig.request();
         rig.accept_start();
