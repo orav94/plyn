@@ -1131,7 +1131,7 @@ impl FormId for RootId {
             RootId::AnimationSpeed => 15,
             RootId::UnderPosters => 11,
             RootId::LibraryOrder => 13,
-            RootId::HideSpoilers => 14,
+            RootId::HideSpoilers => 16,
             RootId::Diagnostics => 12,
             RootId::Extension(_) => 14,
             // the base; `root_form` adds the position (`item_keyed`)
@@ -1595,19 +1595,9 @@ impl RootPage {
         let form = root_form_with_extension(&RootInputs {
             trace: self.state.trace,
             signed_in, multi_user, library_count: directory.pinned_count() as i64,
-<<<<<<< HEAD
             auto_sign_in, detail_autoplay, resolution, animation_speed, resolution_offered, language: self.state.language,
             under_posters: self.state.under_posters, hide_spoilers: self.state.hide_spoilers, library_order: library_order::root_value(directory), plaintext,
-        });
-||||||| cd41566e9
-            auto_sign_in, detail_autoplay, resolution, resolution_offered, language: self.state.language,
-            under_posters: self.state.under_posters, library_order: library_order::root_value(directory), plaintext,
-        });
-=======
-            auto_sign_in, detail_autoplay, resolution, resolution_offered, language: self.state.language,
-            under_posters: self.state.under_posters, library_order: library_order::root_value(directory), plaintext,
         }, self.inputs.extension_menu_row.as_ref());
->>>>>>> 2e30bc15e
         let keep = self.form.selected_id().cloned();
         self.form.set(form, keep.as_ref());
         self.form.table.list_focused = true;

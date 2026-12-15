@@ -54,6 +54,29 @@ capabilities as `ProductEvidence { display, callable, certified }`. `ProductEvid
 `certified` capabilities: the production evidence certifies nothing and the product's `ProductQualifier`
 (`app/adapters/backends.rs`, which also holds LG's one display rule, a Part with several audio tracks stays
 on Standard on the exported window) answers `Unknown`, which is what keeps the ACB binding from being offered a source.
+A **relayed play** (the PC shader relay, `docs/pc-shader-relay.md`) is not a backend: the resolve offers a
+qualifying title to the relay before the Experimental offer (`route/plan_relay.rs`, at most one `RelayPort::open`
+per resolve, skipped during the minute after an unanswered open unless the viewer flips Relay On), and an accepted open plans a Feed direct play of the relay's `.mkv` URL declared `hevc`
+(`fill_direct_plan`, no server decision; `route::is_relayed`). It seeks in place with a 4000 ms watchdog
+budget instead of 1200 ms (`pump::seek_stuck_budget_ms`), declares the relay's output raster
+(`sink_max_raster`), and is never watched by Auto's Original supervisor. The player menu's Relay switch and
+preset re-plan it through the reload door (`route::request_viewer_reconfigure`), whose plan lands over the live
+Engine: `start_bufferfeed_tracked` replaces that Engine for the door's request only (a landing that still holds the
+play it replaced, `route::ReplacedPlay`, or `Origin::ViewerReconfigure`; a declined landing's retry is a
+recovery's and still replaces it) with `Teardown::Replace` (the landed session kept, the outgoing play's `stopped` at its position and its PMS
+resources closed through `route::retire_replaced_play`, its object's `Unload` off the frame) and the start
+queued behind that release, and `begin_resume`'s open target waits in
+`PlayerAdapter::hold_next_open` until that teardown has reset the session.
+The queue, Up Next and the playing item stay available while a viewer edit resolves.
+At the landing `pump_play` refreshes the resume and pause goal from the outgoing attempt.
+Only a confirmed replacement in the requested direction writes a Relay choice, through the
+same start confirmation and loop drain as the pre-play track pick.
+Cancellation restores the running request's offers. An unplayable edit over a running Feed takes
+the same path before its verdict or identities can displace that play, even on a retry after the
+adapter declines a URI offer. The discarded plan's server resources are retired. A withdrawn edit leaves no pause goal for the next title.
+If a transcode resume is still being prepared,
+the outgoing Feed or URI driver keeps its attempt address so the loop can still accept its samples.
+A refused resume before teardown restores that play and retires the unused landing.
 The one exception is a viewer who turned on Settings > Video & playback > Playback engine > Experimental
 (`UriEngine::On`, per profile, off by default): the route snapshots it into `ResolveEnv::uri_engine`,
 `OriginalRequest::uri_opt_in` carries it to the worker, `ProductQualifier` then answers the original
@@ -71,12 +94,18 @@ only its base layer (`pipeline_carries_dolby_vision`: a Profile 7 Feed converts,
 and a DTS track is declined to Feed on webOS 8+ where `tv.model.edidType` lacks `"dts"` (`EdidDts::Unsupported`,
 which omits `platformSupportDTS` / `"dts-support"` on `GenericPipeline` demuxers) unless a `dts_restore` /
 `dts_restore_plus` patch is installed (`Caps::dts_restored`, `UriDecline::PipelineNoDts`; Feed decodes natively
-or learns a stall). It is
+or recovers from a stall). It is
 NOT the server's decision, which the URI offer is made before (no Media Decision Engine round trip), so a
 file that clears these checks but that the server would still convert is offered all the same. A converted PMS output
 (`qualify_pms`) and any file whose Part carries a subtitle stream, whether or not a subtitle is on (the
 plan asks for `TrackChoice::Off`, which the opt-in does not certify), stay unqualified too, so those play on
 Feed; a URI failure keeps the one handoff to Feed.
+
+An accepted relay open stays with its plan and then the playback it serves. The stop worker
+pauses the relay after the play's Plex work, and the abandonment worker handles discarded opens.
+A park keeps the session until expiry. A lost-session reopen keeps its old reference until the new plan lands
+or the visit ends. Only the last reference to an origin and session id sends a close, and a new
+open waits on its resolve worker for any close already on the wire.
 
 The sequence's last step (`Op::Display`, the full-screen `setDisplayWindow` and `setState(PLAYING)`)
 goes through `PlaneOwner::show`, not straight to the sink: the C seam (`acb_finish`) returns the task id
@@ -119,7 +148,7 @@ is not one any `shutdown(2)` of ours can reach. Exactly one of the two ever has 
 and pinned to majors 63/63/61, and is built `--disable-network` with `file` as its only protocol —
 so the AVIO is not merely how bytes reach it today, it is the only way they *can*. See the root
 `docs/agent-reference.md` linking section for why. It
-emits Annex-B video AUs (param sets prepended at each keyframe; a stream with no avcC/hvcC record, which is what an MPEG-TS or raw elementary stream under a `.mp4` name looks like since the route trusts the part's file NAME, arrives with start codes already: `ff::NalInput` decides it once per stream from the extradata, H.264 is framed in place and held back until its first keyframe, and HEVC is refused like a codec with no framing; its clock is also moved to 0 at the demuxer (`ff::stream_origin_ns`: packets rebased after the read, the origin added back on a seek) because the engine takes a fresh play's first keyframe to be near 0 and a capture's clock starts wherever the transmitter's did; Matroska and MP4 keep theirs; #1084) and, for AV1, Section-5 temporal units (TD OBU first, the av1C sequence header and metadata OBUs in-band on keyframes; `/tmp/plxnative-av1obu` = notd,noseq,raw tokens varies it on a debug build), for VP9 the demuxed packet unchanged (a frame carries its own headers and libpf's `video/x-vp9` caps have no `codec_data`), and AC3/EAC3, ADTS-framed AAC, or DTS core audio frames,
+emits Annex-B video AUs (param sets prepended at each keyframe; a stream with no avcC/hvcC record, which is what an MPEG-TS or raw elementary stream under a `.mp4` name looks like since the route trusts the part's file NAME, arrives with start codes already: `ff::NalInput` decides it once per stream from the extradata, H.264 is framed in place and held back until its first keyframe, and HEVC is refused like a codec with no framing; its clock is also moved to 0 at the demuxer (`ff::stream_origin_ns`: packets rebased after the read, the origin added back on a seek) because the engine takes a fresh play's first keyframe to be near 0 and a capture's clock starts wherever the transmitter's did; the origin is the earliest of the container start, first timestamped audio or video packet and first selected video timestamp, checked before a resume seek because the Matroska probe may report delayed audio. Progressive Matroska and MP4 remove origins of at least one second. An inconclusive bounded probe leaves the clock alone, and relay groups and start_ms keep the same source clock; #1084) and, for AV1, Section-5 temporal units (TD OBU first, the av1C sequence header and metadata OBUs in-band on keyframes; `/tmp/plxnative-av1obu` = notd,noseq,raw tokens varies it on a debug build), for VP9 the demuxed packet unchanged (a frame carries its own headers and libpf's `video/x-vp9` caps have no `codec_data`), and AC3/EAC3, ADTS-framed AAC, or DTS core audio frames,
 and seeks by time via `av_seek_frame` (libavformat's own Cues index).
 
 ## Threading model (this is the whole ballgame)
@@ -132,7 +161,7 @@ and seeks by time via `av_seek_frame` (libavformat's own Cues index).
   2026-10-15 (release build, mock, Guest): `StarfishMediaAPIs::Unload` alone held the frame that
   handled BACK for 113-150 ms on every return (`teardown spans:` line, `sf_unload:`); the sched
   trace put the main thread in D state in `ioctl` (~31 ms), then in `futex` (~74 ms), inside that
-  call. For a real stop or a Plex server termination, `teardown` moves the native phase to
+  call. For a real stop, a Plex server termination or the reload door's replacement, `teardown` moves the native phase to
   `Releasing`, hands the Unload to an `sf-unload` worker with an `UnloadTicket`, and parks the
   worker on the adapter. The rest of the release — callback gate, epoch retire, ACB
   `setState(UNLOADED)`, D1 or quarantine, `destroy_window` — stays on the main thread and runs in
@@ -150,11 +179,18 @@ and seeks by time via `av_seek_frame` (libavformat's own Cues index).
   When the exit finds a worker in firmware, `exit_native` leaks the parked release and any abandoned Load
   (`mem::forget`), so dropping the `App` cannot free memory the worker still reads. While
   `Releasing`, only that epoch's `UnloadCompleted` callback is admitted (it is D1's evidence) and no
-  native session can begin. Reloads, suspend and the decoder-release park (`for_reload == true`)
-  keep the synchronous release. The log reads `native lifecycle: off-frame Unload epoch=N released
+  native session can begin. Reloads, suspend and the decoder-release park keep the synchronous release. Do not read that as
+  `for_reload`: a server-stop release (`NativeStop::terminal`) and the reload door's replacement
+  (`Teardown::Replace`, which keeps the session but ends the play) both keep the session and still
+  release off the frame. The log reads `native lifecycle: off-frame Unload epoch=N released
   X ms after the stop`.
 - `pump.rs` — the **main-thread pump** (was `bufferfeed_pump`): each frame it drives bind → Play →
-  feed and services seeks.
+  feed and services seeks. After a pushed EOS, the readout accepts the final second or the
+  pipeline's drain. A drain short of a known duration by more than a minute or five percent
+  (whichever is longer) instead enters source recovery as a playback interruption. It cannot
+  finish the episode or advance Up Next. Both the readout and the progressive demuxer
+  compare the later of the final video and audio timestamps in content time. A complete
+  audio tail can finish the film even when the picture clock stops much earlier.
 - `timeline.rs` owns the adapter's periodic PMS
   reporter: it consumes fresh normalized samples, never backend globals. Its stopped handle
   joins off-frame before the final stopped report. The **demux thread body is `plx_play_feed::ff::demux`**
@@ -176,7 +212,11 @@ and seeks by time via `av_seek_frame` (libavformat's own Cues index).
   `FeedStop::reset` runs `SHARED.reset_session` inside the feed's reset barrier. Route ownership
   and route-changing intents are the separate process-wide authority in `route::PLAYER_CONTROL`.
 - **The pending seek is the session readout's, not a mailbox media writes.** A request is
-  `ReadoutEvent::SeekRequested` plus `FeedCommand::Seek` (`player::request_seek`, the one place);
+  `ReadoutEvent::SeekRequested` plus `FeedCommand::Seek` (`player::enqueue_seek`). After the first
+  picture of this Load, `request_seek` refuses missing duration or a direct play without size. An earlier request
+  can wait for those facts. An outage retry waits under the source deadline and does not
+  count toward the metadata timeout. Once only metadata blocks it for the stuck-seek budget, the pump
+  takes it and calls `abandon_seek`, or reloads for a mandatory speed change. In normal operation
   the pump reads `ps.readout().pending_seek()` and TAKES it through `player::take_pending_seek`
   (the `SeekTaken` event and command in one call, at every take site), or puts it back with
   `player::requeue_seek` (`SeekRequeued`, not a request). `FEED_TX.seek_to_ns` is the Feed's private
@@ -411,7 +451,8 @@ something.
     is claimed after the landing.
   - **FAILURE-path recoveries are `FlightOwner::Recovery` flights** owned by the failed start
     (`Preparing(serial)`): the rollback's rebase after a failed Original trial
-    (`route::dispatch_rollback_rebase`), the HLS fallback of an Auto Original that never opened
+    (`route::dispatch_rollback_rebase`), a pictured transcode's same-route rebuild
+    (`route::dispatch_source_rebase`), the HLS fallback of an Auto Original that never opened
     (`route::dispatch_unopened_auto_hls`) and the facet conversion: the rebuild that has the server
     convert the facet of a pipeline refusal: the audio outside `aac`/`ac3`/`eac3` (not only native
     audio), else the source's video at a raster above 1080p, which an ENCODE with no video copy
@@ -426,7 +467,8 @@ something.
     source of at most two channels takes the app decode first; a surround source never does, the app being its
     last rung), else to the read-out; a refused both-facets flight (the HLS contingency or the manual
     encode) goes to the app-decode rung, which a surround source's ladder has kept for last, or the read-out,
-    a refused rollback is always the read-out.
+    a refused rollback is always the read-out. A refused same-route rebuild waits for the next
+    outage retry slot within the original 30-second bound.
     `route::recovery_flight_outstanding` is how the pump waits.
   - **Two rollbacks have no Engine for a pump to drive** (`route::dispatch_engineless_rollback_rebase`,
     marked `flight_engineless` beside the recovery marker): the foreground restore's
@@ -454,6 +496,11 @@ something.
     `Prepared` (the candidate's projection and remux follow the rebuilt stream), a refusal as
     `OriginalTrial(Failed)`, a second suspend as `Prepared`; a failed open of the rebuilt Original
     still rolls back to the retained HLS. A trial that is `Starting` or `AwaitingFrame` is refused.
+- **An HLS hold needs a producer that can refill.** The presentation tick consumes the
+  worker request but skips every begin trigger at video EOF or while either queue is parked.
+  A segment queued without audio packets advances audio coverage to its end. Only a segment
+  with no active audio stream selects the video-only decoder prime. A declared audio stream
+  still needs accepted audio during a gap. Progressive playback infers the lane from real media.
 - **A starved direct-play (progressive) stream at Quality=Original is HELD and reads Buffering, like
   a starved HLS one** (`feed_pump::maybe_begin_rebuffer`; the pump passes the Feed a
   `HoldRoute` built from `route::uses_hls_transport`, `is_preview` and `is_progressive_original`).
@@ -479,7 +526,20 @@ something.
   the demuxer is done and while a video or audio queue is at its byte cap (the hold's own release is
   already true: it would Pause and Play in one tick); a non-1x rate disarms only the clock-debt arm (the position then
   advances at the rate, not at the wall), because a stopped clock is a stopped clock at any rate.
-  After any of these the debt arm judges nothing until the position has moved 2 s past where the
+  Neither arm begins a hold with a pending head beyond the feed-ahead budget or while the
+  watchdog awaits progress after a burst. The debt arm keeps sampling eligible callbacks.
+  The watchdog can still act at the queue cap and EOF. After a picture, outside Pause, prime, seek and landing,
+  three seconds of native clock silence allow one tick of live priming on the running clock.
+  Three such ticks without position progress and another silent interval raise DemuxIoFailed.
+  Video that jumps back beyond the reorder window needs a key and half a second of stale timestamps
+  before both lanes rebase together. The retained video replays from that key through normal Feed.
+  Audio can arrive at the jump first. Its stale head waits for video to confirm the jump or
+  pass the old audio mark by half a second to allow for unequal track ends. A disproved key
+  lets matching stale audio drop as soon as video passes the mark. Isolated drops are logged
+  on the first and then periodically. If the audio queue parks the reader and video has no input left, the
+  feeder logs and drops audio to unblock the reader. Only audio already pending or queued at
+  confirmation is screened for an old tail.
+  After a clock restart the debt arm judges nothing until the position has moved 2 s past where the
   clock restarted (`clock_debt::DEBT_SETTLE_NS`): a first Play, a seek's, a hold's or a Resume's
   Play runs behind the wall for a few callbacks while the pipeline spins up, and an in-place seek
   deep in a film was held 124 ms past its keyframe for exactly that
@@ -623,10 +683,9 @@ something.
   the play in flight, and the recovery below never waits for it: it rebuilds from the attempt's own
   narrowed `start`. Under Force Direct Play a row in force refuses before any Load: the Forced audio
   gate (`route/plan.rs`, `ForcedFailure::Audio`) reads the attempt's start value, so the read-out
-  names the codec and offers Switch to Auto. **A row is applied only on facet-clean proof** (S2a, #1046):
-  a NAMED refusal
-  (`num=200`, the stall) applies at once (its row has no `proofs`), but the DTS 601 of #695 names no
-  codec, so it is learned the other way. The machine's facet flight lands (`FlightLanded` carries the
+  names the codec and offers Switch to Auto. **Learning a refusal** (S2a, #1046)
+  depends on the evidence. A named refusal (`num=200`) applies at once (its row has no `proofs`).
+  A silent stall and the DTS 601 of #695 require two clean rescues. The machine's facet flight lands (`FlightLanded` carries the
   `/decision` lanes, `route::plan::decision_lanes`), and only a flight of an AUDIO facet whose AUDIO lane is `Transcode`
   and whose VIDEO lane is `Copy`/`DirectPlay` (`recovery::proves`) is `Proving`, unless the request
   already showed a picture (a request that played the facet natively proves nothing about it: the
@@ -644,9 +703,57 @@ something.
   machine (`recovery.rs`, owned by `PlaybackSession::recovery`, driven by `pump.rs`'s
   `drive_open_recovery`) records a refusal that names natively fed audio and picks its rung in the SAME
   step (`ConfirmRefusal` then the ladder's effect; there is no confirmation state to wait in).
+  **A relayed play is ruled on before the ladder** (`OpenFacts::relayed`, `route::is_relayed`): its
+  bytes are the PC shader relay's, so no rung that asks the server to convert the original applies.
+  A stream HTTP 410 means the session is gone. Once per request, `RecoveryEffect::ReopenRelay`
+  asks the relay again at the playhead without a notice. A second 410 or any other failure,
+  before or after the first picture, takes `RecoveryEffect::NextPlayer`. Both return to `Opening`
+  and skip the codec-probe retry. The pump
+  releases the Engine (`stop_for_replacement`) and leaves the adapter's released-attempt notice, the
+  slot a failed Experimental play uses (`PlayerAdapter::hand_off_released_relay`), and the app's drain
+  continues the same request through `route::retry_failed_uri_after_release`'s relay branch.
+  A reopen keeps the admitted relay recipe (`ReopenCurrent`). Only a fallback has the
+  relay spent for the request (`BackendPolicy::relay_failed`; Experimental too under the "Standard"
+  fallback), at the playhead (else the request's resume), with the viewer's pause, tracks and speed,
+  and one notice a request (`route::take_relay_notice`, raised as the TV toast). Its reader gives a
+  silent source up sooner (`plx_play_feed::SourceBudget::RELAYED`: 8 s, one reopen with another
+  8 s including connection and headers; only video queued since the reopen renews it). The watch
+  (`route::relay_starved`, sampled in `pump_frame` ahead of the constructor gate) is one Engine's:
+  it runs from the first started pump tick of a physical attempt, including the wait for the
+  constructor, and a new attempt (a reload, the return from an app switch) starts it over. It
+  allows 20 s for a first picture excluding a viewer's pause. Then it allows 8 s of Buffering
+  without bytes or a growing playable queue, or 20 s of Buffering in any minute. A hold whose
+  queue grows every frame is exempt from both Buffering limits. A seek in flight (Seeking) is not
+  sampled; once it has settled, Buffering with no frame yet is judged by the same rules as any
+  other hold (bytes received and playable queue): 8 s of silence or 20 s in a minute hand it on,
+  a queue that grows every frame is exempt, a trickle without a picture is not. A bound that passes while the Load thread has not
+  returned does not tear the Engine down (that teardown would join the Load on the frame
+  thread): the pump raises the feed's Load-timeout flags (`FeedCommand::NoteFailure`) and the
+  next frame's `load_failed` branch hands the play on, parking the Load. The app's loop pumps
+  only a started play. A re-plan that lands over a live Feed keeps that Feed addressed, so
+  the loop continues to pump it while the replacement prepares its resume.
+  **A relay disconnect during replacement belongs to the outgoing play.**
+  `route::relayed_play_replaced` checks the current play while the resolve is pending and the
+  held outgoing play after landing, until teardown. A preset pick can close the old source
+  immediately. Running the new request's fresh recovery ladder on that failure would call
+  `fail_engine_for_good`. Instead, `recover_failed_open` answers `OpenRecoveryRun::Flying`
+  and holds the connecting state without a relay notice, fallback or Error
+  (`relay_handoff_pump_tests.rs`).
   **The ladder** (the order of `OpenRecovery::decide`): (1) a pending Original trial's
   rollback, which narrows the attempt first by the facet the refusal named, because its rebase, the next
-  retry and a quality change must plan from the narrowed value; (2) under Forced Direct Play, the
+  retry and a quality change must plan from the narrowed value. Next, a source failure after a
+  picture on a library play (including Forced Direct Play) retries the same route at the intended
+  playhead at 0, 2, 5, 10 and 20 seconds. Both this retry and relay release use an unresolved
+  seek's target, then the reported clock after landing, even during Buffering. Direct plays reload locally. Progressive and HLS server
+  sessions use the recovery flight to rebuild the same contract. The replacement's first picture
+  stops the timer. A repeat failure before the playhead advances more than one second past the
+  original failure keeps the original deadline and spent tries. A later failure or a new
+  in-place seek on the recovered Engine gets a fresh budget.
+  During the outage the pump defers a subtitle reader failure. Replacing the Engine
+  retires the old reader and its failure without forcing a server burn. A new reader's
+  failure is actionable after the replacement picture.
+  At 30 seconds the read-out wins even over an outstanding flight. The
+  relay, live channels and previews retain their own rules. Otherwise (2) under Forced Direct Play, the
   app-decode rung (6) for a track of at most two channels, else the read-out (a forced play is never converted, and the app never
   mixes a surround source down for it); (3) the **facet rung**, for a refusal that names the
   pipeline (`type=18` of ANY number, or the stall; not a Load timeout or a source failure) of an
@@ -699,7 +806,7 @@ something.
   after type=18 num=601`), whose Load declares the PCM and so is planned the audio stack's PCM lead like any other PCM Load
   (`plx_play_feed::native_executor::load_audio`); a surround track it takes is labelled "played in stereo" in the track menu. It never proves a facet, and a flight after an app-decoded refusal
   never does either (`unprovable`); it flies no flight and so has no rescue to report (`ReportRecovered` names a flight's
-  rung). A remux or transcode route and a refused app decode go on to (5) or the read-out. A rebuild rung for a refused remux or
+  rung). A remux or transcode route and a refused app decode go on to (5) or the read-out. A rebuild rung for a pre-picture refusal of a remux or
   transcode, and a resolve-time `PlayVerdict::Server` refusal, are not covered;
   (7) the read-out.
   The facet and both-facets rungs together are bounded by `MAX_RECOVERY_FLIGHTS` (2) per request, the facet rung runs once, and the
@@ -736,12 +843,13 @@ something.
   `pump` returns before the ladder (`settled_by_foreground`) and `ForegroundLifecycle` settles it as
   #1018's retry (`Prepared`, the Engine retired). A fresh play's synchronous refusal has no
   lifecycle behind it and stays the ladder's. A
-  silent stall is learned too (`play-feed/src/native_stall.rs`, checked in the pump): for surround native Opus
+  silent stall triggers recovery too (`play-feed/src/native_stall.rs`, checked in the pump): for surround native Opus
   (`channels > 2`) and any-width native DTS (`channels > 0`), with Load returned, feeding open
   (`feed_open && !seek_holding && !landing_held`, where `feed_open` requires `eng.stage >= Stage::Playing && FEED_TX.feed_allowed()`), no picture, both AU queues holding data and no
   audio AU accepted for `NATIVE_AUDIO_STALL_MS` (4 s; a slow server has empty queues, and waiting for `loadCompleted` in `Loading` or paused startup/seek holding keeps `feed_open` or `!seek_holding` false so healthy DTS sets never false-fire),
-  the stall is learned and recovered like `type=18` (`LoadRefusal::Stalled`), and never after the first
-  picture. A stall of a combination the attempt already lacks takes the next rung (for a manual Original
+  the pump takes the watchdog edge once (`Evidence::Stall`) and recovers this play
+  (`LoadRefusal::Stalled`). The watchdog stops after the first picture. A stall alone writes
+  nothing. Force Direct Play cannot earn a server conversion proof and may stall again on each play. A stall of a combination the attempt already lacks takes the next rung (for a manual Original
   the both-facets encode while the source's video is still fed and not yet excluded, else the read-out);
   it used to return from the watchdog with nothing done and leave the viewer on "Buffering..." for good
   (TV run G, 2026-10-26). Garbled playback (no stall, no event) still needs a static row. The event log
@@ -754,8 +862,8 @@ something.
   e.g. `6.5.3-47`). The static rows are keyed on the codename and are not forgotten.
   Debug switches (debug builds, files under `/tmp/<app id>/`, read at app start):
   `plxnative-nativeaudiowide` ignores the last two layers; with `plxnative-nativeaudiolearn` beside it
-  the exclusions stay ignored but refusals are learned and applied (the demo: a stall, a learned row,
-  an automatic server-converted replay); `plxnative-nativeaudioforget` applies no learned row this run
+  the exclusions stay ignored but refusals are learned and applied (the demo uses two clean stall rescues
+  before an automatic server-converted replay); `plxnative-nativeaudioforget` applies no learned row this run
   (the request in flight still converts). `plxnative-refuse601` publishes the
   firmware's `type=18 num=601` through `sf_on_event` once per play request, after the Load returned and
   before a picture (`pump.rs`'s `inject_refuse601`; the file is read only inside that open window, once
@@ -838,9 +946,9 @@ something.
   sink pts also carries the PCM lead of the next bullet, added after the division).
   A speed change is a seek to the viewer's own position marked with the readout's `rate_reload`, and while the speed is not
   1x every direct-play seek reloads in every mode (`pump::seek_must_reload`). The readout's `play_rate_permille` is
-  the rate the session OFFERS its next Load (`session_rate_for` lowers it to 1x when the playback does not offer
-  the pick; the viewer's intent is the session's `requested_rate_permille` and survives that) and persists across
-  reloads; `applied_rate_permille` is the current pipeline's and is reset by `reset_session`. The feed throttle's run-on reads the applied one (`FeedPace::reference_at`).
+  the rate the session offers its next Load. When the Feed cannot carry the pick, `session_rate_for`
+  returns both the offer and `requested_rate_permille` to 1x and queues a single Normal notice.
+  A later route can offer speed again. The selected rate persists across other reloads, while `applied_rate_permille` is the current pipeline's and is reset by `reset_session`. The feed throttle's run-on reads the applied one (`FeedPace::reference_at`).
 - **A Load that declares `"audio":"PCM"` on one of LG's audio stacks has its audio fed later than the
   picture it belongs with, by an amount the stack decides; a set with no lead (`adecsink` on 2016/2017, not
   determined; Realtek; MStar; an unknown stack) gets none at all** (#1086, #1088, #1092, #1093; FLAC and every other app-decoded codec (a DTS the app decodes under the lossy gate
@@ -991,6 +1099,17 @@ something.
   `plx_play_feed::seek::select_seek_mode_for_load` at every Load, the `/tmp/plxnative-seekmode` dev trigger
   `native|segment|reload` wins): the demuxer is `av_seek_frame`d to the target, then on the first
   post-seek keyframe `feed_stream` re-anchors the pipeline — no reload/decoder re-init.
+  Progressive video AUs carry the physical seek epoch. An older push can finish after the
+  flush, even at a plausible PTS. Only the current epoch anchors, however long the GOP.
+  Unmarked producers retain the bounded 6 s ahead / 30 s behind check (240 drops).
+  A missing landing gets two timed retries. A negative in-place `av_seek_frame` result
+  skips those retries and the watchdog requests a fresh Load at the next eligible tick.
+  For a pictured direct library play, that watchdog reload uses the source retry ladder,
+  including when a healthy source merely ran out of timed retries. The retry log alone
+  does not establish a network outage.
+  The in-place flush cleared the frame count, but the Engine's `seen_frame` still proves the
+  earlier picture. A failed replacement can retry even before its own first picture.
+  HTTP 410 still goes through session recovery. Initial Load and resume use epoch zero.
   `Segment` (webOS 4.x) is Kodi-style: pump `flush()`, then `setTimeToDecode` + `sendSegmentEvent`
   through decompile-derived private offsets. `NativeSeek` (`VP_EXPORTED`, webOS 5+, issue #568; and a
   known webOS 3 release on the ACB plane, `plx_play_feed::seek::old_abi_seek_tested`) is
@@ -1003,7 +1122,11 @@ something.
   watchdog goes straight to `reload_at` in `Reload` mode, and a flushed keyframe in a non-`Segment`
   mode anchors nothing: the private Segment offsets never run on webOS 5+), and latches
   `native_seek_refused` so the reload's fresh session stays `Reload` for the rest of THAT playback;
-  a fresh play (`start_bufferfeed_tracked` with no live Engine) clears the latch. `Reload`
+  a new play clears the latch (`FeedCommand::BeginPlayback`): `start_bufferfeed_tracked` with no live Engine,
+  and the reload door's replacement of one (the start that finds its landing still holding the play it
+  replaced, `route::ReplacedPlay`, whatever its origin: a declined landing's retry is a recovery's), whose
+  route is new; only `reload_at`,
+  which reaches `start_bufferfeed_for` directly, keeps it. `Reload`
   (the fallback of both, every other layout-unknown library, and a set with no video plane) is a
   fresh `Load` per seek. Otherwise the mode is
   re-selected per session. The evidence is in `docs/webos5-port.md` ("The public `Seek`"). A transcode seek instead
@@ -1014,7 +1137,11 @@ something.
   (its replacement stopped, the encoder on screen untouched) and the next flight flies at the
   newest target. The COLD RESUME of a freshly resolved transcode (a saved `viewOffset`) is a flight
   too, `begin_resume` / `land_resume`: it owns the start transaction the landing left `Prepared` (a
-  `FlightOwner::Recovery` — a start's route being rebuilt, with no Engine), the start stays owed
+  `FlightOwner::Recovery` — a start's route being rebuilt; ordinarily no Engine exists while it flies.
+  The exception is the reload door's re-plan landing as a transcode, which flies over the live Engine
+  it will replace: the Rebase is held for the successor (`rebase_resumed_transcode`), and that Engine's
+  pump still runs and waits on the flight but never takes a resume's landing, so do not read "resume
+  flight" as "no pump"), the start stays owed
   (`player::state` answers `Resolving` through `route::engineless_flight_outstanding`;
   `play_pending()` is already false by then), and the app loop's drain starts the Load when it lands
   (`finish_landed_play`). So is the FOREGROUND restore's resume of a parked transcode: the
@@ -1141,7 +1268,19 @@ something.
   `player/lifecycle.rs`, its drivers (`drive_foreground` and the `poll_`/`park_` fns) are
   `player/foreground.rs`, and the transport-pause contract is `player/transport.rs`; `app::lifecycle`
   re-exports all three; details in the `docs/agent-reference.md` gotchas): OS
-  background suspends the active backend preserving the session. Foreground tracks one exact start
+  background suspends the active backend preserving the session. A started play with a
+  known duration queues `paused` at the intended position on the stop worker. Its fence
+  orders the next reporter behind it. The first `ParkTick` at or after 15 minutes, including
+  one delivered on wake before the frame pump, expires that session. The ordered stop
+  uses the saved sample even though the Engine is gone. The visit keeps its request and
+  clock intent for a fresh resolve at the exact position. A park whose restore Load was refused
+  or failed (`Prepared`) carries no session and has no such deadline: it waits for the viewer's
+  return, which retries the Load on the prepared route, or exit. A shorter park keeps the ordinary
+  restore and its playing rewind. A first resolve interrupted before a route exists
+  parks its request instead. The foreground claim resolves it again at its exact target
+  or exits Player if the request is refused. With overlapping resume workers, publication
+  keeps the newer flight's answer even if the suspended worker finishes last.
+  Foreground tracks one exact start
   attempt at a time, follows reducer-approved superseding or rollback attempts, retries an exact
   failure without repeating route preparation, and sends the addressed Play goal after readiness.
   Feed additionally arms its native hold before a paused restore Load and opens that hold after

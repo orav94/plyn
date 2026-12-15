@@ -15,7 +15,7 @@
   "widgets.tracks.subtitles": "字幕",
   "widgets.tracks.unknown": "未知",
   "widgets.tracks.off": "关",
-  "widgets.tracks.forced_only": "仅强制",
+  "widgets.tracks.forced_only": "Forced only",
   "widgets.tracks.mono": "单声道",
   "widgets.tracks.stereo": "立体声",
   "widgets.tracks.original": "原声：{language}",
@@ -261,5 +261,7 @@
   "widgets.live.next_at": "下一节目 {time}",
   "widgets.live.entry_none": "没有频道 {number}",
   "widgets.live.entry_more": "另有 {count} 个 · ▲ ▼ 滚动",
-  "widgets.live.playing": "播放中"
+  "widgets.live.playing": "播放中",
+  "widgets.spoiler.summary_hidden": "Description hidden until watched",
+  "widgets.tracks.sub_remembered_note_movie": "The subtitles you chose for this movie can’t be shown with this video."
 }

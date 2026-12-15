@@ -795,16 +795,8 @@ pub(crate) fn request_loaded_hero_with(
     let resume = |default_resume: i64| offset_ns.map_or(default_resume, |ns| ns.max(0));
     let (started, resume_ns) = if d.kind == "show" || !d.seasons.is_empty() {
         let ep = d.play_episode()?;
-<<<<<<< HEAD
         let resume_ns = resume(plx_data::metadata::resume_ns(ep.resume_ms, ep.dur_ms));
-        (request_episode_with(ps, meta, &d, ep, None, play_queue_id, resume_ns), resume_ns)
-||||||| cd41566e9
-        let started = request_episode_with(ps, meta, &d, ep, None, play_queue_id);
-        (started, plx_data::metadata::resume_ns(ep.resume_ms, ep.dur_ms))
-=======
-        let started = request_episode_with(ps, meta, &d, ep, version, play_queue_id);
-        (started, plx_data::metadata::resume_ns(ep.resume_ms, ep.dur_ms))
->>>>>>> 2e30bc15e
+        (request_episode_with(ps, meta, &d, ep, version, play_queue_id, resume_ns), resume_ns)
     } else {
         let resume_ns = resume(plx_data::metadata::resume_ns(d.resume_ms, d.dur_ms));
         let started = if let Some(pq_id) = play_queue_id.filter(|&id| id > 0) {
@@ -1737,20 +1729,9 @@ pub(crate) fn finish_playback(
     player.session.finish_metric_request(
         plx_media::player::attempt_metrics::RequestOutcome::Ended);
     pa.sync_request_metrics(&mut player.session);
-<<<<<<< HEAD
-    if plx_media::route::next_episode_mode() != plx_media::route::NextEpisodeMode::Off
-        && play_up_next(&mut player.session, pa, NextReason::Finished, HUD_LINGER_MS, pages, bridge)
-    {
-        return true;
-||||||| cd41566e9
-    if plx_media::route::next_episode_mode() != plx_media::route::NextEpisodeMode::Off
-        && play_up_next(&mut player.session, pa, HUD_LINGER_MS, pages, bridge)
-    {
-        return true;
-=======
     if plx_media::route::next_episode_mode() != plx_media::route::NextEpisodeMode::Off {
         let had_nav = pages.has_pending_navigation();
-        match play_up_next_inner(&mut player.session, pa, HUD_LINGER_MS, pages, bridge) {
+        match play_up_next_inner(&mut player.session, pa, NextReason::Finished, HUD_LINGER_MS, pages, bridge) {
             UpNextOutcome::Started => return true,
             UpNextOutcome::GateBlocked(keep_sid) => {
                 stop_player_resources_keeping(player, pa, repause_at, pages, Some(keep_sid));
@@ -1761,7 +1742,6 @@ pub(crate) fn finish_playback(
             }
             UpNextOutcome::NoNext => {}
         }
->>>>>>> 2e30bc15e
     }
     if plx_media::player::server_stop_applies(&player.session) {
         return false;
@@ -1815,7 +1795,6 @@ pub(crate) fn activate_ctrl_row(
     }
 }
 
-<<<<<<< HEAD
 pub(crate) enum NextReason {
     Finished,
     Viewer,
@@ -1833,39 +1812,6 @@ impl NextReason {
     }
 }
 
-/// Return false when nothing is queued or the handoff is refused. Stop the
-/// outgoing engine here because a live engine prevents its successor starting.
-/// A viewer press or normal completion finishes the item. For a countdown, check the latest
-/// position against the marker that raised the tile or the normal end tail.
-/// The stop takes this flag before the replacement overwrites the item IDs.
-pub(crate) fn play_up_next(
-||||||| cd41566e9
-/// Start the queued episode. Returns false when there is nothing queued (a movie, or the
-/// last episode), which is the caller's cue to leave the player.
-///
-/// It stops the outgoing session ITSELF rather than trusting each call site to: three
-/// paths reach here (EOS, Skip Credits on a `final` marker, and OK on the HUD tile while
-/// the credits are still rolling) and in all three an Engine is live — `start_bufferfeed`
-/// no-ops while one is, so skipping the stop would silently fail to advance. The stop is
-/// also what posts the `state=stopped` timeline, which the server commits the watched state from
-/// only when the stop lands past its own threshold; below it the stop also scrobbles the item
-/// (`PlaybackSession::finished`, armed here). It must happen BEFORE requesting the replacement
-/// through `queue_transport`: teardown reads the outgoing item's session ids and clears the URL,
-/// both of which the new plan is about to overwrite.
-pub(crate) fn play_up_next(
-=======
-/// Start the queued episode. Returns false when there is nothing queued (a movie, or the
-/// last episode), which is the caller's cue to leave the player.
-///
-/// It stops the outgoing session ITSELF rather than trusting each call site to: three
-/// paths reach here (EOS, Skip Credits on a `final` marker, and OK on the HUD tile while
-/// the credits are still rolling) and in all three an Engine is live — `start_bufferfeed`
-/// no-ops while one is, so skipping the stop would silently fail to advance. The stop is
-/// also what posts the `state=stopped` timeline, which the server commits the watched state from
-/// only when the stop lands past its own threshold; below it the stop also scrobbles the item
-/// (`PlaybackSession::finished`, armed here). It must happen BEFORE requesting the replacement
-/// through `queue_transport`: teardown reads the outgoing item's session ids and clears the URL,
-/// both of which the new plan is about to overwrite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UpNextOutcome {
     Started,
@@ -1874,7 +1820,6 @@ enum UpNextOutcome {
 }
 
 fn play_up_next_inner(
->>>>>>> 2e30bc15e
     ps: &mut plx_media::route::PlaybackSession,
     pa: &mut plx_media::player::adapter::PlayerAdapter,
     reason: NextReason,
@@ -1898,11 +1843,14 @@ fn play_up_next_inner(
                 resume_ms: u.resume_ms, dur_ms: u.dur_ms, ..Default::default()
             }
         });
+    // A countdown must still be on its final credits marker or the normal end tail.
+    // Carry the same decision through consent without finishing a blocked play.
+    let set_finished = reason.marks_watched(ps);
     if !super::run::admit_door_play(pages, false, crate::app::clock::now(), || {
         Some(super::PendingExtensionPlay::QueueRow {
             row: row.clone(),
             hud_ms,
-            set_finished: true,
+            set_finished,
         })
     }) {
         return UpNextOutcome::GateBlocked(row.sid);
@@ -1914,24 +1862,7 @@ fn play_up_next_inner(
     // category this app's Data Safety declaration answers "Not collected" to. `eventlog::scrub` is a
     // backstop for shapes like this; not writing it is the mechanism.
     log(&format!("up next: S{}E{} rk={}", u.season, u.index, u.rk));
-<<<<<<< HEAD
-    ps.finished = reason.marks_watched(ps);
-    if let Some(row) = plx_media::route::queue_neighbor(ps, plx_media::route::QueueStep::Next)
-        .filter(|row| row.rk == u.rk) {
-        return queue_transport::play(ps, pa, row, hud_ms, pages, bridge);
-||||||| cd41566e9
-    // Leaving for the next episode is finishing this one: a stop below the server's watched
-    // threshold scrobbles it, one past the threshold is the server's to count. `queue_transport::play`'s
-    // stop takes the flag (`route::scrobble_stop`).
-    ps.finished = true;
-    if let Some(row) = plx_media::route::queue_neighbor(ps, plx_media::route::QueueStep::Next)
-        .filter(|row| row.rk == u.rk) {
-        return queue_transport::play(ps, pa, row, hud_ms, pages, bridge);
-=======
-    // Leaving for the next episode is finishing this one: a stop below the server's watched
-    // threshold scrobbles it, one past the threshold is the server's to count. `queue_transport::play`'s
-    // stop takes the flag (`route::scrobble_stop`).
-    ps.finished = true;
+    ps.finished = set_finished;
     if queue_transport::play_admitted(ps, pa, row, hud_ms, pages, bridge) {
         UpNextOutcome::Started
     } else {
@@ -1939,15 +1870,18 @@ fn play_up_next_inner(
     }
 }
 
+/// Stop the outgoing session before requesting its successor. A live engine
+/// prevents its successor starting, and the stop consumes the outgoing IDs.
 pub(crate) fn play_up_next(
     ps: &mut plx_media::route::PlaybackSession,
     pa: &mut plx_media::player::adapter::PlayerAdapter,
+    reason: NextReason,
     hud_ms: u32,
     pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
     bridge: &mut super::bridge::Bridge,
 ) -> bool {
     let had_nav = pages.has_pending_navigation();
-    match play_up_next_inner(ps, pa, hud_ms, pages, bridge) {
+    match play_up_next_inner(ps, pa, reason, hud_ms, pages, bridge) {
         UpNextOutcome::Started => true,
         UpNextOutcome::NoNext => false,
         UpNextOutcome::GateBlocked(keep_sid) => {
@@ -1955,7 +1889,6 @@ pub(crate) fn play_up_next(
             finalize_gate_blocked_player(pages, had_nav);
             false
         }
->>>>>>> 2e30bc15e
     }
 }
 
@@ -2379,7 +2312,13 @@ pub(crate) unsafe fn key_play(
         &mut PlayerForegroundActuator { pa, repause_at },
     );
     if let ForegroundActivation::Resolve { resume_ns, clock, kind } = activation {
-        if !resolve_parked_request(ps, bridge.metadata_mut(), resume_ns, clock, kind) {
+        if resolve_parked_request(ps, bridge.metadata_mut(), resume_ns, clock, kind) {
+            // The extension may have replaced Player during an interrupted or expired park.
+            if was_off_player {
+                enter_player(pages, bridge, Origin::Here, None);
+                bridge.seed_player_hud(HUD_LINGER_MS);
+            }
+        } else if !was_off_player {
             return_from_player(pages);
         }
     } else if matches!(activation, ForegroundActivation::Launched) {

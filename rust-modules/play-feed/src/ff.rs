@@ -1975,20 +1975,14 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
                     let cut = cs
                         .body_failure()
                         .is_some_and(|f| matches!(f.rc, 18 | 55 | 56 | 92));
-<<<<<<< HEAD
-                    let inside = s.off >= 0 && (s.size < 0 || s.off < s.size);
-                    if direct_play && cut && inside && s.heal.take_for_body(s.off, s.observer.as_ref()) {
-||||||| cd41566e9
-                    let inside = s.off >= 0 && (s.size < 0 || s.off < s.size);
-                    if direct_play && cut && inside && s.heal.take(s.off) {
-=======
                     // A known length, still inside it. An unsized body is a progressive transcode
                     // (`start.mkv`): PMS answers a Range with 200 and starts another transcoder on
                     // the same session (#1329). The socket arm already refuses that cut
                     // (`may_heal_at_offset`). Mark the heal failed without sending the GET; the
                     // player stops the session the reopen would have restarted.
-                    if direct_play && cut && curl_cut_may_reopen(s.size, s.off) && s.heal.take(s.off) {
->>>>>>> 2e30bc15e
+                    if direct_play && cut && curl_cut_may_reopen(s.size, s.off)
+                        && s.heal.take_for_body(s.off, s.observer.as_ref())
+                    {
                         if cs.seek(s.off) {
                             continue;
                         }
@@ -2182,20 +2176,7 @@ pub extern "C" fn seek_cb(op: *mut c_void, offset: i64, whence: c_int) -> i64 {
                     Err(_) => false,
                 }
             }
-<<<<<<< HEAD
             // The curl source checks the requested range itself.
-            Src::Curl(cs) => cs.seek(target),
-||||||| cd41566e9
-            // `curlio` REFUSES a Range the server answered with a 200, where `stream.rs` accepts
-            // any 2xx. That is the one behavioural difference between these two arms, and it is
-            // deliberate: bytes from the head of the file, delivered as though they were the bytes
-            // at `target`, are corruption that looks like success.
-            Src::Curl(cs) => cs.seek(target),
-=======
-            // `curlio` REFUSES a Range the server answered with a 200, where `stream.rs` accepts
-            // any 2xx. That is the one behavioural difference between these two arms, and it is
-            // deliberate: bytes from the head of the file, delivered as though they were the bytes
-            // at `target`, are corruption that looks like success.
             // An unsized body that already died is a progressive transcode. libavformat heals a
             // read error by calling this, and the GET would start a second transcoder on the
             // session in the URL. Refuse before the request; the failure is recorded so the
@@ -2208,7 +2189,6 @@ pub extern "C" fn seek_cb(op: *mut c_void, offset: i64, whence: c_int) -> i64 {
                     cs.seek(target)
                 }
             }
->>>>>>> 2e30bc15e
             Src::Idle => false,
         };
         if let Some(cs) = hopped_to_tls {
