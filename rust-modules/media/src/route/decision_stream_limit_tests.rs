@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-const STREAM_LIMIT_BODY: &[u8] = br#"{"MediaContainer":{"generalDecisionCode":2007,"generalDecisionText":"Maximum number of simultaneous streams for this user"}}"#;
+pub(super) const STREAM_LIMIT_BODY: &[u8] = br#"{"MediaContainer":{"generalDecisionCode":2007,"generalDecisionText":"Maximum number of simultaneous streams for this user"}}"#;
 
 #[derive(Default)]
 struct OneSlotState {
@@ -784,5 +784,69 @@ fn delayed_async_stop_after_back_recovers_via_one_shot_2007_retry() {
 
     let (reqs, codes) = pms.finish();
     assert_eq!(codes, vec![2007, 1000], "expected initial 2007 then 1000 retry: {reqs:?}");
+    cleanup_all(&mut ps);
+}
+
+#[test]
+fn stream_limit_retry_fences_the_abandoned_pms_stop_but_not_the_discarded_relay_close() {
+    use crate::route::{RelayAccepted, RelayAnswer, RelayNotOffered, RelayOpenRequest, RelayOpener, RelayOutcome, RelayPort};
+    use plx_plex::plex::session::{RelayCache, RelayPreset};
+
+    struct ObserveClose(std::sync::mpsc::Sender<(String, bool)>);
+    impl RelayOpener for ObserveClose {
+        fn open(&self, _: &RelayOpenRequest) -> RelayAnswer {
+            RelayAnswer::Accepted(RelayAccepted {
+                sparse: None,
+                session: "discarded".into(),
+                url: "http://fixture.invalid/stream.mkv".into(),
+                width: 1920,
+                height: 1080,
+                preset: "A".into(),
+            })
+        }
+
+        fn close(&self, _: &str, id: &str) {
+            self.0.send((id.into(), wait_resolve_workers_for_test(Duration::ZERO))).unwrap();
+        }
+    }
+
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let pms = OneSlotPms::start(Some("probe"), Duration::ZERO, false, true);
+    let mut env = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(),
+        pms.sid, "rk-probe");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let port = RelayPort::new(Arc::new(ObserveClose(tx)));
+    port.open(&RelayOpenRequest {
+        base_url: "http://fixture.invalid".into(),
+        server: "one-slot-pms".into(),
+        part: "/library/parts/1/1/file.mkv".into(),
+        start_ms: 0,
+        cache: RelayCache::Window,
+        ahead_s: 600,
+        client: "fixture".into(),
+        psid: "probe".into(),
+        preset: RelayPreset::Auto,
+    });
+    let discarded = RelayOutcome::NotOffered(RelayNotOffered::Audio);
+    let plan = Plan {
+        sid: pms.sid,
+        sess: "probe".into(),
+        relay: Some(discarded.clone()),
+        relay_closes: port.take_accepted(),
+        verdict: Some(PlayVerdict::Server("limit".into(),
+            DecisionCodes { general: Some(DECISION_STREAM_LIMIT), transcode: None })),
+        ..Default::default()
+    };
+    assert!(is_stream_limit_refusal(&plan));
+    retire_stream_limit_probe(&mut env, plan);
+    pms.wait_until_request("abandoned probe stop", |lines| lines.iter().any(|s| s.contains("/stop?")));
+    assert!(!wait_resolve_workers_for_test(Duration::ZERO), "non-live PMS stop is still held");
+    assert!(rx.try_recv().is_err());
+    pms.release_holds();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), ("discarded".into(), true));
+    assert_eq!(env.relay_before_stream_limit, Some(discarded));
+    let (requests, _) = pms.finish();
+    assert_eq!(requests.iter().filter(|s| s.contains("/stop?")).count(), 1);
     cleanup_all(&mut ps);
 }
