@@ -2745,6 +2745,13 @@ mod folded_tests {
                 ), None);
                 let watch = combined.index_of(&MoreRow::Act(Action::OpenWatchParty));
                 assert_eq!(watch.is_some(), n + count <= 3, "{n} folded, {count} relay");
+                let switch = combined.index_of(&MoreRow::Act(Action::ToggleRelay)).expect("the switch");
+                if let Some(watch) = watch {
+                    let speed = combined.index_of(&MoreRow::OpenSpeed).expect("the speed row");
+                    assert_eq!(watch, speed + 1);
+                    assert!(watch < switch);
+                }
+                assert_eq!(combined.index_of(&MoreRow::OpenRelayPreset), (count == 2).then_some(switch + 1));
                 let height = formula + count as f32 * RELAY_ROW_H + if watch.is_some() { ROOM_ROW_H } else { 0.0 };
                 assert_eq!(combined.table.measured_height(), height);
                 assert!(height <= root_need_h(n, count));
