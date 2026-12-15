@@ -2874,9 +2874,9 @@ mod extension_door_tests {
             sid: server, page, rk,
         }) if server == sid && page == "show" && rk == "season"));
 
-        let ticket = Ticket::settled_for_test(Some(plx_plex::plex::PlayQueueResult {
-            id: 42, ..Default::default()
-        }));
+        let mut queue = plx_plex::plex::PlayQueueResult::default();
+        queue.id = 42;
+        let ticket = Ticket::settled_for_test(Some(queue));
         wait = Some(MenuPlayAwait::for_shuffle(sid, "show".into(), ticket.clone(), 1000, 2));
         {
             let _gate = crate::app::run::ExtensionGateGuard::enter(&mut ext, &mut pending);
