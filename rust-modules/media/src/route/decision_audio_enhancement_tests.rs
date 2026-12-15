@@ -4684,6 +4684,44 @@ fn embedded_pick_from_a_live_burn_rebuilds_into_the_remux() {
 }
 
 #[test]
+fn a_provisional_remux_burn_only_retires_local_drawing_on_acceptance() {
+    use flight_rig::FlightRig;
+
+    let mut ps = PlaybackSession::IDLE;
+    let rig = FlightRig::start(&mut ps, std::time::Duration::ZERO);
+    FlightRig::draw_embedded_subtitle(&mut ps);
+    ps.step_readout(crate::player::readout::ReadoutEvent::FactsIngested(
+        plx_playback_contract::feed::FeedRaw { side_reader_active: true, ..Default::default() },
+    ));
+    let log = plx_base::eventlog::with_private_log(|| {
+        assert!(adopt_remux_side_reader_transport_failure(&mut ps));
+        assert!(!ps.side_subs_refused, "a queued proposal is not an applied refusal");
+        assert_eq!(subtitle_presenter(&ps), SubtitlePresenter::ClientOverRemux);
+        let action = claim_route_action().expect("the queued burn");
+        assert!(matches!(
+            execute_retranscode_claim(&mut ps, &action, 60, -1, 0),
+            RetranscodeClaimDispatch::Pending,
+        ));
+        rig.wait_for("the provisional decision", |f| f.decisions() == 1);
+        assert!(rig.decision_requests()[0].contains("subtitles=burn"));
+        assert!(!ps.side_subs_refused, "the flight has not landed yet");
+        assert_eq!(subtitle_presenter(&ps), SubtitlePresenter::ClientOverRemux);
+        let before = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
+        assert!(!before.contains("the server burns the subtitle"), "{before}");
+        let (action, tail, ..) = await_landing(&mut ps, "the accepted burn");
+        assert_eq!(tail, ClaimTail::Retranscode);
+        assert!(settle(&mut ps, &action, tail));
+        assert!(ps.side_subs_refused);
+        assert!(matches!(subtitle_presenter(&ps), SubtitlePresenter::ServerBurn(_)));
+        assert_eq!(remux_burn_failure(&ps), None);
+        retire_superseded_encoder();
+        std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+    });
+    assert_eq!(log.matches(READER_BURN_LOG).count(), 1, "{log}");
+    assert_eq!(log.matches("the server burns the subtitle from here").count(), 1, "{log}");
+}
+
+#[test]
 fn a_provisional_remux_burn_reports_only_its_own_encoders_refusal() {
     use crate::player::recovery::RemuxBurnFailure::{ServerRefused, Transport};
     use flight_rig::FlightRig;
