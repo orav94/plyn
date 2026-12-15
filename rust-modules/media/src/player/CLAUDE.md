@@ -1273,9 +1273,10 @@ something.
   known duration queues `paused` at the intended position on the stop worker. Its fence
   orders the next reporter behind it. The first `ParkTick` at or after 15 minutes, including
   one delivered on wake before the frame pump, expires that session. The ordered stop
-  uses the saved sample even though the Engine is gone. A park whose restore Load was refused
-  (`Prepared`) carries no session and has no such deadline: it waits for the viewer's return or exit. The visit keeps its request and
-  clock intent for a fresh resolve at the exact position. A shorter park keeps the ordinary
+  uses the saved sample even though the Engine is gone. The visit keeps its request and
+  clock intent for a fresh resolve at the exact position. A park whose restore Load was refused
+  or failed (`Prepared`) carries no session and has no such deadline: it waits for the viewer's
+  return, which retries the Load on the prepared route, or exit. A shorter park keeps the ordinary
   restore and its playing rewind. A first resolve interrupted before a route exists
   parks its request instead. The foreground claim resolves it again at its exact target
   or exits Player if the request is refused. With overlapping resume workers, publication

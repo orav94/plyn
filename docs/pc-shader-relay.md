@@ -142,7 +142,7 @@ included, whatever the fallback setting says.
 - the relay has not already declined the request or exhausted its recovery;
 - not a trailer preview, not Live TV;
 - the profile did not turn the relay off for the show with the player menu's toggle
-  (`not offered (TurnedOffForShow)`), and either turned it on for the show or the title's library is
+  (`relay: not offered (turned off for this show)`), and either turned it on for the show or the title's library is
   one the profile selected (the server's `machineIdentifier` and the section key,
   `PlayingItem::library_section_id`);
 - SDR: not HDR and no Dolby Vision record;
@@ -223,10 +223,10 @@ A close after the full seven seconds uses the ordinary relayed reopen allowance.
   pauses encoding and preserves the cache. It has 700 ms to connect and 1000 ms in all.
   A park keeps the session for a short return. For a started play with a known duration the app
   queues a Plex `paused` report at the saved position. After 15 minutes parked, the next tick
-  or wake queues `stopped` there and closes the session. A park whose restore Load was refused has no such
-  deadline (`ForegroundState::Prepared` carries no session): it keeps the session until the viewer
-  returns or leaves the player. A return resolves again with that
-  position as `start_ms`. An open on the same port waits for an in-flight close to
+  or wake queues `stopped` there and closes the session. A return after that expiry resolves again with that
+  position as `start_ms`. A park whose restore Load was refused or failed has no such deadline
+  (`ForegroundState::Prepared` carries no session): it keeps the session until the viewer returns,
+  when the Load is retried on the prepared route, or leaves the player. An open on the same port waits for an in-flight close to
   return. A queued retirement skips the close while another open owns the same session,
   including a replay or a successful lost-session reopen.
 - **When the television stops reading**, the relay keeps the session. A paused player keeps its

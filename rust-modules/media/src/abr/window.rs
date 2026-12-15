@@ -1,9 +1,11 @@
 //! Finite acquisition-bag physics for the active HLS operating point.
 //!
 //! The live controller never treats `bytes / active_time` from a finite, demand-capped response as
-//! the path's unused capacity. For every completed acquisition `i` in the current finite
-//! operating-point episode, this module records only facts: end-to-end acquisition time `A_i` and
-//! playable media duration `D_i`. It then computes
+//! the path's unused capacity. For every completed acquisition `i` in the retained stretch of the
+//! current finite operating-point episode (live, the reserve-sized suffix that
+//! [`AcquisitionWindow::observe_live`] keeps; standalone replay keeps them all), this module
+//! records only facts: end-to-end acquisition time `A_i` and playable media duration `D_i`.
+//! It then computes
 //!
 //! ```text
 //! sustainable       <=>  Σ A_i <= Σ D_i
