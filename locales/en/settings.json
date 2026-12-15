@@ -968,7 +968,7 @@
     "description": "Explanation under the title of the Subtitle color picker. Styled (ASS/SSA) subtitles keep their own colors, but text they draw in plain white (the default ink) follows the chosen color; picture subtitles (PGS, VobSub) carry their own colors and a color choice such as yellow never reaches them; the gray choices dim every subtitle. The same control is the Color row on the Subtitles tab of the player's track menu."
   },
   "settings.playback.subtitle_background": {
-    "value": "Subtitle background",
+    "value": "Background",
     "description": "Stepper on the Subtitle style page for the dark box behind text subtitles."
   },
   "settings.playback.subtitle_background.none": {
