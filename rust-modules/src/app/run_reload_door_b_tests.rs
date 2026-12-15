@@ -131,7 +131,10 @@ mod reload_door_b {
         land(&mut rig, &mut t);
         let opens = relay.opens();
         assert_eq!(opens.len(), 2);
-        assert_eq!((opens[1].preset, opens[1].start_ms), (RelayPreset::B, 17_000));
+        assert_eq!(
+            (opens[1].preset, opens[1].start_ms),
+            (RelayPreset::B, 17_000)
+        );
         assert!(route::is_relayed(&rig.app.player.session));
         assert!(feed_paused());
         assert_eq!(rig.app.adapters.player.backend_viewer_paused(), Some(true));
