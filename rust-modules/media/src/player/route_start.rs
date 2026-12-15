@@ -1432,8 +1432,8 @@ impl Teardown {
 
 /// **Retire the play a re-plan replaced when its URI attempt is taken away** (the URI start door's
 /// replacement, or a reload-shaped teardown under a landing that has not started: an app-switch
-/// suspend, a server-stop release). Nothing when no play is held. The attempt view went with the
-/// landing, so the report is at the position the play had then
+/// suspend, a server-stop release). Nothing when no play is held. The report uses the
+/// position saved before the driver began closing
 /// ([`crate::route::replaced_play_landing_report`]), after its reporter's last write; its PMS
 /// resources close, and the attempt is finalized so no later stop or restore reports it again.
 fn retire_replaced_uri_play(ps: &mut crate::route::PlaybackSession, pa: &mut PlayerAdapter,
@@ -1469,7 +1469,7 @@ pub(super) fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut PlayerAd
         }, super::attempt_metrics::Origin::Fresh, at);
         // A reload ends no play, except the one a re-plan replaced and still held: this attempt
         // was the last thing playing it (`after_physical_close` is the Feed Engine's half). The
-        // landing emptied the attempt view, so `begin_teardown` below sees no URI play to report.
+        // retirement finalizes the URI report before `begin_teardown` sees the attempt.
         if for_reload { retire_replaced_uri_play(ps, pa, route_attempt); }
         let _ = begin_teardown(ps, pa, how);
         let at = pa.backend_tick();

@@ -72,10 +72,10 @@ At the landing `pump_play` refreshes the resume and pause goal from the outgoing
 Only a confirmed replacement in the requested direction writes a Relay choice, through the
 same start confirmation and loop drain as the pre-play track pick.
 Cancellation restores the running request's offers. An unplayable edit over a running Feed takes
-the same path before its verdict or identities can displace that play. The discarded plan's
-server resources are retired. A withdrawn edit leaves no pause goal for the next title.
+the same path before its verdict or identities can displace that play, even on a retry after the
+adapter declines a URI offer. The discarded plan's server resources are retired. A withdrawn edit leaves no pause goal for the next title.
 If a transcode resume is still being prepared,
-the outgoing Feed keeps its attempt address through the landing so the frame loop keeps pumping it.
+the outgoing Feed or URI driver keeps its attempt address so the loop can still accept its samples.
 A refused resume before teardown restores that play and retires the unused landing.
 The one exception is a viewer who turned on Settings > Video & playback > Playback engine > Experimental
 (`UriEngine::On`, per profile, off by default): the route snapshots it into `ResolveEnv::uri_engine`,
