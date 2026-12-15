@@ -160,6 +160,7 @@ pub(super) enum RetranscodeClaimResult {
     /// installs it ([`install_auto_hls_outcome`]) and the pump reloads onto the HLS route.
     AutoHls(Box<AutoHlsLanding>),
     NativeAudio { ordinal: i32, codec: String },
+    EncodeRejected(&'static str, RetranscodeRefusal),
     Rejected(&'static str),
 }
 
@@ -207,7 +208,7 @@ impl RetranscodeClaimResult {
                 let AutoHlsLanding { plan, outcome } = *landing;
                 discard_auto_hls(plan, outcome);
             }
-            Self::NativeAudio { .. } | Self::Rejected(_) => {}
+            Self::NativeAudio { .. } | Self::EncodeRejected(..) | Self::Rejected(_) => {}
         }
     }
 }
@@ -332,7 +333,7 @@ fn run_retranscode_claim_worker(
         ClaimWork::EncodeRecovery(_, id) => Some(*id),
         _ => None,
     };
-    let mut primary_stream_limit = false;
+    let mut primary_refusal = None;
     match work {
         ClaimWork::Rebase(_) | ClaimWork::AutoHls(_) => unreachable!("handled above"),
         ClaimWork::Encode(primary_contract) | ClaimWork::EncodeRecovery(primary_contract, _) => {
@@ -343,10 +344,7 @@ fn run_retranscode_claim_worker(
                     applied.recovery_offer = recovery_recipe;
                     return RetranscodeClaimResult::Retranscode(applied);
                 }
-                RetranscodeWorkerOutcome::Refused(RetranscodeRefusal::StreamLimit) => {
-                    primary_stream_limit = true;
-                }
-                RetranscodeWorkerOutcome::Refused(RetranscodeRefusal::Other) => {}
+                RetranscodeWorkerOutcome::Refused(reason) => primary_refusal = Some(reason),
             }
         }
         ClaimWork::RecoverOriginal(plan) => {
@@ -361,17 +359,20 @@ fn run_retranscode_claim_worker(
         }
     }
     match fallback {
-        RetranscodeFallback::RejectWith(reason) => RetranscodeClaimResult::Rejected(reason),
+        RetranscodeFallback::RejectWith(reason) => match primary_refusal {
+            Some(why) => RetranscodeClaimResult::EncodeRejected(reason, why),
+            None => RetranscodeClaimResult::Rejected(reason),
+        },
         RetranscodeFallback::Native { ordinal, codec } => {
             RetranscodeClaimResult::NativeAudio { ordinal, codec }
         }
-        RetranscodeFallback::Retranscode(_) if primary_stream_limit => {
+        RetranscodeFallback::Retranscode(_) if primary_refusal == Some(RetranscodeRefusal::StreamLimit) => {
             // A 2007 stream limit applies to any new encode session; skip the Legacy retry.
-            RetranscodeClaimResult::Rejected(LEGACY_REJECTED)
+            RetranscodeClaimResult::EncodeRejected(LEGACY_REJECTED, RetranscodeRefusal::StreamLimit)
         }
         RetranscodeFallback::Retranscode(contract) => match try_retranscode(off, claim_inputs(), contract) {
             RetranscodeWorkerOutcome::Applied(applied) => RetranscodeClaimResult::Retranscode(applied),
-            RetranscodeWorkerOutcome::Refused(_) => RetranscodeClaimResult::Rejected(LEGACY_REJECTED),
+            RetranscodeWorkerOutcome::Refused(why) => RetranscodeClaimResult::EncodeRejected(LEGACY_REJECTED, why),
         },
     }
 }
@@ -879,6 +880,7 @@ fn install_claim_landing(
             if is_worker_ticket_current(&applied.ticket) {
                 advance_claim_snapshot(&mut action, |p| apply_retranscode_outcome_to_projection(p, &applied));
                 install_retranscode_outcome(ps, &applied);
+                settle_remux_burn(ps, &action, None);
                 if !applied.superseded.is_empty() {
                     *SUPERSEDED_ENCODER.lock().unwrap_or_else(|e| e.into_inner()) =
                         Some((applied.client, applied.superseded));
@@ -946,6 +948,10 @@ fn install_claim_landing(
                 crate::player::route_fx::stage_native_audio(ps, ordinal, &codec);
                 ClaimTail::NativeAudio
             }
+        }
+        RetranscodeClaimResult::EncodeRejected(reason, why) => {
+            settle_remux_burn(ps, &action, Some(why));
+            ClaimTail::Rejected(reason)
         }
         RetranscodeClaimResult::Rejected(reason) => ClaimTail::Rejected(reason),
     };
