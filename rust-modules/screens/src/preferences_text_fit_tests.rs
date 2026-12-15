@@ -148,7 +148,7 @@ fn every_picker_level_fits_its_column_in_every_language() {
             let prefs = AudioPreferences::default();
             let fields: &[PickerKind] = match kind {
                 Kind::Playback => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::UriEngine, PickerKind::RelayEngine, PickerKind::RelayCache, PickerKind::RelayFallback, PickerKind::RelayPreset, PickerKind::DolbyVision, PickerKind::IntroSkip, PickerKind::CreditsSkip],
-                Kind::AudioSubtitles => &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::SubtitleTimingScope, PickerKind::SubtitleBackground],
+                Kind::AudioSubtitles => &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::SubtitleTimingScope],
             };
             // The Interface resolution and Detail page autoplay pickers open from the Settings root, not a field list.
             let fields: Vec<PickerKind> = fields.iter().copied()
@@ -267,7 +267,7 @@ fn every_explanation_under_a_title_fits_the_column_in_every_language() {
     const MAX_COPY_LINES: usize = 5;
     let _serial = plx_base::testlock::serial();
     let layout = RouteLayout::screen();
-    let all_fields = [PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleBackground,
+    let all_fields = [PickerKind::Quality, PickerKind::DirectPlay,
         PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::UriEngine, PickerKind::RelayEngine, PickerKind::RelayCache, PickerKind::RelayFallback, PickerKind::RelayPreset, PickerKind::DolbyVision, PickerKind::DetailAutoplay, PickerKind::HideSpoilers, PickerKind::IntroSkip, PickerKind::CreditsSkip, PickerKind::UiResolution, PickerKind::AnimationSpeed, PickerKind::AudioLanguage, PickerKind::SubtitleMode,
         PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles];
     // NOT listed: `PickerKind::SubtitleTimingScope`. Its explanation is 6 lines, one more than
@@ -362,7 +362,7 @@ fn subtitle_timing_explanation_fits_the_english_column() {
 #[test]
 fn each_local_picker_has_its_own_explanation_in_every_language() {
     let _serial = plx_base::testlock::serial();
-    let fields = [PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleBackground,
+    let fields = [PickerKind::Quality, PickerKind::DirectPlay,
         PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::UriEngine, PickerKind::RelayEngine, PickerKind::RelayCache, PickerKind::RelayFallback, PickerKind::RelayPreset, PickerKind::DolbyVision, PickerKind::IntroSkip, PickerKind::CreditsSkip];
     for language in SHIPPED {
         let _guard = language_on_this_thread_for_test(language);

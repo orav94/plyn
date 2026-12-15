@@ -538,6 +538,11 @@ impl FlightRig {
         *self.decision_body.lock().unwrap_or_else(|e| e.into_inner()) = body;
     }
 
+    /// Resume the rig's normal video-copy answers after a simulated outage.
+    pub(crate) fn restore_decisions(&self) {
+        self.answer_decisions_with(MDE_TRANSCODE_COPY);
+    }
+
     /// Let the held answers go (each is written after `delay`, as usual).
     pub(crate) fn release_answers(&self) {
         self.held.store(false, Ordering::SeqCst);
@@ -573,6 +578,14 @@ impl FlightRig {
     /// How many live `/decision` calls (not the `hasMDE=1` probe) the server has been asked.
     pub(crate) fn decisions(&self) -> usize {
         self.decision_requests().len()
+    }
+
+    /// The live decision candidates in request order, for comparison with encoder stops.
+    pub(crate) fn decision_sessions(&self) -> Vec<String> {
+        self.decision_requests()
+            .iter()
+            .filter_map(|r| query_param(r, "session").map(str::to_owned))
+            .collect()
     }
 
     /// The transcode session ids the server has been asked to stop.

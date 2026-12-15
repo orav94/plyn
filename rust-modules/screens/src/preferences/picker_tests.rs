@@ -190,12 +190,13 @@ fn back_is_held_while_an_account_write_is_in_flight() {
     assert_eq!(handled, Handled::Yes, "BACK is swallowed until the receipt lands");
 }
 
-/// Both local subtitle pickers skip a durable choice and wait for a receipt on a change.
+/// The local subtitle timing picker skips a durable choice and waits for a receipt on a change.
 #[test]
 fn the_subtitle_pickers_write_locally_and_pop_on_the_receipt() {
     let _serial = plx_base::testlock::serial();
     let _session = plx_plex::plex::session::TempSession::new("picker-subtitle-local");
-    for field in [PickerKind::SubtitleTimingScope, PickerKind::SubtitleBackground] {
+    {
+        let field = PickerKind::SubtitleTimingScope;
         let mut page = PickerPage::new(EntryId(0), field, &crate::registry::capture_fixture());
         let checked = page.state.checked;
         assert_eq!(checked, 0, "{field:?}: the default is first");
@@ -207,9 +208,8 @@ fn the_subtitle_pickers_write_locally_and_pop_on_the_receipt() {
         let emitted = drive(&mut page, ScreenEvent::Activate(1), 1);
         assert!(!popped(&emitted), "{field:?}: a write waits for its receipt");
         assert_eq!(preference_commands(&emitted), 1);
-        let reply = emitted.into_iter().find_map(|e| match (field, e.fx) {
-            (PickerKind::SubtitleTimingScope, Fx::App(AppFx::Preferences(PreferenceCmd::Choose(Choice::SubtitleTimingScope(SubtitleTimingScope::Show), reply))))
-            | (PickerKind::SubtitleBackground, Fx::App(AppFx::Preferences(PreferenceCmd::Choose(Choice::SubtitleBackground(SubtitleBackground::Translucent), reply)))) => Some(reply),
+        let reply = emitted.into_iter().find_map(|e| match e.fx {
+            Fx::App(AppFx::Preferences(PreferenceCmd::Choose(Choice::SubtitleTimingScope(SubtitleTimingScope::Show), reply))) => Some(reply),
             _ => None,
         }).expect("the exact local subtitle command");
         reply.send(true).unwrap();
@@ -217,37 +217,16 @@ fn the_subtitle_pickers_write_locally_and_pop_on_the_receipt() {
     }
 }
 
-#[test]
-fn ok_on_the_checked_background_after_a_failed_write_retries_the_write() {
-    let _serial = plx_base::testlock::serial();
-    let _session = plx_plex::plex::session::TempSession::new("picker-background-retry");
-    let mut page = PickerPage::new(EntryId(0), PickerKind::SubtitleBackground, &crate::registry::capture_fixture());
-    let other = key_of(&page, &Value::SubtitleBackground(SubtitleBackground::Solid));
-    let emitted = drive(&mut page, ScreenEvent::Activate(other), other);
-    let reply = emitted.into_iter().find_map(|e| match e.fx {
-        Fx::App(AppFx::Preferences(PreferenceCmd::Choose(Choice::SubtitleBackground(SubtitleBackground::Solid), reply))) => Some(reply),
-        _ => None,
-    }).expect("a background command");
-    let preferences = ProfilePrefs { subtitle_background: Some(SubtitleBackground::Solid), ..Default::default() };
-    assert!(!popped(&drive_preferences(&mut page, tick(), other, preferences.clone())));
-    assert_eq!(page.state.checked, other, "published before the receipt");
-    reply.send(false).unwrap();
-    assert!(!popped(&drive_preferences(&mut page, tick(), other, preferences.clone())), "a failed write keeps the page");
-    assert_eq!(page.state.checked, other, "the live pick is the checked row");
-    let emitted = drive_preferences(&mut page, ScreenEvent::Activate(other), other, preferences);
-    assert!(!popped(&emitted), "OK on the unsaved checked row does not pop");
-    assert_eq!(preference_commands(&emitted), 1, "it writes again");
-}
-
-/// Subtitle timing and background are LOCAL settings (kept on the television, per profile; not Plex
-/// account preferences). Opening their picker must not
+/// Subtitle timing is a LOCAL setting (kept on the television, per profile; not Plex
+/// account preferences). Opening its picker must not
 /// start the Plex account load (whose failure puts the Audio page's Retry row under the cursor),
 /// must not read as the Audio & Subtitles page, and must not carry the account note.
 #[test]
 fn the_local_subtitle_pickers_never_touch_the_plex_account() {
     let _serial = plx_base::testlock::serial();
     let _session = plx_plex::plex::session::TempSession::new("pref-local-subtitle-pickers");
-    for field in [PickerKind::SubtitleTimingScope, PickerKind::SubtitleBackground] {
+    {
+        let field = PickerKind::SubtitleTimingScope;
         let mut page = PickerPage::new(EntryId(0), field, &crate::registry::capture_fixture());
         let mut emitted = drive(&mut page, ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::ContainerGroup(GroupId(0)) }), 0);
         emitted.extend(drive(&mut page, tick(), 0));

@@ -22,6 +22,7 @@ use std::os::raw::c_char;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use super::flight::*;
+use crate::player::recovery::RemuxBurnFailure;
 use super::plan::*;
 use super::prefs::*;
 use super::relay_open::RelayClose;
@@ -3226,6 +3227,14 @@ enum ResolveFallback {
     Trial(u64),
 }
 
+/// The request revision distinguishes the provisional burn from an unrelated later claim on
+/// the same encoder. Its answer survives rollback until the failed-open ladder consumes it.
+struct RemuxBurn {
+    encoder: String,
+    revision: u64,
+    failure: Option<RemuxBurnFailure>,
+}
+
 /// The synchronized authority for route ownership and route-changing intents. `Session` remains
 /// the main-thread projection used to build URLs/payloads; workers are never allowed to infer
 /// ownership from it. PMS/native I/O is deliberately performed after an action is claimed and
@@ -3336,7 +3345,7 @@ pub(super) struct PlayerControl {
     /// The encoder whose remux transport failure already asked for the server burn. One rebuild
     /// per encoder: a rejected burn rolls the refusal back, and the flag that killed the stream
     /// stays up, so without this the next frame would ask again. Cleared by a new playback request.
-    burn_asked_for: Option<String>,
+    burn_asked_for: Option<RemuxBurn>,
     /// The encoder a failed range reopen already stopped. The flag stays up for that encoder, and
     /// each frame must not start another stop worker. Cleared by a new playback request.
     reopen_stopped: Option<String>,
@@ -15536,6 +15545,8 @@ pub(super) struct AppliedRetranscode {
 /// Why a `/decision` retranscode claim was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RetranscodeRefusal {
+    Transport,
+    ServerRefused,
     StreamLimit,
     Other,
 }
@@ -15677,14 +15688,14 @@ pub(super) fn request_retranscode(
     };
     let Some(decision) = inputs.client.transcode_decision(off, &sp) else {
         retire_own_session(&qsess);
-        return Err(RetranscodeRefusal::Other);
+        return Err(RetranscodeRefusal::Transport);
     };
     // A live toggle the server refuses (or silently ignores — audio `copy` despite the params)
     // is a rejected action: the current stream is retained and the menu shows what plays.
     if enhancement_fallback(Some(&decision), audio) == Fallback::Retry {
         note_enhancement_refused("; current stream retained", audio);
         retire_own_session(&qsess);
-        return Err(RetranscodeRefusal::Other);
+        return Err(RetranscodeRefusal::ServerRefused);
     }
     if let Some(reason) = refusal(&decision) {
         crate::player::log(&format!(
@@ -15700,7 +15711,7 @@ pub(super) fn request_retranscode(
             if decision.general_decision_code == Some(DECISION_STREAM_LIMIT) {
                 RetranscodeRefusal::StreamLimit
             } else {
-                RetranscodeRefusal::Other
+                RetranscodeRefusal::ServerRefused
             },
         );
     }
@@ -16215,12 +16226,47 @@ fn retranscode_outstanding() -> bool {
             .is_some_and(|(_, intent, _, _)| *intent == UserRouteIntent::Retranscode)
 }
 
-/// The live route is a server remux and the side reader is up when the stream dies. An embedded
-/// subtitle has no other route over a remux (PMS cannot carry it, and `/library/streams` answers
-/// 501 for embedded ASS), so the failure is [`side_subtitles_failed`]: the refusal sticks for the
-/// item and the stream is rebuilt as the server burn at the current position. Returns whether
-/// that rebuild is the answer, queued or in flight. A second failure — the burn already refused,
-/// or this encoder's one rebuild already asked — returns false and the caller fails the Engine.
+/// The provisional burn's answer belongs to the dead encoder only. A new play clears the mark,
+/// and a successful replacement runs under its own key.
+pub fn remux_burn_failure(ps: &PlaybackSession) -> Option<RemuxBurnFailure> {
+    let control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
+    let burn = control.burn_asked_for.as_ref()?;
+    (burn.encoder == ps.tsession).then_some(burn.failure).flatten()
+}
+
+/// Called only by a current claim landing. The snapshot identifies the original request even
+/// when a later edit (such as Off) arrived while PMS was answering it.
+pub(super) fn settle_remux_burn(
+    ps: &PlaybackSession,
+    action: &ClaimedRouteAction,
+    refusal: Option<RetranscodeRefusal>,
+) {
+    let Some(snapshot) = &action.claim_snapshot else { return };
+    let mut control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(burn) = control.burn_asked_for.as_mut() else { return };
+    if burn.encoder != action.ticket.encoder() || burn.revision != snapshot.revision {
+        return;
+    }
+    if let Some(reason) = refusal {
+        burn.failure = match reason {
+            RetranscodeRefusal::Transport => Some(RemuxBurnFailure::Transport),
+            RetranscodeRefusal::ServerRefused | RetranscodeRefusal::StreamLimit => Some(RemuxBurnFailure::ServerRefused),
+            RetranscodeRefusal::Other => None,
+        };
+        return;
+    }
+    drop(control);
+    if matches!(subtitle_presenter(ps), SubtitlePresenter::ServerBurn(_)) {
+        crate::player::log(READER_BURN_LOG);
+        crate::player::log(
+            "remux: the stream died while the side reader is reading the Part; the server burns the subtitle from here",
+        );
+    }
+}
+
+/// A remux died while its side reader was active. Ask once for a provisional burn. If PMS
+/// is down, rejection restores local drawing and the failed-open ladder retries the remux.
+/// A parsed refusal instead exhausts this recovery. Wait while the rebuild is outstanding.
 ///
 /// An unproven Original trial is not this path: its rollback already answers the dead open, and
 /// a burn queued here would skip that rollback while the claim waits for `Stable`. A burn this
@@ -16230,7 +16276,7 @@ pub fn adopt_remux_side_reader_transport_failure(ps: &mut PlaybackSession) -> bo
     // Drop the lock before `retranscode_outstanding`, which takes `PLAYER_CONTROL` itself.
     let burn_asked = {
         let control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
-        !session.is_empty() && control.burn_asked_for.as_deref() == Some(session.as_str())
+        control.burn_asked_for.as_ref().is_some_and(|burn| burn.encoder == session)
     };
     if burn_asked {
         // Still queued or in flight: keep waiting, even with the reader stopped. Refused: the
@@ -16246,19 +16292,28 @@ pub fn adopt_remux_side_reader_transport_failure(ps: &mut PlaybackSession) -> bo
     if retranscode_outstanding() {
         return true;
     }
-    side_subtitles_failed(ps);
-    if retranscode_outstanding() {
-        crate::player::log(
-            "remux: the stream died while the side reader is reading the Part; the server burns the subtitle from here",
-        );
-        if !session.is_empty() {
-            let mut control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
-            control.burn_asked_for = Some(session);
-        }
-        true
-    } else {
-        false
+    if !can_burn_side_subtitle(ps) {
+        return false;
     }
+    request_side_subtitle_burn(ps);
+    if !retranscode_outstanding() {
+        return false;
+    }
+    if !session.is_empty() {
+        let mut control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
+        control.burn_asked_for = Some(RemuxBurn {
+            encoder: session,
+            revision: control.desired_revision,
+            failure: None,
+        });
+    }
+    true
+}
+
+const READER_BURN_LOG: &str = "subtitles: the side reader failed; the server burns the subtitle";
+
+fn can_burn_side_subtitle(ps: &PlaybackSession) -> bool {
+    !ps.side_subs_refused && !ps.cur_sub_sidecar && subtitle_presenter(ps) == SubtitlePresenter::ClientOverRemux
 }
 
 /// **The side reader gave up** (every reopen failed, the Part has no such track, or it could not
@@ -16267,15 +16322,16 @@ pub fn adopt_remux_side_reader_transport_failure(ps: &mut PlaybackSession) -> bo
 /// then reads `ServerBurn(AudioConversion)` and the menu's dimmed Style/Timing rows say why. Does
 /// nothing when the reader was not drawing the selected subtitle (the dev trigger's run).
 pub fn side_subtitles_failed(ps: &mut PlaybackSession) {
-    // Only the reader's own track: a sidecar the app fetches itself is not what failed, so a
-    // failure raised for the reader the viewer has since left says nothing about it.
-    if ps.side_subs_refused
-        || ps.cur_sub_sidecar
-        || subtitle_presenter(ps) != SubtitlePresenter::ClientOverRemux
-    {
+    // The old reader can give up between a rejected provisional burn and the next pump
+    // frame opening the outage. That encoder already asked and received its answer.
+    if !can_burn_side_subtitle(ps) || remux_burn_failure(ps).is_some() {
         return;
     }
-    crate::player::log("subtitles: the side reader failed; the server burns the subtitle");
+    crate::player::log(READER_BURN_LOG);
+    request_side_subtitle_burn(ps);
+}
+
+fn request_side_subtitle_burn(ps: &mut PlaybackSession) {
     let _edit = begin_user_contract_boundary();
     ps.side_subs_refused = true;
     if reconcile_enhancement(ps, true) {
@@ -17877,7 +17933,11 @@ mod encoder_mark_tests {
         reset_player_control_for_test(&PlaybackSession::IDLE);
         {
             let mut control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
-            control.burn_asked_for = Some("encoder-a".to_owned());
+            control.burn_asked_for = Some(RemuxBurn {
+                encoder: "encoder-a".to_owned(),
+                revision: control.desired_revision,
+                failure: Some(RemuxBurnFailure::Transport),
+            });
             control.reopen_stopped = Some("encoder-b".to_owned());
             assert_eq!(control.phase, ControlPhase::Stable);
         }

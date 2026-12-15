@@ -2370,8 +2370,43 @@ fn a_recording_walk_asks_no_line_of_a_subtitle_face() {
     let before = plx_gfx::caption_run::asked();
     let runs = plx_ui::draw_census::capture_runs(|| {
         super::draw_caption_sample(plx_ui::Painter::recording(), "This is how subtitles look", SubtitleSize::Medium,
-            SubtitlePosition::LOW, SubtitleTone::White, SubtitleFont::Arimo, &plx_ui::fixture::FixtureMeasure)
+            SubtitlePosition::LOW, SubtitleTone::White, SubtitleFont::Arimo, plx_plex::plex::session::SubtitleBackground::Solid,
+            &plx_ui::fixture::FixtureMeasure)
     });
     assert_eq!(plx_gfx::caption_run::asked(), before, "no line is asked of the face");
     assert!(runs.iter().any(|r| r.text.contains("subtitles")), "the walk records the sample's text: {runs:?}");
+}
+
+#[test]
+fn the_caption_sample_boxes_the_whole_cue_at_the_synthesized_opacity_and_padding() {
+    use plx_plex::plex::session::{SubtitleBackground, SubtitleFont, SubtitlePosition, SubtitleSize, SubtitleTone};
+    use plx_media::player::text_style::{box_padding, OUTLINE_PX};
+    use plx_machine::machine::Measure;
+    let measure = plx_ui::fixture::FixtureMeasure;
+    for size in [SubtitleSize::from_px(SubtitleSize::MIN_PX), SubtitleSize::Medium, SubtitleSize::from_px(SubtitleSize::MAX_PX)] {
+        for position in [SubtitlePosition::LOW, SubtitlePosition::HIGH] {
+            let (scale, baseline, _) = super::caption_geometry_for(size, position, false, super::HudBand::CLASSIC);
+            let layout = super::caption_layout(2, scale, baseline, super::SCR_H);
+            let pad = (OUTLINE_PX + box_padding(scale)) as f32;
+            let width = measure.width_str("Wide line", layout.face, true);
+            for (background, alpha) in [(SubtitleBackground::None, 0.0), (SubtitleBackground::Translucent, 159.0 / 255.0),
+                                        (SubtitleBackground::Solid, 1.0)] {
+                let fills = plx_ui::draw_census::capture_rrects(|| {
+                    super::draw_caption_sample(plx_ui::Painter::recording(), "Hi\nWide line", size, position,
+                        SubtitleTone::Yellow, SubtitleFont::Inter, background, &measure)
+                });
+                if background == SubtitleBackground::None {
+                    assert!(fills.is_empty());
+                    continue;
+                }
+                assert_eq!(fills.len(), 1);
+                assert_eq!(fills[0].col, plx_ui::theme::scrim_black(alpha));
+                let rect = fills[0].rect;
+                assert_eq!(rect.w, width + 2.0 * pad);
+                assert_eq!(rect.y, layout.top - pad);
+                assert!((rect.y + rect.h - baseline - pad).abs() < 0.01);
+                assert!((rect.x + rect.w * 0.5 - super::SCR_W * 0.5).abs() <= 0.5);
+            }
+        }
+    }
 }
