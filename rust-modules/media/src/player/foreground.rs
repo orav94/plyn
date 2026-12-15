@@ -13,7 +13,7 @@
 
 use super::lifecycle::{
     Flight, ForegroundClock, ForegroundEffect, ForegroundEvent, ForegroundInput, ForegroundLifecycle,
-    ForegroundLoadStart, ForegroundLoadStatus, PrepareAnswer, Successor,
+    ForegroundLoadStart, ForegroundLoadStatus, ParkedRequest, PrepareAnswer, Successor,
 };
 use plx_machine::machine::Handled;
 
@@ -21,7 +21,7 @@ use plx_machine::machine::Handled;
 pub enum ForegroundActivation {
     Ordinary,
     /// The app must reissue the parked request or leave the player.
-    Resolve { resume_ns: i64, clock: ForegroundClock },
+    Resolve { resume_ns: i64, clock: ForegroundClock, kind: ParkedRequest },
     Handled,
     Launched,
 }
@@ -168,11 +168,11 @@ fn run_foreground<A: ForegroundActuator>(
                 ForegroundEffect::Retire { clock, .. } => {
                     actuator.after_load(ps, None, clock, false);
                 }
-                ForegroundEffect::Resolve { resume_ns, clock } => {
-                    run.activation = ForegroundActivation::Resolve { resume_ns, clock };
+                ForegroundEffect::Resolve { resume_ns, clock, kind } => {
+                    run.activation = ForegroundActivation::Resolve { resume_ns, clock, kind };
                 }
                 ForegroundEffect::Launched { .. } => run.activation = ForegroundActivation::Launched,
-                ForegroundEffect::DropFlight | ForegroundEffect::ReportPaused { .. } => {
+                ForegroundEffect::DropFlight | ForegroundEffect::Expire { .. } | ForegroundEffect::ReportPaused { .. } => {
                     debug_assert!(false, "only the park drivers execute park effects")
                 }
             }
