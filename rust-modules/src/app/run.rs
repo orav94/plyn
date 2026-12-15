@@ -9924,7 +9924,14 @@ pub(in crate::app) mod lifecycle_regression_tests {
         }
 
         fn serving_with_stop_gate(machine_id: &str, respond: impl Fn(&str) -> String + Send + 'static,
-            mut stops: Option<stop_chain::StopGate>) -> Option<Rig> {
+            stops: Option<stop_chain::StopGate>) -> Option<Rig> {
+            Self::serving_with_gates(machine_id, respond, stops, |_| true)
+        }
+
+        /// Hold the first matching request until release. Other requests can
+        /// finish without signalling that the operation under test has begun.
+        fn serving_with_gates(machine_id: &str, respond: impl Fn(&str) -> String + Send + 'static,
+            mut stops: Option<stop_chain::StopGate>, park: fn(&str) -> bool) -> Option<Rig> {
             plx_plex::plex::reset_servers_for_test();
             plx_media::route::retire_pending_stops(); // the stop mailbox is process-global
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -9974,7 +9981,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
                     }
                     reader.read_exact(&mut vec![0; length]).unwrap();
                     log.lock().unwrap().push(request.clone());
-                    if first {
+                    if first && park(&request) {
                         first = false;
                         arrived.send(()).unwrap();
                         let _ = wait.recv_timeout(Duration::from_secs(5));

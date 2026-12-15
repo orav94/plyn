@@ -25,27 +25,20 @@ mod app_switch {
 
     fn interrupted_request(resume: i64, relayed: bool) {
         let _serial = plx_base::testlock::serial();
-        // Use the fixture clock sink so the native Load can actually settle.
+        // Home traffic can reach the fixture before the resolve worker runs.
+        // Park its queue request so cancellation must retire an actual plan.
         let relay;
-        let mut rig = Rig::new().unwrap();
+        let mut rig = Rig::serving_with_gates(
+            "lifecycle-fixture",
+            |request| queue_body(request, true).to_owned(),
+            None,
+            |request| request.starts_with("POST /playQueues"),
+        ).unwrap();
         relay = RelayRig::install(&mut rig, RelayScript::Accepting);
         if !relayed {
             route::restore_relay_engine(plx_plex::plex::session::RelayEngine::Off);
         }
         rig.request_at(resume);
-        let trace = |rig: &Rig| {
-            let requests = rig.requests.lock().unwrap().iter().map(|req| {
-                if req.contains("closeResourceSession=1") { "close" }
-                else if req.contains("/decision?") { "decision" }
-                else if req.contains("/playQueues") { "queue" }
-                else if req.contains("/library/metadata/") { "metadata" }
-                else if req.contains("/:/timeline") { "timeline" }
-                else { "other" }
-            }).collect::<Vec<_>>();
-            eprintln!("interrupted resume={resume} relayed={relayed} requests={requests:?} opens={} closes={}",
-                relay.opens().len(), relay.closes().len());
-        };
-        trace(&rig);
         rig.accept_start();
         assert!(route::play_pending());
         let mut t = 16;
@@ -54,7 +47,6 @@ mod app_switch {
         rig.release.send(()).unwrap();
         poll_until("the abandoned plan did not close", || {
             backgrounded_iteration(&mut rig.app, &mut t);
-            if t == 16 * 201 { trace(&rig); }
             if relayed {
                 !relay.closes().is_empty()
             } else {
