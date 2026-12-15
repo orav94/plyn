@@ -1498,3 +1498,16 @@ fn an_unspecified_container_transfer_is_taken_from_the_sps() {
     let au = packet_with_rpu(&rpu_fixture_nal(P81));
     assert_eq!(RpuOnlyScan::new(2).packet(&au, 4), Some(RpuFinding::Refused { profile: 8, trc: 2 }));
 }
+
+#[test]
+fn empty_framed_video_is_never_admitted_even_after_a_key() {
+    let (key, empty) = to_annexb(&[0xff; 6], false, &[]);
+    assert!(empty.is_empty());
+    let mut wait = None;
+    assert_eq!(admit_video_unit(&empty, key, &mut wait), None);
+    wait = Some(0);
+    assert_eq!(admit_video_unit(&empty, true, &mut wait), None);
+    assert_eq!(admit_video_unit(&[1], false, &mut wait), None);
+    assert_eq!(admit_video_unit(&[1], true, &mut wait), Some(1));
+    assert_eq!(admit_video_unit(&[1], false, &mut wait), Some(0));
+}

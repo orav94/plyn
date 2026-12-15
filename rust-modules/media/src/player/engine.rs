@@ -7526,6 +7526,7 @@ mod feed_refusal_tests {
     struct Restore;
     impl Drop for Restore {
         fn drop(&mut self) {
+            host::refuse_feed_lane_for_test(None);
             host::force_clocksink_for_test(false);
             host::reset_seek_probe_for_test(None);
             crate::player::reset_session_for_test();
@@ -7564,9 +7565,27 @@ mod feed_refusal_tests {
         }
         host::force_clocksink_for_test(true);
         feed_both_lanes(&mt, &mut eng);
-        assert_eq!(host::feed_log_for_test(1), [120_000_000]);
+        assert_eq!(host::feed_log_for_test(1), [120_000_000 - 1]); // video PTS nudge
         assert_eq!(host::feed_log_for_test(2), [80_000_000]);
         assert!(!FEED_SHARED.demux_io_failed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn buffer_full_breaks_the_error_streak_without_losing_the_unit() {
+        let _lock = plx_base::testlock::serial();
+        let (_restore, mut eng) = refusing();
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        queue(&mut eng, 1, &[1]);
+        for full in [false, false, true, false, false] {
+            host::force_clocksink_for_test(full);
+            host::refuse_feed_lane_for_test(full.then_some(1));
+            feed_both_lanes(&mt, &mut eng);
+            assert!(eng.pending_video.is_some());
+        }
+        host::force_clocksink_for_test(true);
+        feed_both_lanes(&mt, &mut eng);
+        assert!(eng.pending_video.is_none());
+        assert_eq!(eng.max_fed_video_pts, 40_000_000 - 1);
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! Main-thread confined native buffer-feed execution. A prepared Load owns its clock and
 //! callback epochs until the addressed route attempt installs its Engine.
+//! Three consecutive Feed errors drop a unit. Video resumes on a keyframe.
+//! Three drops without an acceptance on that lane signal source failure.
 
 use crate::aq::{self, AuQueue};
 use crate::feed_resources::{FeedResources, LoadReceipt};
@@ -1606,6 +1608,41 @@ fn meet_dv_landing(eng: &mut Engine, kf_pts: i64, key: c_int) -> bool {
     }
 }
 
+// Give a transient error two more ticks. Allow two bad units before
+// treating the third as a failed source, independent of the other lane.
+const REFUSAL_LIMIT: u8 = 3;
+const DROP_LIMIT: u8 = 3;
+
+fn handle_feed_reply(
+    run: &mut crate::feed_state::Refusals,
+    reply: u8,
+    pending: &mut Option<AuBox>,
+    lane: &str,
+    pts: i64,
+) {
+    if reply == b'O' {
+        *run = Default::default();
+        return;
+    }
+    if reply != b'e' {
+        run.consecutive = 0; // BufferFull is backpressure, never a drop.
+        return;
+    }
+    run.consecutive += 1;
+    if run.consecutive < REFUSAL_LIMIT {
+        return;
+    }
+    *pending = None;
+    run.consecutive = 0;
+    run.dropped = run.dropped.saturating_add(1);
+    plx_base::eventlog::log(&format!(
+        "feed: dropping {lane} pts={pts} after {REFUSAL_LIMIT} errors, consecutive drops={}", run.dropped
+    ));
+    if run.dropped == DROP_LIMIT {
+        crate::feed_pump::note_failure(plx_playback_contract::feed::FailureFlag::DemuxIoFailed);
+    }
+}
+
 const FEED_UNIT_LIMIT: usize = 120;
 const SPLICE_CONFIRM_NS: i64 = 500_000_000;
 
@@ -1667,8 +1704,11 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
     let mut fed = 0;
     // Count discarded and staged units as work too.
     for _ in 0..FEED_UNIT_LIMIT {
-        if eng.pending_video.is_none() && eng.splice.key_pts.is_none() {
-            eng.pending_video = eng.splice.video.pop_front();
+        if eng.pending_video.is_none() {
+            eng.feed_pace.video_refusals.consecutive = 0;
+            if eng.splice.key_pts.is_none() {
+                eng.pending_video = eng.splice.video.pop_front();
+            }
         }
         // Feed each AU, throttled to ~MAX_FEED_AHEAD_NS ahead of the presented position per lane
         // (see the throttle below) rather than greedily to BufferFull.
@@ -1867,6 +1907,12 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         if fp < 0 {
             fp = 0;
         }
+        // A refused reference picture leaves dependent frames undecodable.
+        // Keep the seek landing probe armed until a key is actually accepted.
+        if eng.feed_pace.video_refusals.dropped != 0 && key == 0 {
+            eng.pending_video = None;
+            continue;
+        }
         // Feed-ahead throttle: don't feed an AU that's already more than its lane's budget ahead
         // of the presented position — keep it pending and retry once the pipeline presents more.
         // Skipped while priming (to reach PRIME_NS before Play; the per-tick slice below is waived
@@ -1951,6 +1997,7 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
                 ));
             }
         }
+        handle_feed_reply(&mut eng.feed_pace.video_refusals, r as u8, &mut eng.pending_video, "video", pts);
         if (r as u8) != b'O' {
             // 'B' BufferFull -> keep pending, retry next tick (VIDEO lane only)
             shared
@@ -2087,6 +2134,7 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks, mut iso
             if n.is_null() {
                 break;
             }
+            eng.feed_pace.audio_refusals.consecutive = 0;
             eng.pending_audio = Some(AuBox(n));
         }
         let n = eng.pending_audio.as_ref().unwrap().0;
@@ -2222,6 +2270,7 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks, mut iso
                 plx_base::eventlog::log(&format!("native audio: packet sizes of the first AUs fed: {line}"));
             }
         }
+        handle_feed_reply(&mut eng.feed_pace.audio_refusals, r as u8, &mut eng.pending_audio, "audio", pts);
         if (r as u8) != b'O' {
             break; // 'B' BufferFull -> keep pending, retry next tick (AUDIO lane only)
         }

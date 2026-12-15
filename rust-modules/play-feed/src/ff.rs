@@ -2471,6 +2471,21 @@ pub fn stream_origin_ns(start_time_us: i64, input: NalInput) -> i64 {
     }
 }
 
+/// Every framing can produce an empty unit. Only start-code input also
+/// waits for its first usable keyframe. Return the number held for its log.
+fn admit_video_unit(bytes: &[u8], key: bool, wait_key: &mut Option<u32>) -> Option<u32> {
+    if bytes.is_empty() {
+        return None;
+    }
+    if let Some(count) = wait_key.as_mut() {
+        if !key {
+            *count = count.saturating_add(1);
+            return None;
+        }
+    }
+    Some(wait_key.take().unwrap_or_default())
+}
+
 /// Matroska's Segment Duration includes the leading timestamps. For MOV,
 /// mov_read_stts sets nb_frames from the sample table and an empty leading
 /// edit leaves duration relative. A fragment-only capture has no samples in
@@ -8256,7 +8271,7 @@ pub fn demux(
                 // A short file with no declared duration can have an elapsed
                 // estimate from the probe. It cannot end before its origin.
                 let duration_ns = if origin_ns > 0 && duration_ns > origin_ns
-                    && nal_input != NalInput::StartCodes && duration_includes_origin(fmt, vst)
+                    && duration_includes_origin(fmt, vst)
                 {
                     duration_ns - origin_ns
                 } else {
@@ -8478,29 +8493,14 @@ pub fn demux(
                         };
                         let is_key = kf.is_key();
                         let pts = pts_ns(pkt, vst);
-                        if nal_input == NalInput::StartCodes {
-                            // Neither a packet the framing refused (`aubuf` is empty) nor a picture
-                            // ahead of the first keyframe reaches the lane. A skipped packet also
-                            // skips this iteration's Auto Original bookkeeping below, which the next
-                            // packet runs; the run is bounded by a GOP, or by the audio lane's ceiling
-                            // (`NoUsableVideo`) for a stream with no keyframe at all.
-                            if aubuf.is_empty() {
-                                av_packet_unref(pkt);
-                                continue;
-                            }
-                            if let Some(held_back) = annexb_wait_key.as_mut() {
-                                if !is_key {
-                                    *held_back += 1;
-                                    av_packet_unref(pkt);
-                                    continue;
-                                }
-                                if *held_back > 0 {
-                                    session.media().record(&format!(
-                                        "ff: start-code stream: first keyframe after {held_back} video packets that needed parameter sets not yet seen"
-                                    ));
-                                }
-                                annexb_wait_key = None;
-                            }
+                        let Some(held_back) = admit_video_unit(&aubuf, is_key, &mut annexb_wait_key) else {
+                            av_packet_unref(pkt);
+                            continue;
+                        };
+                        if held_back > 0 {
+                            session.media().record(&format!(
+                                "ff: start-code stream: first keyframe after {held_back} video packets that needed parameter sets not yet seen"
+                            ));
                         }
                         if DIAG_FIRST.swap(false, Ordering::Relaxed) {
                             let n = aubuf.len().min(40);

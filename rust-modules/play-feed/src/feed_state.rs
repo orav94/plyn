@@ -19,6 +19,13 @@ pub const PRIME_VIDEO_MAX_NS: i64 = 2_500_000_000;
 /// Audio lead-in read and feed window when a track begins late.
 pub const AUDIO_LEAD_IN_NS: i64 = 2_000_000_000;
 
+/// Per-lane sink replies. A seek resets both lanes with FeedPace.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Refusals {
+    pub(crate) consecutive: u8,
+    pub(crate) dropped: u8,
+}
+
 /// The longest the throttle's reference runs on past the last position report, in ms. The
 /// pipeline reports every ~201 ms, so against this cap the run-on bridges a report up to ~49 ms
 /// late (not a missed one); a paused or stalled clock stops changing `pres_fed`, and the
@@ -39,6 +46,8 @@ pub const FEED_PACE_CAP_MS: u32 = 250;
 /// stop changing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FeedPace {
+    pub(crate) video_refusals: Refusals,
+    pub(crate) audio_refusals: Refusals,
     /// The last distinct `pres_fed` seen, and when it was first seen (player clock, ms).
     last: Option<(i64, u32)>,
     /// Fixed startup anchor until the first callback. Never follows the fed tail.
