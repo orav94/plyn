@@ -2,6 +2,7 @@
 
 #[cfg(feature = "play-uri")]
 mod uri_boot_tests {
+    include!("run_door_uri_tests.rs");
     use super::*;
     use crate::app::adapters::backends::{ProductQualifier, UriProduct};
     use plx_media::route::uri_preflight::{KnownSource, OriginalQualifier, OriginalRequest,
