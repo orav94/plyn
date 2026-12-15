@@ -182,6 +182,7 @@
   "settings.audio.detail": "Preferencje języka synchronizowane z kontem Plex.",
   "settings.playback.quality": "Domyślna jakość",
   "settings.playback.direct_play": "Direct Play",
+  "settings.playback.subtitle_size": "Rozmiar napisów",
   "settings.playback.hdr_overlay": "Jasność nakładki HDR",
   "settings.playback.hdr_overlay.full": "100%",
   "settings.playback.hdr_overlay.three_quarters": "75%",
@@ -212,7 +213,6 @@
   "settings.playback.unseated": "Wybierz profil, aby to zmienić",
   "settings.playback.quality.copy": "Najwyższa jakość odtwarzania. Twój serwer Plex konwertuje większe pliki, aby zmieścić się w tym limicie. Dostępna też w menu „Więcej” odtwarzacza.",
   "settings.playback.direct_play.copy": "Auto odtwarza oryginalny plik, jeśli telewizor go obsługuje; w przeciwnym razie Twój serwer Plex go konwertuje. Wyłączony zawsze wymaga konwersji. Wymuszony pomija wszystkie kontrole — tylko do diagnozowania problemów.",
-<<<<<<< HEAD
   "settings.playback.subtitle_size.copy": "Rozmiar tekstu napisów. Napisy obrazkowe i z formatowaniem zachowują własny rozmiar. Dostępny też w sekcji „Styl” menu „Napisy” odtwarzacza.",
   "settings.playback.subtitle_position.copy": "Wysokość napisów na obrazie. Napisy obrazkowe i z formatowaniem zachowują własne położenie. Dostępna też w sekcji „Styl” menu „Napisy” odtwarzacza.",
   "settings.playback.subtitle_color.copy": "Kolor tekstu napisów. Napisy z formatowaniem mają własne kolory, ale biały tekst przyjmuje wybrany; obrazkowe nigdy. Szarości przyciemniają wszystkie. Też w sekcji „Kolor” menu „Napisy” odtwarzacza.",
@@ -221,12 +221,6 @@
   "settings.playback.subtitle_background.translucent": "Półprzezroczyste",
   "settings.playback.subtitle_background.solid": "Pełne",
   "settings.playback.subtitle_background.copy": "Ciemne pole za tekstem napisów, aby był czytelny na jasnym obrazie. Napisy obrazkowe i z formatowaniem zachowują własny wygląd.",
-||||||| cd41566e9
-  "settings.playback.subtitle_size.copy": "Rozmiar tekstu napisów. Napisy obrazkowe i z formatowaniem zachowują własny rozmiar. Dostępny też w sekcji „Styl” menu „Napisy” odtwarzacza.",
-  "settings.playback.subtitle_position.copy": "Wysokość napisów na obrazie. Napisy obrazkowe i z formatowaniem zachowują własne położenie. Dostępna też w sekcji „Styl” menu „Napisy” odtwarzacza.",
-  "settings.playback.subtitle_color.copy": "Kolor tekstu napisów. Napisy z formatowaniem mają własne kolory, ale biały tekst przyjmuje wybrany; obrazkowe nigdy. Szarości przyciemniają wszystkie. Też w sekcji „Kolor” menu „Napisy” odtwarzacza.",
-=======
->>>>>>> 2e30bc15e
   "settings.playback.hdr_overlay.copy": "Jasność przycisków odtwarzacza i napisów w HDR i Dolby Vision, gdy TV wyświetla je znacznie jaśniej. Zmniejsz ją, jeśli rażą. 100% pozostawia ich jasność bez zmian.",
   "settings.playback.next_episode.copy": "Odliczanie do odcinka pokazuje przycisk „Następny odcinek” na początku napisów końcowych. Opcja „Po napisach końcowych” pozwala im się zakończyć, a potem uruchamia następny odcinek. Opcja „Wyłączone” zamyka odtwarzacz.",
   "settings.playback.deck_press.copy": "OK na karcie „Kontynuuj oglądanie” może otwierać szczegóły albo od razu odtwarzać lub wznawiać materiał. Menu po przytrzymaniu OK zawsze zawiera drugą opcję.",
@@ -426,17 +420,14 @@
   "settings.playback.group_up_next": "Dalej",
   "settings.audio.group_audio": "Dźwięk",
   "settings.audio.group_subtitles": "Napisy",
+  "settings.audio.group_look": "Wygląd",
   "settings.audio.group_style": "Styl",
   "settings.playback.overridden_value": "Nadpisana",
   "settings.audio.page_copy": "Preferencje języka dźwięku i napisów synchronizują się z kontem Plex. Ustawienia odtwarzania należą do każdego profilu.",
-<<<<<<< HEAD
   "settings.playback.subtitle_timing_scope": "Synchronizacja napisów",
   "settings.playback.subtitle_timing_scope.episode": "Na odcinek",
   "settings.playback.subtitle_timing_scope.show": "Cały serial",
-  "settings.playback.subtitle_timing_scope.copy": "Czy korekta synchronizacji zrobiona w jednym odcinku obowiązuje też na starcie pozostałych odcinków serialu. „Cały serial” uruchamia odcinek bez własnej korekty z ostatnią korektą z innego odcinka, dla napisów w tym samym języku i z tego samego źródła. Poprawiony odcinek zachowuje swoją."
-||||||| cd41566e9
-  "settings.audio.page_copy": "Preferencje języka dźwięku i napisów synchronizują się z kontem Plex. Ustawienia odtwarzania należą do każdego profilu."
-=======
+  "settings.playback.subtitle_timing_scope.copy": "Czy korekta synchronizacji zrobiona w jednym odcinku obowiązuje też na starcie pozostałych odcinków serialu. „Cały serial” uruchamia odcinek bez własnej korekty z ostatnią korektą z innego odcinka, dla napisów w tym samym języku i z tego samego źródła. Poprawiony odcinek zachowuje swoją.",
   "settings.subtitle_style.title": "Styl napisów",
   "settings.subtitle_style.editor": "Edytor stylu",
   "settings.subtitle_style.copy": "Położenie, rozmiar, czcionka i kolor napisów tekstowych, ustawiane na jednej stronie na tle przykładowych obrazów o różnych proporcjach. Napisy obrazkowe i z formatowaniem zachowują własny wygląd, choć szary też je przyciemnia. Dostępne też w sekcji „Styl” menu „Napisy” odtwarzacza.",
@@ -445,9 +436,11 @@
   "settings.playback.subtitle_size.large": "Duże",
   "settings.playback.subtitle_size.extra_large": "Bardzo duże",
   "settings.playback.subtitle_size.huge": "Ogromne",
+  "settings.playback.subtitle_position": "Położenie napisów",
   "settings.playback.subtitle_position.low": "Nisko",
   "settings.playback.subtitle_position.middle": "Pośrodku",
   "settings.playback.subtitle_position.high": "Wysoko",
+  "settings.playback.subtitle_color": "Kolor napisów",
   "settings.subtitle_style.aspect": "Format",
   "settings.subtitle_style.preview": "Podgląd",
   "settings.subtitle_style.scene": "Scena",
@@ -461,5 +454,4 @@
   "settings.subtitle_style.font.lg_display": "LG Display (czcionka telewizora)",
   "settings.subtitle_style.font.lg_display.short": "LG Display (TV)",
   "settings.subtitle_style.font.arimo": "Arimo (w stylu Arial)"
->>>>>>> 2e30bc15e
 }

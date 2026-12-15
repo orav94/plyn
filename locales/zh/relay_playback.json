@@ -1,0 +1,7 @@
+{
+  "player.relay.unavailable": "Shader relay unavailable. Playing without it.",
+  "player.relay.busy": "Shader relay busy. Playing without it.",
+  "player.relay.failed": "Shader relay stopped. Continuing on another player.",
+  "player.relay.toggle": "Shader relay",
+  "player.relay.preset": "Relay preset"
+}
