@@ -75,7 +75,7 @@ pub enum SettingsPage {
     HudAbout(plx_data::hudpacks::Sha),
     HudPreview(plx_data::hudpacks::Sha),
     /// Settings > Audio & Subtitles > Subtitle style (and the player's Subtitles > Style): the one
-    /// full-screen page where every caption look is set, over sample pictures of several aspect ratios
+    /// full-screen page for position, size, font and color, over pictures of several aspect ratios
     /// (`preferences::subtitle_style`).
     SubtitleStyle,
     WatchParty,

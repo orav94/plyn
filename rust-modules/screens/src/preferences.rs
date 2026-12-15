@@ -395,9 +395,7 @@ impl FormId for RowId {
             Self::Field(PickerKind::DirectPlay | PickerKind::SubtitleMode) => 1,
             Self::Field(PickerKind::SubtitleLanguage) => 2,
             Self::Field(PickerKind::ForcedSubtitles) => 3,
-            // Moved from the Playback list to the Audio & subtitles page, whose own keys 0-3 they
-            // must not meet.
-            // The one Style row, on the number the first of the four it replaced (Size) held.
+            // The Style editor keeps the former Size row's key. Background keeps its own.
             Self::SubtitleStyle => 15,
             Self::Field(PickerKind::SubtitleBackground) => 22,
             Self::Field(PickerKind::NextEpisode) => 4,

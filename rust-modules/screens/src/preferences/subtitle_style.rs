@@ -378,7 +378,7 @@ impl SubtitleStylePage {
     /// The profile changed under the page since it opened. A write lands on whoever is seated when the app takes it, so
     /// from then on nothing the page holds may be written. The account transaction cannot say so alone: it holds a
     /// request only once an account load has landed, and the page opens from an `Audio & subtitles` page whose load
-    /// failed (only Retry and the Style editor row) with none.
+    /// failed (Retry and the local Style rows) with none.
     fn stale(&self) -> bool {
         let profile = &self.inputs.profile;
         (profile.seat(), profile.generation) != self.opened_for
@@ -935,7 +935,7 @@ pub(super) mod tests {
 
     /// **A profile switch under the page writes nothing for the profile seated next** (PR #1650 review). The account
     /// transaction holds a request only once an account load has landed; opened from an `Audio & subtitles` page whose
-    /// load failed (only Retry and the Style editor row) it holds none, so the page itself keeps whose settings it opened
+    /// load failed (Retry and the local Style rows) it holds none, so the page itself keeps whose settings it opened
     /// on. A switch with a write in flight and a step waiting behind it pops the page and writes neither, nor does the
     /// teardown that follows.
     #[test]
@@ -1134,6 +1134,49 @@ pub(super) mod tests {
             let rows = &page.menu.form().table.sections[0].rows;
             assert_eq!(Field::Color.index(), Field::Font.index() + 1);
             assert_eq!(rows[Field::Color.index()].value.as_deref(), Some(plx_appkit::track_menu::subtitle_tone_label(tone)));
+        }
+    }
+
+    /// The readout follows the step before its receipt. Publishing that value and then
+    /// acknowledging the local write keeps the editor open without a second write.
+    #[test]
+    fn size_and_position_readouts_follow_the_live_steps_before_the_receipt() {
+        use super::super::tests::{drive_preferences, popped, preference_commands};
+        use plx_plex::plex::session::ProfilePrefs;
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("style-live-steps");
+        let size = SubtitleSize::from_px(38);
+        let position = SubtitlePosition::from_gap_px(110);
+        for (field, expected, live) in [
+            (Field::Size, plx_appkit::track_menu::subtitle_size_px_label(size),
+                ProfilePrefs { subtitle_size: Some(size), ..Default::default() }),
+            (Field::Position, plx_appkit::track_menu::subtitle_gap_label(position),
+                ProfilePrefs { subtitle_position: Some(position), ..Default::default() }),
+        ] {
+            let mut page = SubtitleStylePage::new(EntryId(1), &crate::registry::capture_fixture());
+            let focus = field.key().0;
+            assert_eq!(preference_commands(&drive_preferences(&mut page, tick(), focus, ProfilePrefs::default())), 0);
+            assert_ne!(page.value(field), expected);
+            let mut out = Vec::new();
+            let mut present = plx_machine::present::Present::new();
+            page.run(Out::Stepped(field, 1), &mut Effects::new(&mut out, MachineId::Instance(InstanceId(0)), &mut present));
+            assert_eq!(preference_commands(&out), 1);
+            let reply = out.into_iter().find_map(|e| match e.fx {
+                Fx::App(AppFx::Preferences(PreferenceCmd::Choose(Choice::SubtitleSize(s), reply)))
+                    if field == Field::Size && s == size => Some(reply),
+                Fx::App(AppFx::Preferences(PreferenceCmd::Choose(Choice::SubtitlePosition(p), reply)))
+                    if field == Field::Position && p == position => Some(reply),
+                _ => None,
+            }).expect("one exact local step");
+            let published = drive_preferences(&mut page, tick(), focus, live.clone());
+            assert!(!popped(&published) && page.state.io.busy);
+            assert_eq!(preference_commands(&published), 0);
+            assert_eq!(page.menu.form().table.sections[0].rows[field.index()].value.as_deref(), Some(expected.as_str()));
+            reply.send(true).unwrap();
+            let landed = drive_preferences(&mut page, tick(), focus, live);
+            assert!(!popped(&landed) && !page.state.io.busy);
+            assert_eq!(preference_commands(&landed), 0);
+            assert_eq!(page.value(field), expected);
         }
     }
 

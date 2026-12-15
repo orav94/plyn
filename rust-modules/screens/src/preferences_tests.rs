@@ -485,13 +485,13 @@ fn playback_rows_are_read_only_while_no_profile_is_seated() {
     // …but the Style rows and Subtitle timing are this app's own per-profile picks, read-only like the Playback rows.
     for field in [PickerKind::SubtitleTimingScope, PickerKind::SubtitleBackground] {
         let key = RowId::Field(field).key().0;
-        let row = audio.form.index_of(&RowId::Field(field)).expect("the Style row is still listed");
+        let row = audio.form.index_of(&RowId::Field(field)).expect("the local row is still listed");
         assert!(disabled_rows(&audio)[row], "{field:?}: dimmed");
         let ok = drive(&mut audio, ScreenEvent::Activate(key), key);
         let right = drive(&mut audio, right_at_edge(), key);
         assert!(pushed(&ok).is_empty() && pushed(&right).is_empty(), "{field:?}: OK and RIGHT open nothing");
     }
-    // …but the Style row (Style editor) is this app's own per-profile picks, read-only like the Playback rows.
+    // The Style editor follows the same profile rule.
     let key = RowId::SubtitleStyle.key().0;
     let row = audio.form.index_of(&RowId::SubtitleStyle).expect("the Style editor row is still listed");
     assert!(disabled_rows(&audio)[row], "Subtitle style: dimmed");
@@ -720,7 +720,7 @@ fn every_field_list_row_states_its_own_sentence() {
         assert_eq!(sentence(Kind::Playback, Some(&RowId::Field(field)), false, false, &seated), field.copy(), "{field:?}");
     }
     for field in [PickerKind::SubtitleTimingScope, PickerKind::SubtitleBackground] {
-        assert_eq!(sentence(Kind::AudioSubtitles, Some(&RowId::Field(field)), false, false, &seated), field.copy(), "{field:?}: the Style rows state their own");
+        assert_eq!(sentence(Kind::AudioSubtitles, Some(&RowId::Field(field)), false, false, &seated), field.copy(), "{field:?}: the local rows state their own");
         assert_eq!(sentence(Kind::AudioSubtitles, Some(&RowId::Field(field)), false, false, &Whose::Nobody), msg::settings_playback_unseated(),
             "{field:?}: nobody seated says a profile has to be chosen");
     }
