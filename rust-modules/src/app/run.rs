@@ -14383,6 +14383,31 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert!(stop.is_some() && scrobble.is_none());
     }
 
+    #[test]
+    fn a_blocked_countdown_parks_the_latest_watched_decision_without_scrobbling() {
+        let _serial = plx_base::testlock::serial();
+        for (pos_ms, watched) in [(30_000, false), (51_000, true)] {
+            let mut rig = Rig::new().expect("fixture worker");
+            let _mode = NextEpisodeGuard::set(plx_media::route::NextEpisodeMode::Countdown);
+            playing_live_at(&mut rig, pos_ms);
+            let mut fr = rig.expire_countdown_on_mounted_player();
+            fr.ctrl = plx_appkit::player_hud::ControlSlot::UpNext(plx_data::metadata::Marker {
+                kind: plx_data::metadata::MarkerKind::Credits,
+                start_ms: 50_000, end_ms: 60_000, final_seg: true,
+            });
+            rig.app.extension = Box::new(BlockAfterPark);
+            unsafe { playback_tick(&mut rig.app, &mut fr); }
+            assert!(matches!(
+                rig.app.pending_extension_play,
+                Some(crate::app::PendingExtensionPlay::QueueRow { set_finished, .. })
+                    if set_finished == watched
+            ));
+            assert!(!plx_media::route::play_pending());
+            let (stop, scrobble) = e1_stop_requests(&rig);
+            assert!(stop.is_some() && scrobble.is_none());
+        }
+    }
+
     /// **Up Next from the credits marks the episode it leaves watched.** Credits start before the
     /// server's own watched threshold, so the `stopped` report at 30 s of 60 s would leave the
     /// episode unwatched: the loop's `play_up_next` arms the flag and the stop scrobbles after it.

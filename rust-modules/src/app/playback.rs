@@ -1802,8 +1802,8 @@ pub(crate) enum NextReason {
 }
 
 impl NextReason {
-    fn marks_watched(self, ps: &plx_media::route::PlaybackSession) -> bool {
-        let Self::Countdown(marker) = self else { return true };
+    fn marks_watched(&self, ps: &plx_media::route::PlaybackSession) -> bool {
+        let &Self::Countdown(marker) = self else { return true };
         let Some(pos) = plx_media::player::observed_position_ns(ps) else { return false };
         let duration = plx_media::player::observed_duration_ns(ps).unwrap_or(0);
         plx_media::player::readout::stream_ended(pos, duration, false)
@@ -1843,14 +1843,12 @@ fn play_up_next_inner(
                 resume_ms: u.resume_ms, dur_ms: u.dur_ms, ..Default::default()
             }
         });
-    // A countdown must still be on its final credits marker or the normal end tail.
-    // Carry the same decision through consent without finishing a blocked play.
-    let set_finished = reason.marks_watched(ps);
     if !super::run::admit_door_play(pages, false, crate::app::clock::now(), || {
         Some(super::PendingExtensionPlay::QueueRow {
             row: row.clone(),
             hud_ms,
-            set_finished,
+            // Preserve the decision before a blocked play tears down the outgoing session.
+            set_finished: reason.marks_watched(ps),
         })
     }) {
         return UpNextOutcome::GateBlocked(row.sid);
@@ -1862,7 +1860,7 @@ fn play_up_next_inner(
     // category this app's Data Safety declaration answers "Not collected" to. `eventlog::scrub` is a
     // backstop for shapes like this; not writing it is the mechanism.
     log(&format!("up next: S{}E{} rk={}", u.season, u.index, u.rk));
-    ps.finished = set_finished;
+    ps.finished = reason.marks_watched(ps);
     if queue_transport::play_admitted(ps, pa, row, hud_ms, pages, bridge) {
         UpNextOutcome::Started
     } else {
