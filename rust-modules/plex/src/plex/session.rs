@@ -2456,8 +2456,8 @@ pub struct ServerKeyPin {
     pub extensions: OpaqueExtensions,
 }
 
-/// How many facet-clean proofs persist a refusal on its build (D6(c) of the playback-refusal plan):
-/// the first rescue of a play whose conversion changed only the refused facet is counted, the second
+/// How many facet-clean proofs activate a refusal for this launch (D6(c) of the playback-refusal plan).
+/// The first rescue of a play whose conversion changed only the refused facet is counted, the second
 /// applies. A transient `601` coinciding with one Load cannot teach alone.
 pub const LEARNED_REFUSAL_PROOFS: u32 = 2;
 
@@ -2477,7 +2477,7 @@ pub struct NativeAudioRefusal {
     /// The exact firmware build it was watched on.
     pub build: String,
     /// Facet-clean proofs seen on `build` (D6(c)). `None` = a refusal that named the codec
-    /// (`type=18 num=200`): applied at once. Capped at [`LEARNED_REFUSAL_PROOFS`].
+    /// (`type=18 num=200`), applied at once. Stalls require counted proofs.
     pub proofs: Option<u32>,
 }
 
@@ -7220,11 +7220,7 @@ mod server_key_pin_tests {
         assert!(peek().prefs.server_key_pins.is_empty(), "cleared with the credentials");
     }
 
-    /// The native audio refusals this install learned live in the PUBLIC install preferences, and
-    /// that list is the ONE place they are kept: a session that never learned one writes nothing, one
-    /// that did round-trips it, a malformed entry costs only itself, only a refusal watched on a newer
-    /// firmware build retires the older build's, and sign-out leaves them (a property of the
-    /// television's firmware, not of an account).
+    /// New lessons last for this launch. Legacy records still load without seeding the table.
     #[test]
     fn native_audio_refusals_stay_in_memory_and_never_persist_to_disk() {
         let _serial = plx_base::testlock::serial();
@@ -7261,6 +7257,26 @@ mod server_key_pin_tests {
         assert_eq!(legacy.client_id, "cid-legacy");
         assert!(applied_audio_refusals().is_empty(), "legacy on-disk refusals are ignored");
         assert!(learned_audio_refusals().is_empty());
+    }
+
+    /// Old named and counted refusals survive as opaque file data, even a malformed count.
+    /// None of them may teach the current launch anything about its decoder.
+    #[test]
+    fn a_pre_s2a_row_reads_as_persisted() {
+        let _serial = plx_base::testlock::serial();
+        let scratch = test_support::TempSession::new("legacy-audio-refusals");
+        let rows = serde_json::json!([
+            {"firmware": "f", "codec": "opus", "channels": 6, "build": "b"},
+            {"firmware": "f", "codec": "dts", "channels": 6, "build": "b", "proofs": 1},
+            {"firmware": "f", "codec": "flac", "channels": 6, "build": "b", "proofs": "x"}
+        ]);
+        let legacy = serde_json::json!({"client_id": "legacy", "native_audio_refused": rows});
+        std::fs::write(scratch.file(), serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let session = load();
+        assert_eq!(session.extensions.0.get("native_audio_refused"), Some(&rows));
+        assert_eq!(serde_json::to_value(&session).unwrap()["native_audio_refused"], rows);
+        assert!(learned_audio_refusals().is_empty());
+        assert!(applied_audio_refusals().is_empty());
     }
 
     // ---- S2a: a refusal is learned from a facet-clean proof, counted, and applied at the threshold ----
