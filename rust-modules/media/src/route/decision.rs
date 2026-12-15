@@ -12421,6 +12421,16 @@ fn step_mailbox(
     guard.step(ev)
 }
 
+// Keep the mailbox input and retirement effects off the stack while building the plan.
+// Both can contain a full Plan, and the resolve worker has a small network-thread stack.
+fn publish_resolve_landing(landing: super::resolve_mailbox::PlayLanding) {
+    for item in step_mailbox(super::resolve_mailbox::MailboxInput::Publish { landing }) {
+        if let super::resolve_mailbox::MailboxFx::RetirePlan(plan) = item {
+            retire_abandoned_plan(plan);
+        }
+    }
+}
+
 fn is_current_resolve_gen(gen: u32) -> bool {
     play_mailbox()
         .lock()
@@ -13623,13 +13633,16 @@ fn request_play_with_queue(
         // resolve must still land (as !ok) or ResolveMailbox latches and the screen wedges on a
         // spinner forever.
         let resolve = |env: &ResolveEnv| {
+            // Carry a pointer through the unwind boundary. In debug builds each return slot
+            // otherwise holds another full Plan while the nested metadata parser is running.
+            let failed = || Box::new(Plan { direct_play_mode: env.direct_play_mode, ..Default::default() });
             let mut plan = std::panic::catch_unwind(|| {
                 if !live_ready || !is_current_resolve_gen(gen) {
-                    return Plan { direct_play_mode: env.direct_play_mode, ..Default::default() };
+                    return failed();
                 }
-                build_stream(off, &rk, &part, &vc, &ac, env)
+                Box::new(build_stream(off, &rk, &part, &vc, &ac, env))
             })
-                .unwrap_or_else(|_| Plan { direct_play_mode: env.direct_play_mode, ..Default::default() });
+            .unwrap_or_else(|_| failed());
             plan.relay_revision = relay_revision;
             // Collect before retiring or publishing EACH probe, including discarded
             // acceptances, cancelled requests and plans that unwound.
@@ -13647,25 +13660,19 @@ fn request_play_with_queue(
             // Reactive 1-shot recovery for `generalDecisionCode == 2007`: retire any partial
             // identities created by this failed probe, let in-flight retirement and async
             // `scrobble_stop` finish closing their previous session/encoder on PMS, then retry once.
-            retire_stream_limit_probe(&mut env, plan);
+            retire_stream_limit_probe(&mut env, *plan);
             let _ = _worker.wait_for_previous(gen, std::time::Duration::from_secs(5));
             drain_scrobble();
             plan = resolve(&env);
         }
-        let landing = super::resolve_mailbox::PlayLanding {
+        publish_resolve_landing(super::resolve_mailbox::PlayLanding {
             gen,
             trace_generation,
             contract_revision,
             candidate_purpose,
-            plan,
+            plan: *plan,
             rk,
-        };
-        let publish_fx = step_mailbox(super::resolve_mailbox::MailboxInput::Publish { landing });
-        for item in publish_fx {
-            if let super::resolve_mailbox::MailboxFx::RetirePlan(plan) = item {
-                retire_abandoned_plan(plan);
-            }
-        }
+        });
     });
     if !spawned {
         // there is no worker, so nothing will ever land: releasing this is what keeps the screen
