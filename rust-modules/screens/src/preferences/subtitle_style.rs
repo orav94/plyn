@@ -1369,6 +1369,41 @@ pub(super) mod tests {
         assert_eq!((page.size, page.font), (own, SubtitleFont::Arimo));
     }
 
+    /// The added row must leave the default two-line subtitle clear even at the highest gap.
+    /// Measure the actual menu and the box the sample painter submits, including its padding.
+    #[test]
+    fn the_english_panel_clears_the_boxed_sample_at_every_position() {
+        use plx_base::fontcov::advances::ShippedMeasure;
+        use plx_os::i18n::{language_on_this_thread_for_test, msg, Preference};
+        let _serial = plx_base::testlock::serial();
+        let _en = language_on_this_thread_for_test(Preference::En);
+        let mut page = page();
+        page.size = SubtitleSize::Medium;
+        page.font = SubtitleFont::Inter;
+        let mut collisions = Vec::new();
+        for background in [SubtitleBackground::Translucent, SubtitleBackground::Solid] {
+            page.background = background;
+            for position in SubtitlePosition::LADDER {
+                page.position = position;
+                page.rebuild();
+                let panel = page.menu.panel_rect(&ShippedMeasure);
+                let fills = plx_ui::draw_census::capture_rrects(|| {
+                    plx_appkit::player_hud::draw_caption_sample(
+                        plx_ui::Painter::recording(), msg::settings_subtitle_style_sample(),
+                        page.size, position, page.tone, page.font, background, &ShippedMeasure,
+                    );
+                });
+                assert_eq!(fills.len(), 1);
+                let sample = fills[0].rect;
+                let overlap = panel.intersect(sample);
+                if overlap.w > 0.0 && overlap.h > 0.0 {
+                    collisions.push((background, position.gap_px(), panel, sample));
+                }
+            }
+        }
+        assert!(collisions.is_empty(), "panel covers the English sample: {collisions:?}");
+    }
+
     /// **Every row, value and note of the panel fits it in every shipped language**, through the real builder
     /// ([`style_form`]) at the width the menu sizes it to: each field's widest read-out, both ways a row can
     /// stand at a range's end, and the Font note named for a long language.
