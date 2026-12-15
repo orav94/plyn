@@ -5891,8 +5891,12 @@ mod flight_tests {
         rig.flight.answer_decisions_with(b"");
         let log = plx_base::eventlog::with_private_log(|| {
             land_failed_range_flight(&mut rig);
+            // The old reader can exhaust its retries between the rejected claim
+            // and the next pump, before the ladder has entered the outage.
+            plx_play_feed::side_reader::failed_reading(false, "old Part reader gave up");
             rig.frame();
             assert!(rig.ps.open_recovery().in_outage());
+            assert!(!crate::player::pending_transcode_refresh());
             assert!(!crate::route::flight_outstanding(), "the burn spent slot zero");
             assert_eq!(rig.flight.decisions(), 1);
             assert_eq!(burn_decisions(&rig), 1);
