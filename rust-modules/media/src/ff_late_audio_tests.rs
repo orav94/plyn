@@ -1748,3 +1748,89 @@ fn an_offset_source_with_a_splice_plays_from_zero_and_answers_the_jump_once() {
         "audio plays on across the jump to the second copy's end near 12 s: {summary}"
     );
 }
+
+#[test]
+#[ignore = "needs host FFmpeg and the ffmpeg CLI"]
+fn feed_fixture_start_codes_in_matroska_keep_content_duration() {
+    let _g = plx_base::testlock::serial();
+    let Some(mut p) = prepare_with("start-code-mkv", |dir| {
+        let out = dir.join("offset.mkv");
+        assert!(Command::new("ffmpeg").args([
+            "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=160x90:r=25:d=4",
+            "-itsoffset", "0.2", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=2",
+            "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-threads", "1",
+            "-x264-params", "repeat-headers=1", "-c:a", "eac3", "-output_ts_offset", "100",
+        ]).arg(&out).status().unwrap().success());
+        // Void the avcC CodecPrivate without moving the blocks. Each SimpleBlock
+        // has a one-byte track number, two timestamp bytes and one flags byte.
+        let mut bytes = std::fs::read(&out).unwrap();
+        let private = bytes.windows(2).position(|w| w == [0x63, 0xa2]).unwrap();
+        assert_eq!(bytes[private + 3], 1);
+        bytes[private..private + 2].copy_from_slice(&[0xec, 0x40]);
+        bytes[private + 2] &= 0x7f;
+        let probe = Command::new("ffprobe").args(["-v", "error", "-select_streams", "v",
+            "-show_entries", "packet=size,pos", "-of", "csv=p=0"]).arg(&out).output().unwrap();
+        assert!(probe.status.success());
+        for line in String::from_utf8(probe.stdout).unwrap().lines() {
+            let (size, pos) = line.split_once(',').unwrap();
+            let mut i = pos.parse::<usize>().unwrap() + 4;
+            let end = i + size.parse::<usize>().unwrap();
+            while i < end {
+                let len = u32::from_be_bytes(bytes[i..i + 4].try_into().unwrap());
+                bytes[i..i + 4].copy_from_slice(&[0, 0, 0, 1]);
+                i += 4 + len as usize;
+            }
+            assert_eq!(i, end);
+        }
+        std::fs::write(&out, bytes).unwrap();
+        out
+    }) else { return };
+    assert!(p.first_audio_s > 100.0);
+    let (pts, key, au) = first_video_au_bytes(&mut p.run, FIRST_AUDIO_DEADLINE).unwrap();
+    assert_eq!((pts, key), (0, 1));
+    assert!(annexb_nal_types(&au).contains(&5));
+    let events = p.run.finish_log();
+    assert!(events.contains("clock starts at 100000ms"), "{events}");
+    assert_eq!(plx_play_feed::feed_pump::native_feed_facts().attempt.duration_ns, Some(4_000_000_000));
+}
+
+#[test]
+#[ignore = "needs host FFmpeg and the ffmpeg CLI"]
+fn feed_fixture_fragmented_mp4_with_header_samples_keeps_relative_duration() {
+    let _g = plx_base::testlock::serial();
+    let Some(mut p) = prepare_with("hybrid-mp4", |dir| {
+        let out = dir.join("hybrid.mp4");
+        assert!(Command::new("ffmpeg").args(["-nostdin", "-v", "error", "-i"])
+            .arg(generate_ordinary(dir)).args(["-c", "copy", "-output_ts_offset", "2",
+                "-movflags", "frag_keyframe", "-use_editlist", "1"])
+            .arg(&out).status().unwrap().success());
+        let bytes = std::fs::read(&out).unwrap();
+        let moof = bytes.windows(4).position(|w| w == b"moof").unwrap();
+        let packets = video_packet_positions(&out);
+        assert!(packets.first().unwrap().0 < moof as u64 && packets.last().unwrap().0 > moof as u64);
+        out
+    }) else { return };
+    let events = p.run.finish_log();
+    assert!(events.contains("clock starts at 2000ms"), "{events}");
+    let facts = plx_play_feed::feed_pump::native_feed_facts();
+    assert_eq!(facts.attempt.duration_ns, Some(4_000_000_000));
+    assert_eq!(facts.raw.source_tail_ns, 3_960_000_000);
+}
+
+#[test]
+#[ignore = "needs host FFmpeg and the ffmpeg CLI"]
+fn feed_fixture_empty_length_prefixed_unit_never_reaches_the_queue() {
+    let _g = plx_base::testlock::serial();
+    let Some(mut p) = prepare_with("empty-au", |dir| {
+        let out = generate_ordinary(dir);
+        let pos = video_packet_positions(&out)[1].0 as usize + 4;
+        let mut bytes = std::fs::read(&out).unwrap();
+        bytes[pos..pos + 4].fill(0xff); // first NAL extends beyond the block
+        std::fs::write(&out, bytes).unwrap();
+        out
+    }) else { return };
+    let first = first_video_au_bytes(&mut p.run, FIRST_AUDIO_DEADLINE).unwrap();
+    assert_eq!(first.0, 0);
+    let next = first_video_au_bytes(&mut p.run, FIRST_AUDIO_DEADLINE).unwrap();
+    assert_eq!((next.0, next.2.is_empty()), (80_000_000, false));
+}

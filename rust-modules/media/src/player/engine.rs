@@ -7517,3 +7517,89 @@ pub(crate) fn relay_fixture_open(answer: crate::route::RelayAccepted) -> plx_pla
     crate::route::set_relayed_for_test(&mut ps, Some((&answer).into()));
     super::feed_open::FeedOpenRequest::capture(&ps, answer.url).into_stream().into()
 }
+
+#[cfg(test)]
+mod feed_refusal_tests {
+    use super::*;
+    use plx_play_feed::{aq, ffi_host as host};
+
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            host::refuse_feed_lane_for_test(None);
+            host::force_clocksink_for_test(false);
+            host::reset_seek_probe_for_test(None);
+            crate::player::reset_session_for_test();
+        }
+    }
+
+    fn refusing() -> (Restore, Engine) {
+        crate::player::reset_session_for_test();
+        host::reset_seek_probe_for_test(None);
+        host::force_clocksink_for_test(false); // unarmed host Feed always returns 'e'
+        let mut eng = super::prime_livelock_tests::engine_after_reload();
+        eng.prime_play = false;
+        (Restore, eng)
+    }
+
+    fn queue(eng: &mut Engine, lane: c_int, keys: &[c_int]) {
+        let q = if lane == 1 { &mut eng.aq_video } else { &mut eng.aq_audio };
+        for (i, &key) in keys.iter().enumerate() {
+            aq::aq_push(&mut **q.as_mut().unwrap(), [0u8; 8].as_ptr(), 8,
+                (i as i64 + 1) * 40_000_000, key, lane);
+        }
+    }
+
+    #[test]
+    fn feed_refusal_drops_only_the_bad_heads_and_resumes_on_a_key() {
+        let _lock = plx_base::testlock::serial();
+        let (_restore, mut eng) = refusing();
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        queue(&mut eng, 1, &[1, 0, 1]);
+        queue(&mut eng, 2, &[1, 1]);
+        for attempt in 1..=3 {
+            feed_both_lanes(&mt, &mut eng);
+            assert_eq!((eng.max_fed_video_pts, eng.max_fed_audio_pts), (0, 0));
+            assert_eq!(eng.pending_video.is_some(), attempt < 3, "video attempt {attempt}");
+            assert_eq!(eng.pending_audio.is_some(), attempt < 3, "audio attempt {attempt}");
+        }
+        host::force_clocksink_for_test(true);
+        feed_both_lanes(&mt, &mut eng);
+        assert_eq!(host::feed_log_for_test(1), [120_000_000 - 1]); // video PTS nudge
+        assert_eq!(host::feed_log_for_test(2), [80_000_000]);
+        assert!(!FEED_SHARED.demux_io_failed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn buffer_full_breaks_the_error_streak_without_losing_the_unit() {
+        let _lock = plx_base::testlock::serial();
+        let (_restore, mut eng) = refusing();
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        queue(&mut eng, 1, &[1]);
+        for full in [false, false, true, false, false] {
+            host::force_clocksink_for_test(full);
+            host::refuse_feed_lane_for_test(full.then_some(1));
+            feed_both_lanes(&mt, &mut eng);
+            assert!(eng.pending_video.is_some());
+        }
+        host::force_clocksink_for_test(true);
+        feed_both_lanes(&mt, &mut eng);
+        assert!(eng.pending_video.is_none());
+        assert_eq!(eng.max_fed_video_pts, 40_000_000 - 1);
+    }
+
+    #[test]
+    fn feed_refusal_on_either_lane_alone_raises_source_failure() {
+        let _lock = plx_base::testlock::serial();
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        for lane in [1, 2] {
+            let (_restore, mut eng) = refusing();
+            queue(&mut eng, lane, &[1; 4]);
+            for tick in 1..=9 {
+                feed_both_lanes(&mt, &mut eng);
+                assert_eq!(FEED_SHARED.demux_io_failed.load(Ordering::Acquire),
+                    tick == 9, "lane {lane} tick {tick}");
+            }
+        }
+    }
+}
