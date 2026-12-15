@@ -12426,6 +12426,19 @@ fn is_stream_limit_refusal(plan: &Plan) -> bool {
     )
 }
 
+/// The retry is another PMS probe of this resolve. Keep the answer but
+/// retire the failed probe's resources before asking the server again.
+fn retire_stream_limit_probe(env: &mut ResolveEnv, plan: Plan) {
+    env.relay_before_stream_limit = if !plan.relay_closes.is_empty() {
+        // A usable acceptance returns before /decision. Only a discarded
+        // acceptance (no playable audio pick) can reach this retry.
+        Some(super::RelayOutcome::NotOffered(super::RelayNotOffered::Audio))
+    } else {
+        plan.relay.clone().filter(|outcome| outcome.refusal().is_some())
+    };
+    retire_abandoned_plan(plan);
+}
+
 /// Resolve workers and PMS retirement workers that have not finished yet.
 ///
 /// [`cancel_play`] only withdraws the landing: the worker still runs its `build_stream` to the end
@@ -13625,14 +13638,7 @@ fn request_play_with_queue(
             // Reactive 1-shot recovery for `generalDecisionCode == 2007`: retire any partial
             // identities created by this failed probe, let in-flight retirement and async
             // `scrobble_stop` finish closing their previous session/encoder on PMS, then retry once.
-            env.relay_before_stream_limit = if !plan.relay_closes.is_empty() {
-                // A usable acceptance returns before /decision. Only a discarded
-                // acceptance (no playable audio pick) can reach this retry.
-                Some(super::RelayOutcome::NotOffered(super::RelayNotOffered::Audio))
-            } else {
-                plan.relay.clone().filter(|outcome| outcome.refusal().is_some())
-            };
-            retire_abandoned_plan(plan);
+            retire_stream_limit_probe(&mut env, plan);
             let _ = _worker.wait_for_previous(gen, std::time::Duration::from_secs(5));
             drain_scrobble();
             plan = resolve(&env);
