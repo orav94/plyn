@@ -137,6 +137,29 @@ mod relay_close {
     }
 
     #[test]
+    fn exit_drains_a_stalled_http_close_inside_the_foreign_exit_park() {
+        let _serial = plx_base::testlock::serial();
+        let relay;
+        let mut rig = Rig::new().unwrap();
+        relay = RelayRig::install(&mut rig, RelayScript::Accepting);
+        play_relayed(&mut rig, &mut 0);
+        picture(&mut rig);
+        let (ack, received) = mpsc::channel();
+        relay.set_script(RelayScript::StallClose(ack));
+
+        // Exercise shutdown's stop and ordered drain. The peer holds the socket
+        // beyond the 10 s exit park. Only the client's 1 s deadline should fire.
+        let start = std::time::Instant::now();
+        end_playback_for_exit(&mut rig.app.player.session, &mut rig.app.adapters.player);
+        one_close(&relay, 1);
+        let elapsed = start.elapsed();
+        received.try_recv().expect("the HTTP close reached the stalled peer");
+        assert!(received.try_recv().is_err(), "only one HTTP close");
+        assert!(elapsed >= Duration::from_millis(800), "close did not wait for its deadline: {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(4), "close consumed the exit park: {elapsed:?}");
+    }
+
+    #[test]
     fn a_slow_close_never_holds_back() {
         let _serial = plx_base::testlock::serial();
         let relay;

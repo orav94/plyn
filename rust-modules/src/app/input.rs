@@ -2692,10 +2692,10 @@ mod extension_door_tests {
     impl crate::app::playback::PlaybackResources for SpyResources {
         fn request_movie(&mut self, _: &mut plx_media::route::PlaybackSession,
             _: &mut plx_data::stores::metadata::MetadataStore, _: &plx_data::pms::PmsMovie,
-            _: Option<plx_plex::plex::MediaId>) -> bool { self.movies += 1; true }
+            _: Option<plx_plex::plex::MediaId>, _: i64) -> bool { self.movies += 1; true }
         fn request_episode(&mut self, _: &mut plx_media::route::PlaybackSession,
             _: &mut plx_data::stores::metadata::MetadataStore, _: &str,
-            _: Option<plx_plex::plex::MediaId>) -> bool { self.episodes += 1; true }
+            _: Option<plx_plex::plex::MediaId>, _: i64) -> bool { self.episodes += 1; true }
         fn describe_movie(&mut self, _: &mut plx_data::stores::metadata::MetadataStore,
             _: plx_plex::plex::ServerId, _: &str) { self.described += 1; }
         fn prepare_start(&mut self, _: &mut plx_media::route::PlaybackSession,
@@ -2839,6 +2839,55 @@ mod extension_door_tests {
         ));
         rig.metadata_mut().run(plx_data::stores::metadata::MetadataCmd::Clear);
         plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn shuffle_gates_before_the_post_and_keeps_the_landed_ticket_through_consent() {
+        use crate::app::{ExtensionGateOutcome, PendingExtensionPlay, shuffle::Ticket};
+        let _serial = plx_base::testlock::serial();
+        let mut harness = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut bridge = harness.bridge();
+        let mut pages = plx_ui::dispatch::Dispatcher::<super::bridge::AppHost>::new();
+        let mut ps = plx_media::route::PlaybackSession::default();
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        let mut pa = plx_media::player::adapter::PlayerAdapter::new(mt);
+        let sid = plx_plex::plex::ServerId::from_raw(9);
+        let mut ext = GateExt(Arc::new(Mutex::new(Some(ExtensionGateOutcome::DeferForConsent))));
+        let mut pending = None;
+        let mut wait = None;
+        {
+            let _gate = crate::app::run::ExtensionGateGuard::enter(&mut ext, &mut pending);
+            unsafe {
+                apply_item_action(
+                    &mut ps, &mut pa,
+                    plx_screens::registry::ItemMenuReq {
+                        act: plx_screens::item_menu::Action::Shuffle("season".into()),
+                        sid, item: None, season: Some(("show".into(), 1)),
+                        loaded_episode: false, from_home: false,
+                    },
+                    &mut pages, &mut bridge, &mut SpyResources::default(), &mut wait, 1,
+                );
+            }
+        }
+        assert!(wait.is_none(), "a blocked press must not ask for a queue");
+        assert!(matches!(pending.take(), Some(PendingExtensionPlay::Shuffle {
+            sid: server, page, rk,
+        }) if server == sid && page == "show" && rk == "season"));
+
+        let ticket = Ticket::settled_for_test(Some(plx_plex::plex::PlayQueueResult {
+            id: 42, ..Default::default()
+        }));
+        wait = Some(MenuPlayAwait::for_shuffle(sid, "show".into(), ticket.clone(), 1000, 2));
+        {
+            let _gate = crate::app::run::ExtensionGateGuard::enter(&mut ext, &mut pending);
+            unsafe { menu_play_tick(&mut ps, &mut pa, &mut pages, &mut bridge, &mut wait, 3) };
+        }
+        assert!(wait.is_none() && !pages.has_pending_navigation());
+        let Some(PendingExtensionPlay::ShuffleWait(MenuPlayAwait {
+            phase: MenuPlayPhase::Shuffle(parked), ..
+        })) = pending else { panic!("expected the landed wait") };
+        assert_eq!(parked.take().unwrap().id, 42);
+        assert!(ticket.take().is_none(), "consent must resume the very same ticket");
     }
 
     #[test]

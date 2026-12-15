@@ -4790,6 +4790,25 @@ fn suite29_instant_empty_proxy_answers_are_paced_by_the_floor() {
     shutdown_paced_rig(rig, &srv, Duration::from_millis(600));
 }
 
+/// A whole poll floor longer than the foreign-exit park must be interruptible.
+/// Use the headless network rig, with no SDL timer or GL context to drive teardown.
+#[test]
+fn shutdown_wakes_a_proxy_paced_beyond_the_exit_park() {
+    let _serial = plx_base::testlock::serial();
+    plx_plex::plex::reset_servers_for_test();
+    let (mut rig, _) = LoopbackRig::start_with_net_cfg(
+        "tv-paced-exit", "Test TV", Some(None), Duration::from_secs(12),
+    );
+    let srv = MockProxyServer::start();
+    srv.queue_poll_xml(r#"<MediaContainer size="0"/>"#);
+    register_owned_proxy_server(&srv, "m-paced-exit", "cid-exit");
+    pump_until_poll(&mut rig, &srv, Duration::from_secs(3)).expect("first proxy poll");
+    assert!(pump_until_poll(&mut rig, &srv, Duration::from_millis(250)).is_none());
+    let start = std::time::Instant::now();
+    shutdown_paced_rig(rig, &srv, Duration::from_secs(2));
+    assert!(start.elapsed() < Duration::from_secs(3), "shutdown waited out the poll floor");
+}
+
 #[test]
 fn suite30_held_and_command_proxy_answers_are_not_paced() {
     let _serial = plx_base::testlock::serial();
